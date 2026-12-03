@@ -1,0 +1,22 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Only needed for the legacy (API 23-28) gallery-publish path, which
+         copies into the public Movies directory. API 29+ publishing goes
+         through MediaStore and needs no permission. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <application>
+        <!-- Share-sheet file access. The authority is derived from the host
+             app's applicationId, so each app gets its own provider. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.mobile_video_pro.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/mobile_video_pro_file_paths" />
+        </provider>
+    </application>
+</manifest>
