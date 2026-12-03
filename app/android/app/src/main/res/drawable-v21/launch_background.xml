@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launch background: the Vydra stage color (#0E0E12) while Flutter starts. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <color android:color="#0E0E12" />
+    </item>
+</layer-list>
