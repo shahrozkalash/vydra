@@ -1,0 +1,21 @@
+name: mobile_video_pro
+description: Cross-platform Flutter video export toolkit with presets, subtitle and timeline interchange utilities.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  test: ^1.25.2
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.mobilevideopro.mobile_video_pro
+        pluginClass: MobileVideoProPlugin
+      ios:
+        pluginClass: MobileVideoProPlugin
