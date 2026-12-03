@@ -1,0 +1,30 @@
+group 'dev.mobilevideopro.mobile_video_pro'
+version '1.0-SNAPSHOT'
+
+buildscript {
+    ext.kotlin_version = '2.0.21'
+    repositories { google(); mavenCentral() }
+    dependencies { classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version" }
+}
+
+apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
+
+android {
+    namespace 'dev.mobilevideopro.mobile_video_pro'
+    compileSdk 35
+    defaultConfig { minSdk 23 }
+}
+
+repositories { google(); mavenCentral() }
+
+dependencies {
+    // Media3 1.5.1: Transformer is the rendering engine, Effect supplies
+    // Presentation (output sizing), Common supplies MediaItem/MimeTypes.
+    // Transformer also pulls media3-muxer/exoplayer transitively.
+    implementation "androidx.media3:media3-transformer:1.5.1"
+    implementation "androidx.media3:media3-effect:1.5.1"
+    implementation "androidx.media3:media3-common:1.5.1"
+    // FileProvider for the share sheet.
+    implementation "androidx.core:core:1.13.1"
+}
