@@ -1,0 +1,23 @@
+name: vydra
+description: "Vydra — a mobile video editor. Edit by hand, or let your own AI drive the edit."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+  flutter: '>=3.22.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # On-device video export engine (native render/HDR/publish channels).
+  # Path dependency: the repo must keep app/ and flutter_plugin/ as siblings.
+  mobile_video_pro:
+    path: ../flutter_plugin/mobile_video_pro
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
