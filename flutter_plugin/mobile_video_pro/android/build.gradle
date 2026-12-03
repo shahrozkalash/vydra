@@ -2,7 +2,7 @@ group 'dev.mobilevideopro.mobile_video_pro'
 version '1.0-SNAPSHOT'
 
 buildscript {
-    ext.kotlin_version = '2.0.21'
+    ext.kotlin_version = '2.4.20'
     repositories { google(); mavenCentral() }
     dependencies { classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version" }
 }
@@ -14,6 +14,20 @@ android {
     namespace 'dev.mobilevideopro.mobile_video_pro'
     compileSdk 35
     defaultConfig { minSdk 23 }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// KGP 2.4 removed kotlinOptions; the Kotlin compile target must match the
+// Java compile target above (17), or AGP 9 fails with
+// "Inconsistent JVM Target Compatibility Between Java and Kotlin Tasks".
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
 
 repositories { google(); mavenCentral() }
