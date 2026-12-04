@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:mobile_video_pro/mobile_video_pro.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import 'project.dart';
@@ -17,8 +20,11 @@ void main() {
 ///
 /// M1 was the skeleton plus the build pipeline. M2 slice 1 makes projects
 /// real (create/list/delete, persisted as JSON), imports a source video
-/// from the gallery, and plays it in the editor preview. The six tabs and
-/// their tool panels remain placeholders for M2 slices 2+, M3 and M4.
+/// from the gallery, and plays it in the editor preview. M2 slice 2 adds
+/// the first real edit: a persisted trim range (Edit tab) and an export
+/// of the trimmed clip through the mobile_video_pro engine (Export tab),
+/// with a play-export preview toggle. The remaining tool panels stay
+/// placeholders for later M2 slices, M3 and M4.
 class VydraApp extends StatelessWidget {
   const VydraApp({super.key});
 
@@ -175,6 +181,13 @@ String _formatDuration(Duration d) {
   final int minutes = totalSeconds ~/ 60;
   final int seconds = totalSeconds % 60;
   return '$minutes:${seconds.toString().padLeft(2, '0')}';
+}
+
+/// "74.5 MB" / "812 KB" for the exported file's size line.
+String _formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 }
 
 /// Small premium pill shown in app bars. Accent color is reserved for
@@ -605,10 +618,32 @@ class EditorScreen extends StatefulWidget {
 class _EditorScreenState extends State<EditorScreen> {
   int _tabIndex = 0;
   final ImagePicker _picker = ImagePicker();
+  final MobileVideoExporter _exporter = MobileVideoExporter();
   VideoPlayerController? _controller;
   bool _videoReady = false;
   bool _videoMissing = false;
   bool _importing = false;
+
+  /// Trim slider state (milliseconds into the source). Null until a
+  /// source video has loaded; restored from the project when it has a
+  /// saved range, otherwise the full duration.
+  double? _trimStartMs;
+  double? _trimEndMs;
+
+  /// The narrowest trim the sliders allow (Media3 needs end > start).
+  static const double _minTrimGapMs = 200;
+
+  /// Export state for the Export tab's card.
+  bool _exporting = false;
+  double? _exportProgress;
+  String? _exportedPath;
+  int? _exportedSizeBytes;
+  String? _exportError;
+
+  /// True while the preview shows the exported file instead of the
+  /// source clip.
+  bool _previewingExport = false;
+  StreamSubscription<Map<Object?, Object?>>? _progressSub;
 
   @override
   void initState() {
@@ -621,19 +656,29 @@ class _EditorScreenState extends State<EditorScreen> {
 
   @override
   void dispose() {
+    _progressSub?.cancel();
     _controller?.dispose();
     super.dispose();
   }
 
-  /// Loads (or reloads) the preview player for [path]. A path that no
-  /// longer exists on disk lands in the graceful missing-file state.
-  Future<void> _loadVideo(String path) async {
+  /// Loads (or reloads) the preview player for [path].
+  ///
+  /// With [isExport] false (the source clip), a path that no longer
+  /// exists on disk lands in the graceful missing-file state, and the
+  /// trim sliders are (re)initialised from the project's saved range.
+  /// With [isExport] true (the exported file), a load failure is
+  /// reported on the Export card instead and the source preview stays.
+  Future<void> _loadVideo(String path, {bool isExport = false}) async {
     final File file = File(path);
     if (!await file.exists()) {
       if (!mounted) return;
       setState(() {
-        _videoReady = false;
-        _videoMissing = true;
+        if (isExport) {
+          _exportError = 'The exported file could not be found.';
+        } else {
+          _videoReady = false;
+          _videoMissing = true;
+        }
       });
       return;
     }
@@ -644,11 +689,16 @@ class _EditorScreenState extends State<EditorScreen> {
       await controller.dispose();
       if (!mounted) return;
       setState(() {
-        _videoReady = false;
-        _videoMissing = true;
+        if (isExport) {
+          _exportError = 'The exported file could not be played.';
+        } else {
+          _videoReady = false;
+          _videoMissing = true;
+        }
       });
       return;
     }
+    controller.addListener(() => _onPlaybackTick(controller));
     final VideoPlayerController? old = _controller;
     _controller = controller;
     await old?.dispose();
@@ -660,7 +710,47 @@ class _EditorScreenState extends State<EditorScreen> {
     setState(() {
       _videoReady = true;
       _videoMissing = false;
+      _previewingExport = isExport;
+      if (!isExport) {
+        _initTrimFromProject(controller.value.duration.inMilliseconds);
+      }
     });
+  }
+
+  /// Sets the trim sliders from the project's persisted range when it
+  /// is still valid for a clip of [durationMs], else the full range.
+  void _initTrimFromProject(int durationMs) {
+    double start = 0;
+    double end = durationMs.toDouble();
+    final int? savedStart = widget.project.trimStartMs;
+    final int? savedEnd = widget.project.trimEndMs;
+    if (savedStart != null &&
+        savedEnd != null &&
+        savedStart >= 0 &&
+        savedEnd > savedStart &&
+        savedEnd <= durationMs) {
+      start = savedStart.toDouble();
+      end = savedEnd.toDouble();
+    }
+    _trimStartMs = start;
+    _trimEndMs = end;
+  }
+
+  /// Trim-aware playback: while the SOURCE preview plays, reaching the
+  /// trim end pauses and rewinds to the trim start, so tapping play
+  /// again replays exactly the range that will be exported.
+  void _onPlaybackTick(VideoPlayerController controller) {
+    if (!mounted || _controller != controller || _previewingExport) return;
+    final double? endMs = _trimEndMs;
+    if (endMs == null) return;
+    final VideoPlayerValue value = controller.value;
+    if (!value.isInitialized || !value.isPlaying) return;
+    if (value.position.inMilliseconds >= endMs) {
+      controller.pause();
+      controller.seekTo(
+        Duration(milliseconds: (_trimStartMs ?? 0).round()),
+      );
+    }
   }
 
   /// Gallery import: system photo picker on Android, so no media
@@ -675,7 +765,16 @@ class _EditorScreenState extends State<EditorScreen> {
         source: ImageSource.gallery,
       );
       if (picked == null) return;
+      // A new source invalidates the old trim range and export.
       widget.project.sourceVideoPath = picked.path;
+      widget.project.trimStartMs = null;
+      widget.project.trimEndMs = null;
+      setState(() {
+        _exportedPath = null;
+        _exportedSizeBytes = null;
+        _exportError = null;
+        _previewingExport = false;
+      });
       await widget.store.update(widget.project);
       await _loadVideo(picked.path);
     } finally {
@@ -692,12 +791,223 @@ class _EditorScreenState extends State<EditorScreen> {
     if (controller == null || !controller.value.isInitialized) return;
     if (controller.value.isPlaying) {
       controller.pause();
-    } else {
-      // Replay from the start when parked on the last frame.
-      if (controller.value.position >= controller.value.duration) {
-        controller.seekTo(Duration.zero);
+      return;
+    }
+    // Source preview with a trim range: play means "play the range" —
+    // jump into it when parked outside it.
+    final double? startMs = _trimStartMs;
+    final double? endMs = _trimEndMs;
+    if (!_previewingExport && startMs != null && endMs != null) {
+      final int positionMs = controller.value.position.inMilliseconds;
+      if (positionMs < startMs || positionMs >= endMs) {
+        controller.seekTo(Duration(milliseconds: startMs.round()));
       }
       controller.play();
+      return;
+    }
+    // Replay from the start when parked on the last frame.
+    if (controller.value.position >= controller.value.duration) {
+      controller.seekTo(Duration.zero);
+    }
+    controller.play();
+  }
+
+  // ------------------------------------------------------------------
+  // Trim (Edit tab).
+  // ------------------------------------------------------------------
+
+  int get _durationMs => _controller?.value.duration.inMilliseconds ?? 0;
+
+  bool get _hasTrim {
+    final double? start = _trimStartMs;
+    final double? end = _trimEndMs;
+    if (start == null || end == null) return false;
+    return start > 0 || end < _durationMs;
+  }
+
+  void _onTrimStartChanged(double value) {
+    final double end = _trimEndMs ?? _durationMs.toDouble();
+    final double upper = end - _minTrimGapMs;
+    final double clamped =
+        upper <= 0 ? 0 : value.clamp(0.0, upper).toDouble();
+    setState(() {
+      _trimStartMs = clamped;
+    });
+    // The preview follows the start handle so the cut point is visible.
+    final VideoPlayerController? controller = _controller;
+    if (controller != null && !_previewingExport) {
+      controller.seekTo(Duration(milliseconds: clamped.round()));
+    }
+  }
+
+  void _onTrimEndChanged(double value) {
+    final double start = _trimStartMs ?? 0;
+    final double lower = start + _minTrimGapMs;
+    final double upper = _durationMs.toDouble();
+    final double clamped =
+        lower >= upper ? upper : value.clamp(lower, upper).toDouble();
+    setState(() {
+      _trimEndMs = clamped;
+    });
+  }
+
+  /// Persists the slider range on the project. A full-width range is
+  /// stored as nulls — "no trim" — so the JSON stays honest.
+  Future<void> _persistTrim() async {
+    final int start = (_trimStartMs ?? 0).round();
+    final int end = (_trimEndMs ?? _durationMs).round();
+    if (start <= 0 && end >= _durationMs) {
+      widget.project.trimStartMs = null;
+      widget.project.trimEndMs = null;
+    } else {
+      widget.project.trimStartMs = start;
+      widget.project.trimEndMs = end;
+    }
+    await widget.store.update(widget.project);
+  }
+
+  void _resetTrim() {
+    setState(() {
+      _trimStartMs = 0;
+      _trimEndMs = _durationMs.toDouble();
+    });
+    _controller?.seekTo(Duration.zero);
+    _persistTrim();
+  }
+
+  // ------------------------------------------------------------------
+  // Export (Export tab).
+  // ------------------------------------------------------------------
+
+  /// An export profile matching the source's own frame, so a trim does
+  /// not silently rescale the picture: source size (long side capped at
+  /// 1920, dimensions rounded down to even), 30 fps, bitrate scaled to
+  /// the frame and clamped to the plugin's valid range.
+  ExportProfile _profileForSource(Size size) {
+    int width = size.width.round();
+    int height = size.height.round();
+    if (width <= 0 || height <= 0) return ExportProfiles.landscape1080;
+    final int longSide = width > height ? width : height;
+    if (longSide > 1920) {
+      final double scale = 1920 / longSide;
+      width = (width * scale).round();
+      height = (height * scale).round();
+    }
+    int even(int v) => v < 2 ? 2 : (v.isEven ? v : v - 1);
+    width = even(width);
+    height = even(height);
+    final int bitrate = (width * height * 4).clamp(2000000, 16000000).toInt();
+    return ExportProfile(
+      id: 'source_match',
+      label: 'Source size',
+      width: width,
+      height: height,
+      frameRate: 30,
+      videoBitrate: bitrate,
+    );
+  }
+
+  /// Exports the trim range (or the full clip when untrimmed) through
+  /// the mobile_video_pro engine into documents/exports/<projectId>.mp4.
+  Future<void> _exportTrimmed() async {
+    final String? sourcePath = widget.project.sourceVideoPath;
+    final VideoPlayerController? controller = _controller;
+    if (sourcePath == null || controller == null || _exporting) return;
+    // Re-exporting overwrites the file the preview may be playing;
+    // step back to the source first so nothing holds it open.
+    if (_previewingExport) {
+      await _loadVideo(sourcePath);
+      if (!mounted) return;
+    }
+    final VideoPlayerController? active = _controller;
+    if (active == null) return;
+    setState(() {
+      _exporting = true;
+      _exportProgress = null;
+      _exportError = null;
+    });
+    try {
+      final Directory docs = await getApplicationDocumentsDirectory();
+      final Directory outDir = Directory('${docs.path}/exports');
+      await outDir.create(recursive: true);
+      final String outputPath = '${outDir.path}/${widget.project.id}.mp4';
+      final int durationMs = active.value.duration.inMilliseconds;
+      final int startMs = (_trimStartMs ?? 0).round();
+      final int endMs = (_trimEndMs ?? durationMs).round();
+      final bool hasTrim = startMs > 0 || endMs < durationMs;
+      final ExportConfig config = ExportConfig(
+        inputPath: sourcePath,
+        outputPath: outputPath,
+        profile: _profileForSource(active.value.size),
+        trimStart: hasTrim ? Duration(milliseconds: startMs) : null,
+        trimEnd: hasTrim ? Duration(milliseconds: endMs) : null,
+      );
+      _progressSub = _exporter.progressEvents.listen(
+        (Map<Object?, Object?> event) {
+          final Object? progress = event['progress'];
+          if (progress is num && mounted) {
+            setState(() {
+              _exportProgress = progress.toDouble();
+            });
+          }
+        },
+        onError: (Object _) {},
+      );
+      final ExportResult result = await _exporter.export(config);
+      final File outFile = File(result.outputPath);
+      int sizeBytes = 0;
+      if (await outFile.exists()) {
+        sizeBytes = await outFile.length();
+      }
+      if (!mounted) return;
+      setState(() {
+        _exportedPath = result.outputPath;
+        _exportedSizeBytes = sizeBytes;
+        _exportError = null;
+      });
+      _showSnack(context, 'Export ready');
+    } on ExportValidationException catch (err) {
+      if (mounted) {
+        setState(() {
+          _exportError =
+              err.issues.map((ExportIssue i) => i.message).join(' ');
+        });
+      }
+    } on PlatformException catch (err) {
+      if (mounted) {
+        setState(() {
+          _exportError = err.message ?? 'Export failed (${err.code}).';
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _exportError = 'Export failed: $err';
+        });
+      }
+    } finally {
+      await _progressSub?.cancel();
+      _progressSub = null;
+      if (mounted) {
+        setState(() {
+          _exporting = false;
+          _exportProgress = null;
+        });
+      }
+    }
+  }
+
+  /// Switches the preview between the source clip and the exported file.
+  Future<void> _toggleExportPreview() async {
+    if (_exporting) return;
+    if (_previewingExport) {
+      final String? sourcePath = widget.project.sourceVideoPath;
+      if (sourcePath != null) await _loadVideo(sourcePath);
+    } else {
+      final String? exportedPath = _exportedPath;
+      if (exportedPath != null) {
+        await _loadVideo(exportedPath, isExport: true);
+      }
     }
   }
 
@@ -754,15 +1064,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 child: _ToolPanel(
                   key: ValueKey<int>(_tabIndex),
                   tab: kEditorTabs[_tabIndex],
-                  leadingAction: _tabIndex == 0
-                      ? _ImportActionCard(
-                          importing: _importing,
-                          hasVideo:
-                              widget.project.sourceVideoPath != null &&
-                              !_videoMissing,
-                          onTap: _importVideo,
-                        )
-                      : null,
+                  leadingAction: _leadingForTab(_tabIndex),
                 ),
               ),
             ),
@@ -792,6 +1094,64 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
       ),
     );
+  }
+
+  /// The real action cards that lead a tab's panel: Edit gets import +
+  /// trim, Export gets the export card; other tabs lead with nothing.
+  Widget? _leadingForTab(int tabIndex) {
+    if (tabIndex == 0) {
+      final bool showTrim = _videoReady &&
+          !_videoMissing &&
+          _trimStartMs != null &&
+          _trimEndMs != null &&
+          _durationMs > 0;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _ImportActionCard(
+            importing: _importing,
+            hasVideo:
+                widget.project.sourceVideoPath != null && !_videoMissing,
+            onTap: _importVideo,
+          ),
+          if (showTrim)
+            _TrimCard(
+              durationMs: _durationMs,
+              startMs: _trimStartMs!,
+              endMs: _trimEndMs!,
+              enabled: !_previewingExport,
+              onStartChanged: _onTrimStartChanged,
+              onEndChanged: _onTrimEndChanged,
+              onChangeEnd: _persistTrim,
+              onReset: _resetTrim,
+            ),
+        ],
+      );
+    }
+    if (tabIndex == 5) {
+      final String rangeLabel = _hasTrim
+          ? 'Trimmed range '
+              '${_formatDuration(Duration(milliseconds: (_trimStartMs ?? 0).round()))}'
+              ' – '
+              '${_formatDuration(Duration(milliseconds: (_trimEndMs ?? 0).round()))}'
+              ' · '
+              '${_formatDuration(Duration(milliseconds: ((_trimEndMs ?? 0) - (_trimStartMs ?? 0)).round()))}'
+              ' long'
+          : 'Full clip · no trim set';
+      return _ExportCard(
+        hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
+        rangeLabel: rangeLabel,
+        exporting: _exporting,
+        progress: _exportProgress,
+        exportedPath: _exportedPath,
+        exportedSizeBytes: _exportedSizeBytes,
+        errorMessage: _exportError,
+        previewingExport: _previewingExport,
+        onExport: _exportTrimmed,
+        onTogglePreview: _toggleExportPreview,
+      );
+    }
+    return null;
   }
 
   /// Project name + import state, under the preview.
@@ -1164,6 +1524,392 @@ class _ImportActionCard extends StatelessWidget {
           color: VydraColors.accent,
         ),
         onTap: importing ? null : onTap,
+      ),
+    );
+  }
+}
+
+/// The Edit tab's trim card (M2 slice 2): start/end sliders bound to
+/// the source duration, with time labels and a reset. Dragging the
+/// start handle seeks the preview to the cut point; the range persists
+/// on the project when a drag ends.
+class _TrimCard extends StatelessWidget {
+  const _TrimCard({
+    required this.durationMs,
+    required this.startMs,
+    required this.endMs,
+    required this.enabled,
+    required this.onStartChanged,
+    required this.onEndChanged,
+    required this.onChangeEnd,
+    required this.onReset,
+  });
+
+  final int durationMs;
+  final double startMs;
+  final double endMs;
+
+  /// False while the preview shows the exported file — the sliders
+  /// describe the source, so they lock until the user switches back.
+  final bool enabled;
+  final ValueChanged<double> onStartChanged;
+  final ValueChanged<double> onEndChanged;
+  final VoidCallback onChangeEnd;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final Duration start = Duration(milliseconds: startMs.round());
+    final Duration end = Duration(milliseconds: endMs.round());
+    final bool isTrimmed = startMs > 0 || endMs < durationMs;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[VydraColors.surface, VydraColors.surfaceRaised],
+        ),
+        borderRadius: VydraRadii.cardRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: VydraColors.accentSoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: VydraColors.border),
+                ),
+                child: const Icon(
+                  Icons.content_cut,
+                  size: 19,
+                  color: VydraColors.accent,
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Text(
+                'Trim',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              if (isTrimmed)
+                TextButton(
+                  onPressed: enabled ? onReset : null,
+                  child: const Text('Reset'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          _TrimSliderRow(
+            label: 'Start',
+            time: _formatDuration(start),
+            value: startMs,
+            max: durationMs.toDouble(),
+            enabled: enabled,
+            onChanged: onStartChanged,
+            onChangeEnd: onChangeEnd,
+          ),
+          _TrimSliderRow(
+            label: 'End',
+            time: _formatDuration(end),
+            value: endMs,
+            max: durationMs.toDouble(),
+            enabled: enabled,
+            onChanged: onEndChanged,
+            onChangeEnd: onChangeEnd,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            isTrimmed
+                ? '${_formatDuration(end - start)} will be exported'
+                : 'Full clip — drag the handles to trim',
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          if (!enabled) ...<Widget>[
+            const SizedBox(height: 4),
+            const Text(
+              'You are previewing the export — switch back to the '
+              'source to adjust the trim.',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// One labelled trim slider row: "Start", the slider, and its time.
+class _TrimSliderRow extends StatelessWidget {
+  const _TrimSliderRow({
+    required this.label,
+    required this.time,
+    required this.value,
+    required this.max,
+    required this.enabled,
+    required this.onChanged,
+    required this.onChangeEnd,
+  });
+
+  final String label;
+  final String time;
+  final double value;
+  final double max;
+  final bool enabled;
+  final ValueChanged<double> onChanged;
+  final VoidCallback onChangeEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: <Widget>[
+        SizedBox(
+          width: 38,
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              activeTrackColor: VydraColors.accent,
+              inactiveTrackColor: const Color(0x3DFFFFFF),
+              thumbColor: VydraColors.accent,
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(
+                enabledThumbRadius: 7,
+              ),
+              overlayShape: const RoundSliderOverlayShape(
+                overlayRadius: 14,
+              ),
+            ),
+            child: Slider(
+              value: value.clamp(0.0, max).toDouble(),
+              max: max > 0 ? max : 1,
+              onChanged: enabled ? onChanged : null,
+              onChangeEnd: enabled ? (_) => onChangeEnd() : null,
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 36,
+          child: Text(
+            time,
+            textAlign: TextAlign.right,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The Export tab's export card (M2 slice 2): runs the trim export
+/// through the mobile_video_pro engine, shows live progress, then the
+/// saved file with a play-export preview toggle. Plugin errors land
+/// here as readable text, never a crash.
+class _ExportCard extends StatelessWidget {
+  const _ExportCard({
+    required this.hasVideo,
+    required this.rangeLabel,
+    required this.exporting,
+    required this.progress,
+    required this.exportedPath,
+    required this.exportedSizeBytes,
+    required this.errorMessage,
+    required this.previewingExport,
+    required this.onExport,
+    required this.onTogglePreview,
+  });
+
+  final bool hasVideo;
+  final String rangeLabel;
+  final bool exporting;
+  final double? progress;
+  final String? exportedPath;
+  final int? exportedSizeBytes;
+  final String? errorMessage;
+  final bool previewingExport;
+  final VoidCallback onExport;
+  final VoidCallback onTogglePreview;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[VydraColors.surface, VydraColors.surfaceRaised],
+        ),
+        borderRadius: VydraRadii.cardRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: VydraColors.accentSoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: VydraColors.border),
+                ),
+                child: const Icon(
+                  Icons.ios_share,
+                  size: 19,
+                  color: VydraColors.accent,
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Text(
+                'Export video',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            hasVideo ? rangeLabel : 'Import a video first (Edit tab).',
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: (hasVideo && !exporting) ? onExport : null,
+              icon: exporting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.ios_share, size: 18),
+              label: Text(exporting ? 'Exporting…' : 'Export trimmed video'),
+            ),
+          ),
+          if (exporting) ...<Widget>[
+            const SizedBox(height: 12),
+            LinearProgressIndicator(
+              value: progress,
+              color: VydraColors.accent,
+              backgroundColor: const Color(0x3DFFFFFF),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              progress != null
+                  ? '${(progress! * 100).round()}%'
+                  : 'Rendering on this device…',
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ],
+          if (errorMessage != null && !exporting) ...<Widget>[
+            const SizedBox(height: 12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Icon(
+                  Icons.error_outline,
+                  size: 16,
+                  color: VydraColors.error,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    errorMessage!,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.error,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (exportedPath != null && !exporting) ...<Widget>[
+            const SizedBox(height: 14),
+            Row(
+              children: <Widget>[
+                const Icon(
+                  Icons.check_circle_outline,
+                  size: 16,
+                  color: VydraColors.accent,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  exportedSizeBytes != null
+                      ? 'Export saved · ${_formatBytes(exportedSizeBytes!)}'
+                      : 'Export saved',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              exportedPath!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: onTogglePreview,
+              icon: Icon(
+                previewingExport ? Icons.undo : Icons.play_circle_outline,
+                size: 18,
+              ),
+              label: Text(
+                previewingExport ? 'Back to source' : 'Play export',
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
