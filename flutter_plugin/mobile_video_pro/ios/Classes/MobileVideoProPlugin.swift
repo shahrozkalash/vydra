@@ -154,6 +154,40 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 code: "stabilize_not_supported",
                 message: "Stabilize rendering is not available in the iOS build.",
                 details: nil))
+        case "followClip":
+            // The Auto Follow pre-render is Android-only (plain
+            // MediaCodec work in NativeMedia.kt); the iOS build
+            // is parked and the app does not offer the flow here.
+            result(FlutterError(
+                code: "follow_not_supported",
+                message: "Auto Follow rendering is not available in the iOS build.",
+                details: nil))
+        case "trackPoint":
+            // The 2D point tracker is Android-only (plain
+            // MediaCodec work in NativeMedia.kt); the iOS build
+            // is parked and the app does not offer the flow here.
+            result(FlutterError(
+                code: "track_not_supported",
+                message: "Point tracking is not available in the iOS build.",
+                details: nil))
+        case "cutoutClip":
+            // The Finder cutout pre-render is Android-only (ONNX
+            // Runtime + MediaCodec in NativeMedia.kt); the iOS
+            // build is parked and the app does not offer the
+            // flow here.
+            result(FlutterError(
+                code: "cutout_not_supported",
+                message: "Cutout rendering is not available in the iOS build.",
+                details: nil))
+        case "keyedStillPreview":
+            // The chroma-key preview still is Android-only (the
+            // CPU still pipeline in MobileVideoProPlugin.kt); the
+            // iOS build is parked and the app does not offer the
+            // flow here.
+            result(FlutterError(
+                code: "keyed_still_not_supported",
+                message: "The chroma key preview is not available in the iOS build.",
+                details: nil))
         case "analyzeScopes":
             // The colour scopes analysis is Android-only (plain
             // bitmap work beside the Media3 grade); the iOS build

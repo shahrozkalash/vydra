@@ -1,6 +1,8 @@
 package dev.mobilevideopro.mobile_video_pro
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
 import android.media.Image
 import android.media.MediaCodec
@@ -73,8 +75,145 @@ internal class NativeMediaEngine(
         val x: Double,
         val y: Double,
         val width: Double,
-        val height: Double
+        val height: Double,
+        // Effects & Tracking (Phase C): kind 'video' (the fields
+        // above are the pixel rect) or 'image' (x/y are the
+        // CENTRE as frame fractions, width the width as a
+        // fraction of the base width; height follows the image's
+        // aspect). rotationDeg is clockwise; opacity 0..1;
+        // keyColorArgb/keyTolerance the chroma key (video and
+        // image); animPreset/animDurationMs the shared animation
+        // spec; trackPath a 2D point track's samples on the BASE
+        // clock as (tMs, dx, dy) triples.
+        val kind: String = "video",
+        val rotationDeg: Double = 0.0,
+        val opacity: Double = 1.0,
+        val keyColorArgb: Long? = null,
+        val keyTolerance: Int = 50,
+        val animPreset: String = "none",
+        val animDurationMs: Long = 600,
+        val trackPath: List<Triple<Long, Double, Double>>? = null
     )
+
+    /** One procedural particle layer for the composite pass:
+     *  [preset] 'dust' | 'sparkles' | 'snow' over the base-clock
+     *  window, [intensity] 0..100 scaling count and opacity. */
+    data class ParticleSpec(
+        val preset: String,
+        val startOffsetMs: Long,
+        val durationMs: Long,
+        val intensity: Int
+    )
+
+    /** The split-screen setting for the composite pass: during
+     *  the partner overlay's window (the OverlaySpec at
+     *  [partnerIndex] in the overlays list), base and partner
+     *  are each centre-cropped into their half — [layout]
+     *  'side' (base left) or 'top' (base top). */
+    data class SplitSpec(
+        val layout: String,
+        val partnerIndex: Int
+    )
+
+    /** The evaluated animation frame (the Kotlin mirror of
+     *  project.dart's AnimFrame — keep the three copies of the
+     *  animation spec in step: Dart, this file, and the Media3
+     *  text stepper in MobileVideoProPlugin.kt). */
+    data class AnimFrame(
+        val opacityMul: Double = 1.0,
+        val dx: Double = 0.0,
+        val dy: Double = 0.0,
+        val scaleMul: Double = 1.0,
+        val rotationDegAdd: Double = 0.0
+    )
+
+    companion object {
+        /** animation_tools.py's ease_out: 1 − (1−t)³. */
+        fun animEaseOut(t: Double): Double {
+            val c = t.coerceIn(0.0, 1.0)
+            return 1 - (1 - c) * (1 - c) * (1 - c)
+        }
+
+        /** The standard easeOutBounce curve. */
+        fun animEaseOutBounce(t: Double): Double {
+            val x = t.coerceIn(0.0, 1.0)
+            val n1 = 7.5625
+            val d1 = 2.75
+            return when {
+                x < 1 / d1 -> n1 * x * x
+                x < 2 / d1 -> {
+                    val u = x - 1.5 / d1
+                    n1 * u * u + 0.75
+                }
+                x < 2.5 / d1 -> {
+                    val u = x - 2.25 / d1
+                    n1 * u * u + 0.9375
+                }
+                else -> {
+                    val u = x - 2.625 / d1
+                    n1 * u * u + 0.984375
+                }
+            }
+        }
+
+        /** Evaluates one overlay's animation at base-clock time
+         *  [tMs] (window [startMs, endMs)): entrances ramp over
+         *  the first animDurationMs (bounded to the window),
+         *  fadeOut over the last. Mirrors project.dart's
+         *  evaluateAnim exactly. */
+        fun evaluateAnim(spec: OverlaySpec, tMs: Long): AnimFrame {
+            val startMs = spec.startOffsetMs
+            val endMs = spec.startOffsetMs + spec.durationMs
+            if (spec.animPreset == "none" || spec.animDurationMs <= 0 ||
+                endMs <= startMs
+            ) {
+                return AnimFrame()
+            }
+            val window = endMs - startMs
+            val dur = min(spec.animDurationMs, window)
+            if (spec.animPreset == "fadeOut") {
+                return AnimFrame(
+                    opacityMul = animEaseOut((endMs - tMs).toDouble() / dur)
+                )
+            }
+            val raw = (tMs - startMs).toDouble() / dur
+            val e = animEaseOut(raw)
+            return when (spec.animPreset) {
+                "fadeIn" -> AnimFrame(opacityMul = e)
+                "slideUp" -> AnimFrame(dy = (1 - e) * 0.25)
+                "slideDown" -> AnimFrame(dy = -(1 - e) * 0.25)
+                "slideLeft" -> AnimFrame(dx = (1 - e) * 0.25)
+                "slideRight" -> AnimFrame(dx = -(1 - e) * 0.25)
+                "scaleIn" -> AnimFrame(scaleMul = 0.5 + 0.5 * e)
+                "spinIn" -> AnimFrame(
+                    rotationDegAdd = (1 - e) * 180,
+                    scaleMul = 0.6 + 0.4 * e
+                )
+                "bounce" -> AnimFrame(
+                    scaleMul = 0.3 + 0.7 * animEaseOutBounce(raw)
+                )
+                else -> AnimFrame()
+            }
+        }
+
+        /** A track path's offset at base-clock [tMs]: the last
+         *  sample at or before it (zero before the first). */
+        fun trackOffsetAt(
+            path: List<Triple<Long, Double, Double>>?,
+            tMs: Long
+        ): Pair<Double, Double> {
+            if (path.isNullOrEmpty()) return 0.0 to 0.0
+            var best = path[0]
+            for (p in path) {
+                if (p.first <= tMs) best = p else break
+            }
+            return if (tMs < path[0].first) {
+                0.0 to 0.0
+            } else {
+                best.second to best.third
+            }
+        }
+    }
 
     companion object {
         const val MAX_REVERSE_SPAN_MS = 60_000L
@@ -1025,13 +1164,15 @@ internal class NativeMediaEngine(
         basePath: String,
         overlays: List<OverlaySpec>,
         outputPath: String,
-        operationId: String
+        operationId: String,
+        particles: List<ParticleSpec> = emptyList(),
+        split: SplitSpec? = null
     ) {
         val base = File(basePath)
         if (!base.exists()) {
             throw NativeException("input_missing", "Base file does not exist: $basePath")
         }
-        if (overlays.isEmpty()) {
+        if (overlays.isEmpty() && particles.isEmpty() && split == null) {
             throw NativeException("invalid_arguments", "No overlays to composite.")
         }
         for (spec in overlays) {
@@ -1041,12 +1182,23 @@ internal class NativeMediaEngine(
                     "Overlay file does not exist: ${spec.sourcePath}"
                 )
             }
-            if (spec.durationMs <= 0 || spec.width <= 0 || spec.height <= 0) {
+            if (spec.durationMs <= 0 || spec.width <= 0 ||
+                (spec.kind == "video" && spec.height <= 0)
+            ) {
                 throw NativeException(
                     "invalid_arguments",
                     "Every overlay needs a positive duration and rectangle."
                 )
             }
+        }
+        if (split != null &&
+            (split.partnerIndex < 0 || split.partnerIndex >= overlays.size ||
+                overlays[split.partnerIndex].kind != "video")
+        ) {
+            throw NativeException(
+                "invalid_arguments",
+                "The split-screen partner must be a video overlay."
+            )
         }
         val (baseW, baseH, baseRotation) = metadata(basePath)
         if (baseW <= 0 || baseH <= 0) {
@@ -1059,7 +1211,8 @@ internal class NativeMediaEngine(
         val videoTemp = File(workDir, "video_only_$operationId.mp4")
         try {
             renderCompositeVideo(
-                basePath, overlays, videoTemp, outW, outH, baseRotation, operationId
+                basePath, overlays, videoTemp, outW, outH, baseRotation,
+                operationId, particles, split
             )
             progress(operationId, "composite", 0.92)
             mergeAv(
@@ -1237,7 +1390,9 @@ internal class NativeMediaEngine(
         outW: Int,
         outH: Int,
         baseRotation: Int,
-        operationId: String
+        operationId: String,
+        particles: List<ParticleSpec> = emptyList(),
+        split: SplitSpec? = null
     ) {
         // --- Encoder (surface input) + muxer for the temp file. ---
         val baseFps = try {
@@ -1376,17 +1531,50 @@ internal class NativeMediaEngine(
         }
 
         var program = 0
+        var program2d = 0
+        var programPoints = 0
         val base = FrameSource(basePath, 0)
         val liveOverlays = mutableMapOf<Int, FrameSource>()
-        val overlayRotations = overlays.map { metadata(it.sourcePath).third }
+        val overlayRotations = overlays.map {
+            if (it.kind == "video") metadata(it.sourcePath).third else 0
+        }
+        // Image overlays: bitmap textures decoded once, keyed by
+        // overlay index — (texture id, pixel width, pixel height).
+        val imageTextures = mutableMapOf<Int, Triple<Int, Int, Int>>()
+        var splitSource: FrameSource? = null
         try {
             program = buildGlProgram()
+            program2d = buildProgram(
+                GlRes.VERTEX_SHADER_2D, GlRes.FRAGMENT_SHADER_2D
+            )
+            programPoints = buildProgram(
+                GlRes.VERTEX_SHADER_POINTS, GlRes.FRAGMENT_SHADER_POINTS
+            )
             val aPosition = GLES20.glGetAttribLocation(program, "aPosition")
             val aTexCoord = GLES20.glGetAttribLocation(program, "aTextureCoord")
             val uMVP = GLES20.glGetUniformLocation(program, "uMVPMatrix")
             val uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
             val uTexRot = GLES20.glGetUniformLocation(program, "uTexRot")
             val uTexture = GLES20.glGetUniformLocation(program, "uTexture")
+            val uOpacity = GLES20.glGetUniformLocation(program, "uOpacity")
+            val uKeyColor = GLES20.glGetUniformLocation(program, "uKeyColor")
+            val uKeyEnabled =
+                GLES20.glGetUniformLocation(program, "uKeyEnabled")
+            val uKeyTol = GLES20.glGetUniformLocation(program, "uKeyTol")
+            val a2Position = GLES20.glGetAttribLocation(program2d, "aPosition")
+            val a2TexCoord =
+                GLES20.glGetAttribLocation(program2d, "aTextureCoord")
+            val u2MVP = GLES20.glGetUniformLocation(program2d, "uMVPMatrix")
+            val u2Texture = GLES20.glGetUniformLocation(program2d, "uTexture")
+            val u2Opacity = GLES20.glGetUniformLocation(program2d, "uOpacity")
+            val u2KeyColor =
+                GLES20.glGetUniformLocation(program2d, "uKeyColor")
+            val u2KeyEnabled =
+                GLES20.glGetUniformLocation(program2d, "uKeyEnabled")
+            val u2KeyTol = GLES20.glGetUniformLocation(program2d, "uKeyTol")
+            val aPPosition =
+                GLES20.glGetAttribLocation(programPoints, "aPosition")
+            val uPColor = GLES20.glGetUniformLocation(programPoints, "uColor")
             val vertexBuffer = ByteBuffer
                 .allocateDirect(GlRes.QUAD_VERTICES.size * 4)
                 .order(ByteOrder.nativeOrder())
@@ -1399,12 +1587,41 @@ internal class NativeMediaEngine(
                 .asFloatBuffer()
                 .put(GlRes.QUAD_TEXCOORDS)
             texBuffer.position(0)
+            // The 2D program's texcoords are V-flipped: a bitmap's
+            // first row is its TOP, and GLUtils uploads it as row
+            // zero of the texture.
+            val texBuffer2d = ByteBuffer
+                .allocateDirect(GlRes.QUAD_TEXCOORDS.size * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+                .put(floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+            texBuffer2d.position(0)
+
+            fun setKeyUniforms(
+                locColor: Int, locEnabled: Int, locTol: Int,
+                keyArgb: Long?
+            ) {
+                if (keyArgb == null) {
+                    GLES20.glUniform1f(locEnabled, 0f)
+                } else {
+                    GLES20.glUniform1f(locEnabled, 1f)
+                    GLES20.glUniform3f(
+                        locColor,
+                        ((keyArgb shr 16) and 0xFF) / 255f,
+                        ((keyArgb shr 8) and 0xFF) / 255f,
+                        (keyArgb and 0xFF) / 255f
+                    )
+                }
+            }
 
             fun drawQuad(
                 textureId: Int,
                 transform: FloatArray,
                 mvp: FloatArray,
-                texRot: FloatArray
+                texRot: FloatArray,
+                opacity: Float = 1f,
+                keyArgb: Long? = null,
+                keyTolerance: Int = 50
             ) {
                 GLES20.glUseProgram(program)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -1415,6 +1632,13 @@ internal class NativeMediaEngine(
                 GLES20.glUniformMatrix4fv(uMVP, 1, false, mvp, 0)
                 GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, transform, 0)
                 GLES20.glUniformMatrix2fv(uTexRot, 1, false, texRot, 0)
+                GLES20.glUniform1f(uOpacity, opacity)
+                setKeyUniforms(uKeyColor, uKeyEnabled, uKeyTol, keyArgb)
+                if (keyArgb != null) {
+                    GLES20.glUniform1f(
+                        uKeyTol, GlRes.keyTolDistance(keyTolerance)
+                    )
+                }
                 GLES20.glEnableVertexAttribArray(aPosition)
                 GLES20.glVertexAttribPointer(
                     aPosition, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer
@@ -1428,11 +1652,204 @@ internal class NativeMediaEngine(
                 GLES20.glDisableVertexAttribArray(aTexCoord)
             }
 
+            fun drawQuad2d(
+                textureId: Int,
+                mvp: FloatArray,
+                opacity: Float,
+                keyArgb: Long?,
+                keyTolerance: Int
+            ) {
+                GLES20.glUseProgram(program2d)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
+                GLES20.glUniform1i(u2Texture, 0)
+                GLES20.glUniformMatrix4fv(u2MVP, 1, false, mvp, 0)
+                GLES20.glUniform1f(u2Opacity, opacity)
+                setKeyUniforms(u2KeyColor, u2KeyEnabled, u2KeyTol, keyArgb)
+                if (keyArgb != null) {
+                    GLES20.glUniform1f(
+                        u2KeyTol, GlRes.keyTolDistance(keyTolerance)
+                    )
+                }
+                GLES20.glEnableVertexAttribArray(a2Position)
+                GLES20.glVertexAttribPointer(
+                    a2Position, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer
+                )
+                GLES20.glEnableVertexAttribArray(a2TexCoord)
+                GLES20.glVertexAttribPointer(
+                    a2TexCoord, 2, GLES20.GL_FLOAT, false, 0, texBuffer2d
+                )
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                GLES20.glDisableVertexAttribArray(a2Position)
+                GLES20.glDisableVertexAttribArray(a2TexCoord)
+            }
+
+            /** Decodes an image overlay's bitmap once into a GL
+             *  texture; null when the file cannot be decoded (the
+             *  overlay is then skipped, never guessed). */
+            fun imageTexture(index: Int, path: String): Triple<Int, Int, Int>? {
+                imageTextures[index]?.let { return it }
+                val bitmap = try {
+                    BitmapFactory.decodeFile(path)
+                } catch (e: Exception) {
+                    null
+                } ?: return null
+                val ids = IntArray(1)
+                GLES20.glGenTextures(1, ids, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
+                    GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER,
+                    GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
+                    GLES20.GL_CLAMP_TO_EDGE
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,
+                    GLES20.GL_CLAMP_TO_EDGE
+                )
+                android.opengl.GLUtils.texImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, bitmap, 0
+                )
+                val entry = Triple(ids[0], bitmap.width, bitmap.height)
+                bitmap.recycle()
+                imageTextures[index] = entry
+                return entry
+            }
+
+            // Particle layers' per-particle parameters, generated
+            // once per layer from the deterministic seed (the
+            // particle_effects.py model: fixed seed, per-particle
+            // start position / radius / speed scale / sway phase).
+            val particleParams = mutableMapOf<Int, FloatArray>()
+            fun drawParticles(spec: ParticleSpec, layerIndex: Int, pts: Long) {
+                // Preset table (particle_effects.py): max count,
+                // vertical speed px/s (+ down), sway px, radius
+                // range at 720p, colour, base opacity.
+                val preset = when (spec.preset) {
+                    "snow" -> floatArrayOf(
+                        160f, 110f, 35f, 1.5f, 4.5f,
+                        0.96f, 0.98f, 1.0f, 0.8f
+                    )
+                    "sparkles" -> floatArrayOf(
+                        90f, -12f, 15f, 1.5f, 3.5f,
+                        1.0f, 0.95f, 0.75f, 0.85f
+                    )
+                    else -> floatArrayOf( // dust
+                        110f, 15f, 22f, 1.0f, 2.5f,
+                        0.90f, 0.88f, 0.82f, 0.45f
+                    )
+                }
+                val intensity = spec.intensity.coerceIn(0, 100) / 100f
+                val count = (preset[0] * intensity).toInt()
+                if (count <= 0) return
+                val params = particleParams.getOrPut(layerIndex) {
+                    val rng = kotlin.random.Random(42 + layerIndex * 7919)
+                    // Per particle: x0, y0 (fractions), radius
+                    // (720p px), speed scale, phase, frequency.
+                    FloatArray(count * 6) { i ->
+                        when (i % 6) {
+                            0, 1 -> rng.nextFloat()
+                            2 -> preset[3] +
+                                rng.nextFloat() * (preset[4] - preset[3])
+                            3 -> 0.6f + rng.nextFloat() * 0.8f
+                            4 -> rng.nextFloat() * 6.2832f
+                            else -> 0.8f + rng.nextFloat() * 1.4f
+                        }
+                    }
+                }
+                val tSec =
+                    (pts / 1000.0 - spec.startOffsetMs) / 1000.0
+                val sizeScale = outH / 720f
+                val data = FloatArray(count * 4)
+                for (i in 0 until count) {
+                    val o = i * 6
+                    val xPx = (
+                        (
+                            params[o] * outW +
+                                kotlin.math.sin(
+                                    tSec * params[o + 5] + params[o + 4]
+                                ) * preset[2]
+                            ) % outW + outW
+                        ) % outW
+                    val yPx = (
+                        (
+                            params[o + 1] * outH +
+                                tSec * preset[1] * params[o + 3]
+                            ) % outH + outH
+                        ) % outH
+                    val twinkle = if (spec.preset == "sparkles") {
+                        0.5 + 0.5 * kotlin.math.sin(
+                            tSec * 3.0 * params[o + 5] + params[o + 4]
+                        )
+                    } else {
+                        1.0
+                    }
+                    data[i * 4] = (xPx / outW * 2 - 1).toFloat()
+                    data[i * 4 + 1] = (1 - yPx / outH * 2).toFloat()
+                    data[i * 4 + 2] =
+                        max(1f, params[o + 2] * 2 * sizeScale)
+                    data[i * 4 + 3] =
+                        (preset[8] * intensity * twinkle).toFloat()
+                }
+                val buffer = ByteBuffer
+                    .allocateDirect(data.size * 4)
+                    .order(ByteOrder.nativeOrder())
+                    .asFloatBuffer()
+                    .put(data)
+                buffer.position(0)
+                GLES20.glUseProgram(programPoints)
+                GLES20.glUniform3f(uPColor, preset[5], preset[6], preset[7])
+                GLES20.glEnableVertexAttribArray(aPPosition)
+                GLES20.glVertexAttribPointer(
+                    aPPosition, 4, GLES20.GL_FLOAT, false, 0, buffer
+                )
+                GLES20.glDrawArrays(GLES20.GL_POINTS, 0, count)
+                GLES20.glDisableVertexAttribArray(aPPosition)
+            }
+
             val identity = FloatArray(16)
             Matrix.setIdentityM(identity, 0)
             val baseTexRot = texRotationMatrix(baseRotation)
             GLES20.glViewport(0, 0, outW, outH)
             GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(
+                GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA
+            )
+            // The centre-crop texture matrices for split screen:
+            // sampling the middle half of the frame along the
+            // split axis (the other axis is untouched), composed
+            // AFTER the source's own transform.
+            fun cropMatrix(horizontal: Boolean): FloatArray {
+                val m = FloatArray(16)
+                Matrix.setIdentityM(m, 0)
+                if (horizontal) {
+                    m[0] = 0.5f
+                    m[12] = 0.25f
+                } else {
+                    m[5] = 0.5f
+                    m[13] = 0.25f
+                }
+                return m
+            }
+            fun halfMvp(layout: String, baseHalf: Boolean): FloatArray {
+                val m = FloatArray(16)
+                Matrix.setIdentityM(m, 0)
+                if (layout == "side") {
+                    Matrix.translateM(m, 0, if (baseHalf) -0.5f else 0.5f, 0f, 0f)
+                    Matrix.scaleM(m, 0, 0.5f, 1f, 1f)
+                } else {
+                    Matrix.translateM(m, 0, 0f, if (baseHalf) 0.5f else -0.5f, 0f)
+                    Matrix.scaleM(m, 0, 1f, 0.5f, 1f)
+                }
+                return m
+            }
             var lastPts = -1L
             var frames = 0
             while (true) {
@@ -1441,20 +1858,116 @@ internal class NativeMediaEngine(
                 val pts = base.currentPtsUs
                 if (pts == lastPts) break
                 lastPts = pts
+                val ptsMs = pts / 1000
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-                drawQuad(base.textureId, base.transformMatrix, identity, baseTexRot)
+                // Split screen: while the partner's window runs,
+                // base and partner each fill one half, centre-
+                // cropped along the split axis. (The crop is
+                // composed after the SurfaceTexture transform;
+                // for a metadata-rotated source the crop axis is
+                // the rotated frame's — a documented corner.)
+                val partnerSpec = split?.let { overlays[it.partnerIndex] }
+                val splitActive = split != null && partnerSpec != null &&
+                    ptsMs >= partnerSpec.startOffsetMs &&
+                    ptsMs < partnerSpec.startOffsetMs + partnerSpec.durationMs
+                if (splitActive && split != null && partnerSpec != null) {
+                    val horizontal = split.layout == "side"
+                    val crop = cropMatrix(horizontal)
+                    val baseTransform = FloatArray(16)
+                    Matrix.multiplyMM(
+                        baseTransform, 0, crop, 0, base.transformMatrix, 0
+                    )
+                    drawQuad(
+                        base.textureId, baseTransform,
+                        halfMvp(split.layout, true), baseTexRot
+                    )
+                    val source = splitSource ?: FrameSource(
+                        partnerSpec.sourcePath, partnerSpec.sourceInMs * 1000
+                    ).also { splitSource = it }
+                    val wantUs = partnerSpec.sourceInMs * 1000 +
+                        (pts - partnerSpec.startOffsetMs * 1000)
+                    if (source.advanceTo(wantUs)) {
+                        val partnerTransform = FloatArray(16)
+                        Matrix.multiplyMM(
+                            partnerTransform, 0, crop, 0,
+                            source.transformMatrix, 0
+                        )
+                        drawQuad(
+                            source.textureId, partnerTransform,
+                            halfMvp(split.layout, false),
+                            texRotationMatrix(overlayRotations[split.partnerIndex])
+                        )
+                    }
+                } else {
+                    drawQuad(
+                        base.textureId, base.transformMatrix, identity,
+                        baseTexRot
+                    )
+                    if (split != null && partnerSpec != null &&
+                        ptsMs >= partnerSpec.startOffsetMs +
+                            partnerSpec.durationMs
+                    ) {
+                        splitSource?.release()
+                        splitSource = null
+                    }
+                }
                 // Overlays in list order (lowest track first —
                 // later draws paint over earlier ones, exactly
-                // the preview's stacking).
+                // the preview's stacking). The split partner is
+                // drawn by the split block above, not here.
                 for ((index, spec) in overlays.withIndex()) {
+                    if (splitActive && split != null &&
+                        index == split.partnerIndex
+                    ) {
+                        continue
+                    }
                     val startUs = spec.startOffsetMs * 1000
                     val endUs = startUs + spec.durationMs * 1000
                     if (pts < startUs || pts >= endUs) {
                         // Past its window for good: free the
                         // decoder (a spec never reactivates).
-                        if (pts >= endUs) {
+                        if (pts >= endUs && spec.kind == "video") {
                             liveOverlays.remove(index)?.release()
                         }
+                        continue
+                    }
+                    // The frame's evaluated animation + track
+                    // offset (the shared animation spec, evaluated
+                    // per frame — image animation is SMOOTH here;
+                    // only Media3 text animation is stepped).
+                    val anim = evaluateAnim(spec, ptsMs)
+                    val (trackDx, trackDy) =
+                        trackOffsetAt(spec.trackPath, ptsMs)
+                    if (spec.kind == "image") {
+                        val tex = imageTexture(index, spec.sourcePath)
+                            ?: continue
+                        val cx = spec.x + anim.dx + trackDx
+                        val cy = spec.y + anim.dy + trackDy
+                        val wNdc = spec.width * 2 * anim.scaleMul
+                        val hNdc = wNdc * (outW.toDouble() / outH) *
+                            (tex.third.toDouble() / tex.second)
+                        val mvp = FloatArray(16)
+                        Matrix.setIdentityM(mvp, 0)
+                        Matrix.translateM(
+                            mvp, 0,
+                            (cx * 2 - 1).toFloat(), (1 - cy * 2).toFloat(), 0f
+                        )
+                        Matrix.rotateM(
+                            mvp, 0,
+                            -(spec.rotationDeg + anim.rotationDegAdd)
+                                .toFloat(),
+                            0f, 0f, 1f
+                        )
+                        Matrix.scaleM(
+                            mvp, 0, (wNdc / 2).toFloat(),
+                            (hNdc / 2).toFloat(), 1f
+                        )
+                        drawQuad2d(
+                            tex.first, mvp,
+                            (spec.opacity * anim.opacityMul)
+                                .coerceIn(0.0, 1.0).toFloat(),
+                            spec.keyColorArgb, spec.keyTolerance
+                        )
                         continue
                     }
                     val source = liveOverlays.getOrPut(index) {
@@ -1464,26 +1977,53 @@ internal class NativeMediaEngine(
                     if (!source.advanceTo(wantUs)) continue
                     // The preview's rectangle, in output pixels:
                     // x/y arrive as the top-left corner (y down);
-                    // NDC y is up, so the quad's centre flips.
-                    val nx0 = (spec.x / outW * 2 - 1).toFloat()
-                    val nx1 = ((spec.x + spec.width) / outW * 2 - 1).toFloat()
-                    val nyTop = (1 - spec.y / outH * 2).toFloat()
-                    val nyBottom =
-                        (1 - (spec.y + spec.height) / outH * 2).toFloat()
+                    // NDC y is up, so the quad's centre flips. The
+                    // animation/track offsets shift the centre by
+                    // frame fractions; spin/scale act on the quad.
+                    val cxPx = spec.x + spec.width / 2 +
+                        (anim.dx + trackDx) * outW
+                    val cyPx = spec.y + spec.height / 2 +
+                        (anim.dy + trackDy) * outH
+                    val nx0 = (cxPx - spec.width * anim.scaleMul / 2) /
+                        outW * 2 - 1
+                    val nx1 = (cxPx + spec.width * anim.scaleMul / 2) /
+                        outW * 2 - 1
+                    val nyTop = 1 - (cyPx - spec.height * anim.scaleMul / 2) /
+                        outH * 2
+                    val nyBottom = 1 - (cyPx + spec.height * anim.scaleMul / 2) /
+                        outH * 2
                     val mvp = FloatArray(16)
                     Matrix.setIdentityM(mvp, 0)
                     Matrix.translateM(
                         mvp, 0,
-                        (nx0 + nx1) / 2, (nyTop + nyBottom) / 2, 0f
+                        ((nx0 + nx1) / 2).toFloat(),
+                        ((nyTop + nyBottom) / 2).toFloat(), 0f
+                    )
+                    Matrix.rotateM(
+                        mvp, 0,
+                        -(spec.rotationDeg + anim.rotationDegAdd).toFloat(),
+                        0f, 0f, 1f
                     )
                     Matrix.scaleM(
                         mvp, 0,
-                        (nx1 - nx0) / 2, (nyTop - nyBottom) / 2, 1f
+                        ((nx1 - nx0) / 2).toFloat(),
+                        ((nyTop - nyBottom) / 2).toFloat(), 1f
                     )
                     drawQuad(
                         source.textureId, source.transformMatrix, mvp,
-                        texRotationMatrix(overlayRotations[index])
+                        texRotationMatrix(overlayRotations[index]),
+                        (spec.opacity * anim.opacityMul)
+                            .coerceIn(0.0, 1.0).toFloat(),
+                        spec.keyColorArgb, spec.keyTolerance
                     )
+                }
+                // Particle layers over everything, in list order.
+                for ((layerIndex, spec) in particles.withIndex()) {
+                    if (ptsMs >= spec.startOffsetMs &&
+                        ptsMs < spec.startOffsetMs + spec.durationMs
+                    ) {
+                        drawParticles(spec, layerIndex, pts)
+                    }
                 }
                 EGLExt.eglPresentationTimeANDROID(display, eglSurface, pts * 1000)
                 EGL14.eglSwapBuffers(display, eglSurface)
@@ -1508,7 +2048,15 @@ internal class NativeMediaEngine(
             base.release()
             for ((_, source) in liveOverlays) source.release()
             liveOverlays.clear()
+            splitSource?.release()
+            splitSource = null
+            for ((_, tex) in imageTextures) {
+                GLES20.glDeleteTextures(1, intArrayOf(tex.first), 0)
+            }
+            imageTextures.clear()
             if (program != 0) GLES20.glDeleteProgram(program)
+            if (program2d != 0) GLES20.glDeleteProgram(program2d)
+            if (programPoints != 0) GLES20.glDeleteProgram(programPoints)
             EGL14.eglMakeCurrent(
                 display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
                 EGL14.EGL_NO_CONTEXT
@@ -1530,7 +2078,12 @@ internal class NativeMediaEngine(
         }
     }
 
-    private fun buildGlProgram(): Int {
+    private fun buildGlProgram(): Int =
+        buildProgram(GlRes.VERTEX_SHADER, GlRes.FRAGMENT_SHADER)
+
+    /** Compiles and links one GL program from shader sources
+     *  (the composite family's shared helper). */
+    private fun buildProgram(vertexSource: String, fragmentSource: String): Int {
         fun compile(type: Int, source: String): Int {
             val shader = GLES20.glCreateShader(type)
             GLES20.glShaderSource(shader, source)
@@ -1544,8 +2097,8 @@ internal class NativeMediaEngine(
             }
             return shader
         }
-        val vertex = compile(GLES20.GL_VERTEX_SHADER, GlRes.VERTEX_SHADER)
-        val fragment = compile(GLES20.GL_FRAGMENT_SHADER, GlRes.FRAGMENT_SHADER)
+        val vertex = compile(GLES20.GL_VERTEX_SHADER, vertexSource)
+        val fragment = compile(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
         val program = GLES20.glCreateProgram()
         GLES20.glAttachShader(program, vertex)
         GLES20.glAttachShader(program, fragment)
@@ -2800,6 +3353,722 @@ internal class NativeMediaEngine(
         )
     }
 
+    /** Resamples the crop window ([cropX], [cropY], [cropW],
+     *  [cropH]) of one I420 frame to [outW]×[outH]: bilinear
+     *  luma, nearest chroma at half resolution (the
+     *  shiftFrameI420 sampler generalised to a moving window —
+     *  the Auto Follow render). */
+    private fun cropResizeI420(
+        frame: ByteArray,
+        w: Int,
+        h: Int,
+        cropX: Double,
+        cropY: Double,
+        cropW: Double,
+        cropH: Double,
+        outW: Int,
+        outH: Int
+    ): ByteArray {
+        val out = ByteArray(outW * outH * 3 / 2)
+        fun sampleLuma(sx: Double, sy: Double): Int {
+            val x0 = sx.toInt().coerceIn(0, w - 1)
+            val y0 = sy.toInt().coerceIn(0, h - 1)
+            val x1 = min(x0 + 1, w - 1)
+            val y1 = min(y0 + 1, h - 1)
+            val fx = (sx - x0).coerceIn(0.0, 1.0)
+            val fy = (sy - y0).coerceIn(0.0, 1.0)
+            val a = frame[y0 * w + x0].toInt() and 0xFF
+            val b = frame[y0 * w + x1].toInt() and 0xFF
+            val c = frame[y1 * w + x0].toInt() and 0xFF
+            val d = frame[y1 * w + x1].toInt() and 0xFF
+            val top = a + (b - a) * fx
+            val bottom = c + (d - c) * fx
+            return (top + (bottom - top) * fy).roundToInt().coerceIn(0, 255)
+        }
+        for (y in 0 until outH) {
+            val sy = cropY + (y + 0.5) * cropH / outH - 0.5
+            for (x in 0 until outW) {
+                val sx = cropX + (x + 0.5) * cropW / outW - 0.5
+                out[y * outW + x] = sampleLuma(sx, sy).toByte()
+            }
+        }
+        val cw = w / 2
+        val ch = h / 2
+        val ocw = outW / 2
+        val och = outH / 2
+        val ySize = w * h
+        val oYSize = outW * outH
+        for (plane in 0..1) {
+            val offset = ySize + plane * cw * ch
+            val oOffset = oYSize + plane * ocw * och
+            for (y in 0 until och) {
+                val sy = ((cropY / 2 + (y + 0.5) * (cropH / 2) / och - 0.5)
+                    .roundToInt()).coerceIn(0, ch - 1)
+                for (x in 0 until ocw) {
+                    val sx = ((cropX / 2 + (x + 0.5) * (cropW / 2) / ocw - 0.5)
+                        .roundToInt()).coerceIn(0, cw - 1)
+                    out[oOffset + y * ocw + x] = frame[offset + sy * cw + sx]
+                }
+            }
+        }
+        return out
+    }
+
+    /** Auto Follow pre-render (follow_cam.py's shipping idea in
+     *  bounded form): pass 1 estimates the moving subject's
+     *  centroid per frame — the frame-difference centroid on
+     *  downscaled luma, falling back to the luma-contrast
+     *  centroid when a frame barely moves — and smooths it;
+     *  pass 2 renders a crop window of the requested aspect
+     *  following the smoothed path, with a gentle push-in (the
+     *  window eases to 85% of its full size over the first fifth
+     *  of the clip). Translation and zoom only; the window is
+     *  clamped inside the source frame at all times. */
+    fun followClip(
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        aspectW: Int,
+        aspectH: Int,
+        operationId: String
+    ): PreRenderOutcome {
+        val source = File(sourcePath)
+        if (!source.exists()) {
+            throw NativeException("input_missing", "Source file does not exist: $sourcePath")
+        }
+        val spanMs = endMs - startMs
+        if (startMs < 0 || spanMs <= 0 || aspectW <= 0 || aspectH <= 0) {
+            throw NativeException(
+                "invalid_arguments", "Auto Follow needs 0 <= startMs < endMs and an aspect."
+            )
+        }
+        if (spanMs > MAX_REVERSE_SPAN_MS) {
+            throw NativeException(
+                "prerender_span_too_long",
+                "This pass is limited to ${MAX_REVERSE_SPAN_MS / 1000} seconds " +
+                    "per clip; this span is ${(spanMs + 999) / 1000} seconds. " +
+                    "Trim the clip first."
+            )
+        }
+        val dir = File(context.cacheDir, "follow")
+        dir.mkdirs()
+        val key = Integer.toHexString(sourcePath.hashCode()) + "_" +
+            source.length() + "_" + startMs + "_" + endMs +
+            "_${aspectW}x$aspectH"
+        val outFile = File(dir, "follow_$key.mp4")
+        if (outFile.exists() && outFile.length() > 0) {
+            val (w, h, _) = metadata(outFile.absolutePath)
+            return PreRenderOutcome(
+                outFile.absolutePath, spanMs, w, h,
+                hasAudioTrack(outFile.absolutePath)
+            )
+        }
+        val (srcW0, srcH0, rotation) = metadata(sourcePath)
+        if (srcW0 <= 0 || srcH0 <= 0) {
+            throw NativeException("prerender_failed", "The source has no size.")
+        }
+        val longSide = max(srcW0, srcH0)
+        val scale = if (longSide > MAX_LONG_SIDE) {
+            MAX_LONG_SIDE.toDouble() / longSide
+        } else {
+            1.0
+        }
+        val srcW = evenDown((srcW0 * scale).roundToInt())
+        val srcH = evenDown((srcH0 * scale).roundToInt())
+        // The largest window of the requested aspect inside the
+        // source; the output is exactly that window's size.
+        val aspect = aspectW.toDouble() / aspectH
+        var cropW = srcW
+        var cropH = (srcW / aspect).roundToInt()
+        if (cropH > srcH) {
+            cropH = srcH
+            cropW = (srcH * aspect).roundToInt()
+        }
+        val outW = evenDown(cropW)
+        val outH = evenDown(cropH)
+        // Pass 1: the subject path on small luma frames.
+        val smallW = min(320, srcW) / 2 * 2
+        val smallH = max(2, (srcH.toDouble() * smallW / srcW).roundToInt() / 2 * 2)
+        val centroids = mutableListOf<Pair<Double, Double>>()
+        var prevY: ByteArray? = null
+        decodeSpanFrames(
+            sourcePath, startMs * 1000, endMs * 1000, smallW, smallH
+        ) { frame, _ ->
+            val y = frame.copyOf(smallW * smallH)
+            val prev = prevY
+            var sx = 0.0
+            var sy = 0.0
+            var sw = 0.0
+            if (prev != null) {
+                // Frame-difference centroid: where the picture
+                // MOVES is where the subject is.
+                for (yy in 0 until smallH) {
+                    for (xx in 0 until smallW) {
+                        val d = abs(
+                            (y[yy * smallW + xx].toInt() and 0xFF) -
+                                (prev[yy * smallW + xx].toInt() and 0xFF)
+                        )
+                        if (d > 12) {
+                            sx += xx * d
+                            sy += yy * d
+                            sw += d
+                        }
+                    }
+                }
+            }
+            if (sw <= 0.0) {
+                // No usable motion (first frame, or a still
+                // shot): the luma-contrast centroid — where the
+                // picture differs from its own mean.
+                var mean = 0.0
+                for (i in 0 until smallW * smallH) {
+                    mean += y[i].toInt() and 0xFF
+                }
+                mean /= (smallW * smallH)
+                for (yy in 0 until smallH) {
+                    for (xx in 0 until smallW) {
+                        val d = abs((y[yy * smallW + xx].toInt() and 0xFF) - mean)
+                        sx += xx * d
+                        sy += yy * d
+                        sw += d
+                    }
+                }
+            }
+            if (sw > 0.0) {
+                centroids.add((sx / sw) / smallW to (sy / sw) / smallH)
+            } else {
+                centroids.add(0.5 to 0.5)
+            }
+            prevY = y
+        }
+        if (centroids.size < 2) {
+            throw NativeException(
+                "prerender_failed", "Too few frames to follow."
+            )
+        }
+        // Hold the last centroid when a frame had no signal at
+        // all (a flat frame repeats its predecessor), then smooth.
+        val radius = 15
+        fun smoothPath(values: DoubleArray): DoubleArray {
+            val out = DoubleArray(values.size)
+            for (i in values.indices) {
+                var sum = 0.0
+                var n = 0
+                for (j in max(0, i - radius)..min(values.size - 1, i + radius)) {
+                    sum += values[j]
+                    n++
+                }
+                out[i] = sum / n
+            }
+            return out
+        }
+        val pathX = smoothPath(DoubleArray(centroids.size) { centroids[it].first })
+        val pathY = smoothPath(DoubleArray(centroids.size) { centroids[it].second })
+        // Pass 2: the crop-follow render (runPreRender's shape,
+        // with the follow window; the output size differs from
+        // the source's, so the scaffolding is repeated here).
+        val fps = try {
+            val ext = MediaExtractor()
+            ext.setDataSource(sourcePath)
+            val t = findTrack(ext, "video/")
+            val f = if (t >= 0) ext.getTrackFormat(t) else null
+            val rate = if (f != null && f.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                f.getInteger(MediaFormat.KEY_FRAME_RATE)
+            } else {
+                30
+            }
+            ext.release()
+            rate.coerceIn(1, 120)
+        } catch (e: Exception) {
+            30
+        }
+        val workDir = File(dir, "work_$key")
+        workDir.deleteRecursively()
+        workDir.mkdirs()
+        try {
+            val videoTemp = File(workDir, "video.mp4")
+            val encoder = SpanEncoder(videoTemp, outW, outH, fps)
+            val estFrames = max(1L, spanMs * fps / 1000)
+            var seen = 0
+            try {
+                decodeSpanFrames(
+                    sourcePath, startMs * 1000, endMs * 1000, srcW, srcH
+                ) { frame, _ ->
+                    val i = min(seen, pathX.size - 1)
+                    val zoomT = min(1.0, seen / (0.2 * pathX.size))
+                    val winScale = 1.0 - 0.15 * zoomT
+                    val winW = outW * winScale
+                    val winH = outH * winScale
+                    val cx = (pathX[i] * srcW).coerceIn(
+                        winW / 2, srcW - winW / 2
+                    )
+                    val cy = (pathY[i] * srcH).coerceIn(
+                        winH / 2, srcH - winH / 2
+                    )
+                    encoder.queue(
+                        cropResizeI420(
+                            frame, srcW, srcH,
+                            cx - winW / 2, cy - winH / 2, winW, winH,
+                            outW, outH
+                        )
+                    )
+                    seen++
+                    progress(
+                        operationId, "follow",
+                        0.8 * seen.toDouble() / estFrames
+                    )
+                }
+            } finally {
+                encoder.finish()
+            }
+            if (seen == 0) {
+                throw NativeException(
+                    "prerender_failed", "No frames could be decoded from the span."
+                )
+            }
+            var audioOk = false
+            if (hasAudioTrack(sourcePath)) {
+                val audioTemp = File(workDir, "audio.mp4")
+                audioOk = extractAudioSpan(
+                    sourcePath, startMs * 1000, endMs * 1000, audioTemp
+                ) && audioTemp.exists() && audioTemp.length() > 0
+                if (audioOk) {
+                    try {
+                        mergeAv(videoTemp, audioTemp, outFile, rotation)
+                    } catch (e: Exception) {
+                        audioOk = false
+                        outFile.delete()
+                    }
+                }
+            }
+            if (!audioOk) {
+                mergeAv(videoTemp, null, outFile, rotation)
+            }
+            progress(operationId, "follow", 1.0)
+            if (!outFile.exists() || outFile.length() == 0L) {
+                throw NativeException(
+                    "prerender_failed", "The derived file could not be written."
+                )
+            }
+            return PreRenderOutcome(outFile.absolutePath, spanMs, outW, outH, audioOk)
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    /** 2D point track (the "3D Track" tool): a template around
+     *  the tapped point is followed across the span by bounded
+     *  SAD search on downscaled luma — the stabiliser's
+     *  estimator aimed at one patch instead of the whole frame.
+     *  Returns (tMs, dx, dy) per decoded frame: tMs on the
+     *  span's own clock, dx/dy frame-fraction offsets from the
+     *  point's start. When the best match's mean SAD passes the
+     *  confidence bound the pass FAILS with `track_lost` — a
+     *  lost track is reported, never fabricated. */
+    fun trackPoint(
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        pointX: Double,
+        pointY: Double,
+        operationId: String
+    ): List<Triple<Long, Double, Double>> {
+        if (!File(sourcePath).exists()) {
+            throw NativeException("input_missing", "Source file does not exist: $sourcePath")
+        }
+        val spanMs = endMs - startMs
+        if (startMs < 0 || spanMs <= 0) {
+            throw NativeException(
+                "invalid_arguments", "Tracking needs 0 <= startMs < endMs."
+            )
+        }
+        if (spanMs > MAX_REVERSE_SPAN_MS) {
+            throw NativeException(
+                "prerender_span_too_long",
+                "Tracking is limited to ${MAX_REVERSE_SPAN_MS / 1000} seconds " +
+                    "per clip; this span is ${(spanMs + 999) / 1000} seconds."
+            )
+        }
+        val (srcW, srcH, _) = metadata(sourcePath)
+        if (srcW <= 0 || srcH <= 0) {
+            throw NativeException("track_failed", "The source has no size.")
+        }
+        val longSide = max(srcW, srcH)
+        val scale = if (longSide > MAX_LONG_SIDE) {
+            MAX_LONG_SIDE.toDouble() / longSide
+        } else {
+            1.0
+        }
+        val fullW = evenDown((srcW * scale).roundToInt())
+        val fullH = evenDown((srcH * scale).roundToInt())
+        val smallW = min(320, fullW) / 2 * 2
+        val smallH = max(2, (fullH.toDouble() * smallW / fullW).roundToInt() / 2 * 2)
+        val frames = mutableListOf<Pair<Long, ByteArray>>()
+        decodeSpanFrames(
+            sourcePath, startMs * 1000, endMs * 1000, smallW, smallH
+        ) { frame, ptsUs ->
+            frames.add((ptsUs / 1000) to frame.copyOf(smallW * smallH))
+        }
+        if (frames.size < 2) {
+            throw NativeException("track_failed", "Too few frames to track.")
+        }
+        val radius = 10 // the template is (2r+1)² luma samples
+        val startX = (pointX * smallW).roundToInt()
+            .coerceIn(radius, smallW - 1 - radius)
+        val startY = (pointY * smallH).roundToInt()
+            .coerceIn(radius, smallH - 1 - radius)
+        fun patch(frame: ByteArray, cx: Int, cy: Int): ByteArray {
+            val out = ByteArray((2 * radius + 1) * (2 * radius + 1))
+            var o = 0
+            for (yy in cy - radius..cy + radius) {
+                for (xx in cx - radius..cx + radius) {
+                    out[o++] = frame[yy * smallW + xx]
+                }
+            }
+            return out
+        }
+        fun sadAt(frame: ByteArray, template: ByteArray, cx: Int, cy: Int): Long {
+            var sum = 0L
+            var o = 0
+            for (yy in cy - radius..cy + radius) {
+                for (xx in cx - radius..cx + radius) {
+                    sum += abs(
+                        (frame[yy * smallW + xx].toInt() and 0xFF) -
+                            (template[o].toInt() and 0xFF)
+                    )
+                    o++
+                }
+            }
+            return sum
+        }
+        val patchPixels = (2 * radius + 1) * (2 * radius + 1)
+        var posX = startX
+        var posY = startY
+        val path = mutableListOf<Triple<Long, Double, Double>>()
+        path.add(Triple(frames[0].first, 0.0, 0.0))
+        for (i in 1 until frames.size) {
+            val template = patch(frames[i - 1].second, posX, posY)
+            val frame = frames[i].second
+            var bestX = posX
+            var bestY = posY
+            var best = Long.MAX_VALUE
+            var dy = -14
+            while (dy <= 14) {
+                var dx = -14
+                while (dx <= 14) {
+                    val cx = posX + dx
+                    val cy = posY + dy
+                    if (cx in radius until smallW - radius &&
+                        cy in radius until smallH - radius
+                    ) {
+                        val v = sadAt(frame, template, cx, cy)
+                        if (v < best) {
+                            best = v
+                            bestX = cx
+                            bestY = cy
+                        }
+                    }
+                    dx += 2
+                }
+                dy += 2
+            }
+            for (dy in bestY - 1..bestY + 1) {
+                for (dx in bestX - 1..bestX + 1) {
+                    if (dx in radius until smallW - radius &&
+                        dy in radius until smallH - radius
+                    ) {
+                        val v = sadAt(frame, template, dx, dy)
+                        if (v < best) {
+                            best = v
+                            bestX = dx
+                            bestY = dy
+                        }
+                    }
+                }
+            }
+            val meanSad = best.toDouble() / patchPixels
+            if (best == Long.MAX_VALUE || meanSad > 42.0) {
+                throw NativeException(
+                    "track_lost",
+                    "The point could not be followed to frame ${i + 1} " +
+                        "of ${frames.size} — the picture changed too much " +
+                        "around it. Try a point with more texture, on a " +
+                        "shorter clip."
+                )
+            }
+            posX = bestX
+            posY = bestY
+            path.add(
+                Triple(
+                    frames[i].first,
+                    (posX - startX).toDouble() / smallW,
+                    (posY - startY).toDouble() / smallH
+                )
+            )
+            progress(
+                operationId, "track", i.toDouble() / frames.size
+            )
+        }
+        progress(operationId, "track", 1.0)
+        return path
+    }
+
+    // ------------------------------------------------------------------
+    // Cutout (the Finder brain): per-frame ONNX inference with
+    // the on-device MobileSubjectNet. The pinned contract (see
+    // VERIFICATION_finder_v1.md): input `frame_and_hint`
+    // float32 [1,4,512,512] = RGB 0..1 ++ hint 0..1; SUBJECT
+    // mode is the all-zero hint; output `mask_logits`
+    // [1,1,512,512], sigmoid > 0.5 = subject. The session is
+    // cached for the process (model load is not per-frame work).
+    // ------------------------------------------------------------------
+
+    private var ortEnv: ai.onnxruntime.OrtEnvironment? = null
+    private var ortSession: ai.onnxruntime.OrtSession? = null
+    private var ortModelPath: String? = null
+
+    private fun cutoutSession(modelPath: String): ai.onnxruntime.OrtSession {
+        val existing = ortSession
+        if (existing != null && ortModelPath == modelPath) return existing
+        val env = ortEnv ?: ai.onnxruntime.OrtEnvironment.getEnvironment()
+            .also { ortEnv = it }
+        val options = ai.onnxruntime.OrtSession.SessionOptions()
+        val session = env.createSession(modelPath, options)
+        ortSession = session
+        ortModelPath = modelPath
+        return session
+    }
+
+    /** Runs the Finder model on one I420 frame and returns the
+     *  soft subject mask at the frame's own resolution (values
+     *  0..1, sampled from the model's 512×512 output). */
+    private fun cutoutMask(
+        session: ai.onnxruntime.OrtSession,
+        frame: ByteArray,
+        w: Int,
+        h: Int
+    ): FloatArray {
+        val size = 512
+        val input = FloatArray(4 * size * size)
+        val cw = w / 2
+        val ySize = w * h
+        for (yy in 0 until size) {
+            val sy = (yy * h / size).coerceIn(0, h - 1)
+            for (xx in 0 until size) {
+                val sx = (xx * w / size).coerceIn(0, w - 1)
+                val yv = frame[sy * w + sx].toInt() and 0xFF
+                val uv = frame[ySize + (sy / 2) * cw + sx / 2].toInt() and 0xFF
+                val vv = frame[ySize + ySize / 4 + (sy / 2) * cw + sx / 2]
+                    .toInt() and 0xFF
+                val r = yv + 1.402 * (vv - 128)
+                val g = yv - 0.34414 * (uv - 128) - 0.71414 * (vv - 128)
+                val b = yv + 1.772 * (uv - 128)
+                val o = yy * size + xx
+                input[o] = (r.coerceIn(0.0, 255.0) / 255.0).toFloat()
+                input[size * size + o] =
+                    (g.coerceIn(0.0, 255.0) / 255.0).toFloat()
+                input[2 * size * size + o] =
+                    (b.coerceIn(0.0, 255.0) / 255.0).toFloat()
+                // Channel 3 (the hint) stays 0.0f: SUBJECT mode.
+            }
+        }
+        val tensor = ai.onnxruntime.OnnxTensor.createTensor(
+            ortEnv ?: ai.onnxruntime.OrtEnvironment.getEnvironment(),
+            java.nio.FloatBuffer.wrap(input),
+            longArrayOf(1, 4, 512, 512)
+        )
+        val logits: Array<FloatArray> = try {
+            val result = session.run(
+                mapOf("frame_and_hint" to tensor)
+            )
+            try {
+                @Suppress("UNCHECKED_CAST")
+                val value = (result[0].value as Array<Array<Array<FloatArray>>>)
+                value[0][0]
+            } finally {
+                result.close()
+            }
+        } finally {
+            tensor.close()
+        }
+        // Sigmoid at the output resolution, nearest-sampled.
+        val mask = FloatArray(w * h)
+        for (yy in 0 until h) {
+            val sy = (yy * size / h).coerceIn(0, size - 1)
+            for (xx in 0 until w) {
+                val sx = (xx * size / w).coerceIn(0, size - 1)
+                val logit = logits[sy][sx]
+                mask[yy * w + xx] =
+                    (1.0 / (1.0 + kotlin.math.exp(-logit.toDouble()))).toFloat()
+            }
+        }
+        return mask
+    }
+
+    /** A 3×3-ish box blur of an I420 frame (radius in luma px),
+     *  two passes of a small separable kernel — the background
+     *  mode's "strong blur" for the subject region. */
+    private fun boxBlurI420(frame: ByteArray, w: Int, h: Int, radius: Int): ByteArray {
+        val out = frame.copyOf()
+        val r = max(1, radius)
+        val ySize = w * h
+        // Luma.
+        for (yy in 0 until h) {
+            for (xx in 0 until w) {
+                var sum = 0
+                var n = 0
+                for (ky in -r..r step r) {
+                    val sy = (yy + ky).coerceIn(0, h - 1)
+                    for (kx in -r..r step r) {
+                        val sx = (xx + kx).coerceIn(0, w - 1)
+                        sum += frame[sy * w + sx].toInt() and 0xFF
+                        n++
+                    }
+                }
+                out[yy * w + xx] = (sum / n).toByte()
+            }
+        }
+        // Chroma at half resolution, same idea.
+        val cw = w / 2
+        val ch = h / 2
+        for (plane in 0..1) {
+            val offset = ySize + plane * cw * ch
+            for (yy in 0 until ch) {
+                for (xx in 0 until cw) {
+                    var sum = 0
+                    var n = 0
+                    for (ky in -1..1) {
+                        val sy = (yy + ky).coerceIn(0, ch - 1)
+                        for (kx in -1..1) {
+                            val sx = (xx + kx).coerceIn(0, cw - 1)
+                            sum += frame[offset + sy * cw + sx].toInt() and 0xFF
+                            n++
+                        }
+                    }
+                    out[offset + yy * cw + xx] = (sum / n).toByte()
+                }
+            }
+        }
+        return out
+    }
+
+    /** Cutout pre-render: mode 'subject' puts the subject over
+     *  the solid [bgColorArgb]; mode 'background' strongly blurs
+     *  the subject region (the honest bounded form — full
+     *  object removal is the AI Studio remover's job). The mask
+     *  edge is feathered by blending over the sigmoid's soft
+     *  band. Per-frame inference is slow; the progress phase
+     *  says so by moving slowly, and the panel copy says it
+     *  outright. */
+    fun cutoutClip(
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        modelPath: String,
+        mode: String,
+        bgColorArgb: Long,
+        operationId: String
+    ): PreRenderOutcome {
+        if (!File(modelPath).exists()) {
+            throw NativeException(
+                "cutout_model_missing",
+                "The Finder model file is missing — the cutout cannot run."
+            )
+        }
+        val session = try {
+            cutoutSession(modelPath)
+        } catch (e: Exception) {
+            throw NativeException(
+                "cutout_failed",
+                "The Finder model could not be loaded: ${e.message}"
+            )
+        }
+        val (srcW0, srcH0, _) = metadata(sourcePath)
+        if (srcW0 <= 0 || srcH0 <= 0) {
+            throw NativeException("prerender_failed", "The source has no size.")
+        }
+        val longSide = max(srcW0, srcH0)
+        val scale = if (longSide > MAX_LONG_SIDE) {
+            MAX_LONG_SIDE.toDouble() / longSide
+        } else {
+            1.0
+        }
+        val outW = evenDown((srcW0 * scale).roundToInt())
+        val outH = evenDown((srcH0 * scale).roundToInt())
+        // The background colour in YUV (BT.601), for subject mode.
+        val bgR = ((bgColorArgb shr 16) and 0xFF).toInt()
+        val bgG = ((bgColorArgb shr 8) and 0xFF).toInt()
+        val bgB = (bgColorArgb and 0xFF).toInt()
+        val bgY = (0.299 * bgR + 0.587 * bgG + 0.114 * bgB).roundToInt()
+        val bgU = (-0.16874 * bgR - 0.33126 * bgG + 0.5 * bgB + 128).roundToInt()
+        val bgV = (0.5 * bgR - 0.41869 * bgG - 0.08131 * bgB + 128).roundToInt()
+        return runPreRender(
+            kind = "cut",
+            cacheDirName = "cutout",
+            keyExtra = "_${mode}_$bgColorArgb",
+            sourcePath = sourcePath,
+            startMs = startMs,
+            endMs = endMs,
+            operationId = operationId,
+            phase = "cutout",
+            transform = { emit, frame, _ ->
+                val mask = cutoutMask(session, frame, outW, outH)
+                val ySize = outW * outH
+                val cw = outW / 2
+                val out = ByteArray(frame.size)
+                if (mode == "background") {
+                    val blurred = boxBlurI420(
+                        frame, outW, outH, max(6, outW / 48)
+                    )
+                    for (i in 0 until ySize) {
+                        // Soft band: mask 0.35..0.65 blends.
+                        val a = ((mask[i] - 0.35f) / 0.3f).coerceIn(0f, 1f)
+                        val o = frame[i].toInt() and 0xFF
+                        val b = blurred[i].toInt() and 0xFF
+                        out[i] = (o + (b - o) * a).roundToInt()
+                            .coerceIn(0, 255).toByte()
+                    }
+                    for (plane in 0..1) {
+                        val offset = ySize + plane * cw * (outH / 2)
+                        for (yy in 0 until outH / 2) {
+                            for (xx in 0 until cw) {
+                                val idx = offset + yy * cw + xx
+                                val a = ((mask[(yy * 2) * outW + xx * 2] - 0.35f) /
+                                    0.3f).coerceIn(0f, 1f)
+                                val o = frame[idx].toInt() and 0xFF
+                                val b = blurred[idx].toInt() and 0xFF
+                                out[idx] = (o + (b - o) * a).roundToInt()
+                                    .coerceIn(0, 255).toByte()
+                            }
+                        }
+                    }
+                } else {
+                    for (i in 0 until ySize) {
+                        val a = ((mask[i] - 0.35f) / 0.3f).coerceIn(0f, 1f)
+                        val o = frame[i].toInt() and 0xFF
+                        out[i] = (bgY + (o - bgY) * a).roundToInt()
+                            .coerceIn(0, 255).toByte()
+                    }
+                    for (plane in 0..1) {
+                        val bg = if (plane == 0) bgU else bgV
+                        val offset = ySize + plane * cw * (outH / 2)
+                        for (yy in 0 until outH / 2) {
+                            for (xx in 0 until cw) {
+                                val idx = offset + yy * cw + xx
+                                val a = ((mask[(yy * 2) * outW + xx * 2] - 0.35f) /
+                                    0.3f).coerceIn(0f, 1f)
+                                val o = frame[idx].toInt() and 0xFF
+                                out[idx] = (bg + (o - bg) * a).roundToInt()
+                                    .coerceIn(0, 255).toByte()
+                            }
+                        }
+                    }
+                }
+                emit(out)
+            }
+        )
+    }
+
     /** Bounded SAD translation search between two greyscale
      *  frames: coarse step 2 over ±16 px, refined at step 1,
      *  scored on a subsampled central grid. */
@@ -3675,7 +4944,7 @@ internal class NativeMediaEngine(
     }
 
 
-    private object GlRes {
+    internal object GlRes {
         val QUAD_VERTICES = floatArrayOf(
             -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f
         )
@@ -3695,13 +4964,86 @@ internal class NativeMediaEngine(
                 vTextureCoord = (uTexMatrix * vec4(rotated, 0.0, 1.0)).xy;
             }
         """
+        // Phase C: the fragment shader also carries the overlay
+        // opacity and the chroma key (colour distance to alpha
+        // with a soft edge — the same mapping the CPU keyed-still
+        // preview uses: distance below 0.55*tol is fully keyed,
+        // above tol fully kept).
         const val FRAGMENT_SHADER = """
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
             varying vec2 vTextureCoord;
             uniform samplerExternalOES uTexture;
+            uniform float uOpacity;
+            uniform vec3 uKeyColor;
+            uniform float uKeyEnabled;
+            uniform float uKeyTol;
             void main() {
-                gl_FragColor = texture2D(uTexture, vTextureCoord);
+                vec4 c = texture2D(uTexture, vTextureCoord);
+                float a = uOpacity;
+                if (uKeyEnabled > 0.5) {
+                    float d = distance(c.rgb, uKeyColor);
+                    a *= smoothstep(uKeyTol * 0.55, uKeyTol, d);
+                }
+                gl_FragColor = vec4(c.rgb, a);
+            }
+        """
+        /** Maps a key tolerance 0..100 onto the shader's colour-
+         *  distance band (RGB distance, 0..~1.73). Shared by the
+         *  GL pass and documented for the CPU still preview. */
+        fun keyTolDistance(tolerance: Int): Float =
+            0.08f + (tolerance.coerceIn(0, 100) / 100f) * 0.5f
+
+        // The 2D (bitmap) program for image overlays: same
+        // opacity/key uniforms, a plain sampler2D.
+        const val VERTEX_SHADER_2D = """
+            attribute vec4 aPosition;
+            attribute vec4 aTextureCoord;
+            uniform mat4 uMVPMatrix;
+            varying vec2 vTextureCoord;
+            void main() {
+                gl_Position = uMVPMatrix * aPosition;
+                vTextureCoord = aTextureCoord.xy;
+            }
+        """
+        const val FRAGMENT_SHADER_2D = """
+            precision mediump float;
+            varying vec2 vTextureCoord;
+            uniform sampler2D uTexture;
+            uniform float uOpacity;
+            uniform vec3 uKeyColor;
+            uniform float uKeyEnabled;
+            uniform float uKeyTol;
+            void main() {
+                vec4 c = texture2D(uTexture, vTextureCoord);
+                float a = c.a * uOpacity;
+                if (uKeyEnabled > 0.5) {
+                    float d = distance(c.rgb, uKeyColor);
+                    a *= smoothstep(uKeyTol * 0.55, uKeyTol, d);
+                }
+                gl_FragColor = vec4(c.rgb, a);
+            }
+        """
+        // The particle program: GL_POINTS with per-point size
+        // and alpha packed into the position attribute
+        // (xy = NDC, z = size px, w = alpha).
+        const val VERTEX_SHADER_POINTS = """
+            attribute vec4 aPosition;
+            varying float vAlpha;
+            void main() {
+                gl_Position = vec4(aPosition.xy, 0.0, 1.0);
+                gl_PointSize = aPosition.z;
+                vAlpha = aPosition.w;
+            }
+        """
+        const val FRAGMENT_SHADER_POINTS = """
+            precision mediump float;
+            varying float vAlpha;
+            uniform vec3 uColor;
+            void main() {
+                vec2 d = gl_PointCoord - vec2(0.5);
+                float a = smoothstep(1.0, 0.2, dot(d, d) * 4.0) * vAlpha;
+                gl_FragColor = vec4(uColor, a);
             }
         """
     }

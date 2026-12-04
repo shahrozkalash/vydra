@@ -113,7 +113,11 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
 
     /** One parsed text overlay: its window is on the EDIT (output)
      *  clock; x/y are the text centre as frame fractions (y down);
-     *  sizeScale 1.0 ≈ 7% of the frame height. */
+     *  sizeScale 1.0 ≈ 7% of the frame height. [animPreset] /
+     *  [animDurationMs] are the Animation tool's shared spec and
+     *  [trackPath] a 2D point track's samples on the EDIT clock —
+     *  both render STEPPED through the item splitter below (see
+     *  steppedText). */
     private data class TextSpec(
         val text: String,
         val startMs: Long,
@@ -122,8 +126,124 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val y: Float,
         val sizeScale: Float,
         val colorArgb: Int,
-        val bold: Boolean
+        val bold: Boolean,
+        val animPreset: String = "none",
+        val animDurationMs: Long = 600,
+        val trackPath: List<Triple<Long, Double, Double>>? = null
     )
+
+    /** animation_tools.py's ease_out: 1 − (1−t)³ (the text
+     *  stepper's copy of the shared animation spec — Dart's
+     *  evaluateAnim and NativeMedia.kt's evaluateAnim are the
+     *  other two copies; keep all three in step). */
+    private fun animEaseOut(t: Double): Double {
+        val c = t.coerceIn(0.0, 1.0)
+        return 1 - (1 - c) * (1 - c) * (1 - c)
+    }
+
+    private fun animEaseOutBounce(t: Double): Double {
+        val x = t.coerceIn(0.0, 1.0)
+        val n1 = 7.5625
+        val d1 = 2.75
+        return when {
+            x < 1 / d1 -> n1 * x * x
+            x < 2 / d1 -> {
+                val u = x - 1.5 / d1
+                n1 * u * u + 0.75
+            }
+            x < 2.5 / d1 -> {
+                val u = x - 2.25 / d1
+                n1 * u * u + 0.9375
+            }
+            else -> {
+                val u = x - 2.625 / d1
+                n1 * u * u + 0.984375
+            }
+        }
+    }
+
+    /** Evaluates [spec]'s animation + track offset at EDIT time
+     *  [tMs] and returns the stepped spec for the sub-item
+     *  starting there: anchor shifted, size scaled, colour alpha
+     *  multiplied. Media3 text overlays cannot rotate, so
+     *  spinIn's rotation is dropped here (its scale still
+     *  applies) — text animation is STEPPED, image-overlay
+     *  animation in the GL composite pass is smooth; that is
+     *  the documented difference between the two paths. */
+    private fun steppedText(spec: TextSpec, tMs: Long): TextSpec {
+        var dx = 0.0
+        var dy = 0.0
+        var scaleMul = 1.0
+        var opacityMul = 1.0
+        val path = spec.trackPath
+        if (!path.isNullOrEmpty() && tMs >= path[0].first) {
+            var best = path[0]
+            for (p in path) {
+                if (p.first <= tMs) best = p else break
+            }
+            dx += best.second
+            dy += best.third
+        }
+        if (spec.animPreset != "none" && spec.animDurationMs > 0 &&
+            spec.endMs > spec.startMs
+        ) {
+            val window = spec.endMs - spec.startMs
+            val dur = minOf(spec.animDurationMs, window)
+            if (spec.animPreset == "fadeOut") {
+                opacityMul = animEaseOut(
+                    (spec.endMs - tMs).toDouble() / dur
+                )
+            } else {
+                val raw = (tMs - spec.startMs).toDouble() / dur
+                val e = animEaseOut(raw)
+                when (spec.animPreset) {
+                    "fadeIn" -> opacityMul = e
+                    "slideUp" -> dy += (1 - e) * 0.25
+                    "slideDown" -> dy -= (1 - e) * 0.25
+                    "slideLeft" -> dx += (1 - e) * 0.25
+                    "slideRight" -> dx -= (1 - e) * 0.25
+                    "scaleIn" -> scaleMul = 0.5 + 0.5 * e
+                    "spinIn" -> scaleMul = 0.6 + 0.4 * e
+                    "bounce" -> scaleMul =
+                        0.3 + 0.7 * animEaseOutBounce(raw)
+                }
+            }
+        }
+        if (dx == 0.0 && dy == 0.0 && scaleMul == 1.0 && opacityMul == 1.0) {
+            return spec
+        }
+        val alpha = ((spec.colorArgb ushr 24) * opacityMul)
+            .toInt().coerceIn(0, 255)
+        return spec.copy(
+            x = (spec.x + dx).coerceIn(0.0, 1.0).toFloat(),
+            y = (spec.y + dy).coerceIn(0.0, 1.0).toFloat(),
+            sizeScale = (spec.sizeScale * scaleMul).toFloat(),
+            colorArgb = (alpha shl 24) or (spec.colorArgb and 0x00FFFFFF)
+        )
+    }
+
+    /** The extra item-split points one text needs inside an
+     *  item's edit span: its animation ramp sampled at ≤12 steps
+     *  and its track path's sample times. Points outside
+     *  (spanStart, spanEnd) are dropped by the caller. */
+    private fun textStepCuts(spec: TextSpec): List<Long> {
+        val cuts = mutableListOf<Long>()
+        if (spec.animPreset != "none" && spec.animDurationMs > 0) {
+            val steps = 12
+            if (spec.animPreset == "fadeOut") {
+                val rampStart = spec.endMs - spec.animDurationMs
+                for (i in 1 until steps) {
+                    cuts.add(rampStart + spec.animDurationMs * i / steps)
+                }
+            } else {
+                for (i in 1 until steps) {
+                    cuts.add(spec.startMs + spec.animDurationMs * i / steps)
+                }
+            }
+        }
+        spec.trackPath?.forEach { cuts.add(it.first) }
+        return cuts
+    }
 
     /** The uniform shape every timeline form (trim, segments,
      *  clips) is normalised into before items are built: one kept
@@ -250,6 +370,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "analyzeBeats" -> analyzeBeats(call, result)
             "blendAudio" -> blendAudio(call, result)
             "stabilizeClip" -> stabilizeClip(call, result)
+            "followClip" -> followClip(call, result)
+            "trackPoint" -> trackPoint(call, result)
+            "cutoutClip" -> cutoutClip(call, result)
+            "keyedStillPreview" -> keyedStillPreview(call, result)
             "analyzeScopes" -> analyzeScopes(call, result)
             "publishToGallery" -> publishToGallery(call.argument<String>("path"), result)
             "shareFile" -> shareFile(call.argument<String>("path"), result)
@@ -763,11 +887,28 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     )
                     return
                 }
+                val animPreset = map?.get("animPreset") as? String ?: "none"
+                val animDurationMs =
+                    (map?.get("animDurationMs") as? Number)?.toLong() ?: 600
+                val trackPath = (map?.get("trackPath") as? List<*>)
+                    ?.mapNotNull { entry ->
+                        val p = entry as? Map<*, *>
+                        val t = (p?.get("tMs") as? Number)?.toLong()
+                        val dx = (p?.get("dx") as? Number)?.toDouble()
+                        val dy = (p?.get("dy") as? Number)?.toDouble()
+                        if (t == null || dx == null || dy == null) {
+                            null
+                        } else {
+                            Triple(t, dx, dy)
+                        }
+                    }
                 parsedTexts.add(
                     TextSpec(
                         text, startMs, endMs,
                         x.toFloat(), y.toFloat(), sizeScale.toFloat(),
-                        colorArgb, bold
+                        colorArgb, bold,
+                        animPreset, animDurationMs,
+                        trackPath?.takeIf { it.isNotEmpty() }
                     )
                 )
             }
@@ -1044,6 +1185,15 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     if (text.endMs > editStartMs && text.endMs < editEndMs) {
                         cuts.add(text.endMs)
                     }
+                    // Animated / tracked texts also cut at their
+                    // step points inside this span, so each
+                    // sub-item can carry that step's evaluated
+                    // spec (the STEPPED animation render).
+                    for (cut in textStepCuts(text)) {
+                        if (cut > editStartMs && cut < editEndMs) {
+                            cuts.add(cut)
+                        }
+                    }
                 }
                 val points = cuts.toList()
                 for (i in 0 until points.size - 1) {
@@ -1057,7 +1207,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     if (subSrcEndMs <= subSrcStartMs) continue
                     val active = texts.filter {
                         it.startMs <= subStartMs && it.endMs >= subEndMs
-                    }
+                    }.map { steppedText(it, subStartMs) }
                     built.add(
                         editedItemFor(
                             spec.sourcePath, subSrcStartMs, subSrcEndMs,
@@ -1381,16 +1531,86 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 )
                 return
             }
+            // Phase C extras, all optional: kind ('video' default;
+            // 'image' reads x/y as centre fractions and width as
+            // a width fraction), rotation/opacity, the chroma
+            // key, the animation spec, and a track path.
+            val trackPath = (map?.get("trackPath") as? List<*>)
+                ?.mapNotNull { e ->
+                    val p = e as? Map<*, *>
+                    val t = (p?.get("tMs") as? Number)?.toLong()
+                    val dx = (p?.get("dx") as? Number)?.toDouble()
+                    val dy = (p?.get("dy") as? Number)?.toDouble()
+                    if (t == null || dx == null || dy == null) {
+                        null
+                    } else {
+                        Triple(t, dx, dy)
+                    }
+                }
             specs.add(
                 NativeMediaEngine.OverlaySpec(
-                    path, start, duration, sourceIn, x, y, w, h
+                    path, start, duration, sourceIn, x, y, w, h,
+                    kind = map?.get("kind") as? String ?: "video",
+                    rotationDeg =
+                        (map?.get("rotationDeg") as? Number)?.toDouble() ?: 0.0,
+                    opacity =
+                        (map?.get("opacity") as? Number)?.toDouble() ?: 1.0,
+                    keyColorArgb =
+                        (map?.get("keyColorArgb") as? Number)?.toLong(),
+                    keyTolerance =
+                        (map?.get("keyTolerance") as? Number)?.toInt() ?: 50,
+                    animPreset =
+                        map?.get("animPreset") as? String ?: "none",
+                    animDurationMs =
+                        (map?.get("animDurationMs") as? Number)?.toLong()
+                            ?: 600,
+                    trackPath = trackPath?.takeIf { it.isNotEmpty() }
                 )
             )
+        }
+        val particleSpecs = mutableListOf<NativeMediaEngine.ParticleSpec>()
+        for (entry in call.argument<List<*>>("particles") ?: emptyList<Any>()) {
+            val map = entry as? Map<*, *>
+            val preset = map?.get("preset") as? String
+            val start = (map?.get("startOffsetMs") as? Number)?.toLong()
+            val duration = (map?.get("durationMs") as? Number)?.toLong()
+            val intensity = (map?.get("intensity") as? Number)?.toInt()
+            if (preset == null || start == null || duration == null ||
+                intensity == null
+            ) {
+                result.error(
+                    "invalid_arguments",
+                    "Every particle layer needs preset, startOffsetMs, " +
+                        "durationMs and intensity.",
+                    null
+                )
+                return
+            }
+            particleSpecs.add(
+                NativeMediaEngine.ParticleSpec(preset, start, duration, intensity)
+            )
+        }
+        val splitArg = call.argument<Map<*, *>>("split")
+        val splitSpec = if (splitArg == null) {
+            null
+        } else {
+            val layout = splitArg["layout"] as? String
+            val partnerIndex = (splitArg["partnerIndex"] as? Number)?.toInt()
+            if (layout == null || partnerIndex == null) {
+                result.error(
+                    "invalid_arguments",
+                    "The split spec needs layout and partnerIndex.",
+                    null
+                )
+                return
+            }
+            NativeMediaEngine.SplitSpec(layout, partnerIndex)
         }
         Thread {
             try {
                 nativeEngine.compositeOverlays(
-                    basePath, specs, outputPath, operationId
+                    basePath, specs, outputPath, operationId,
+                    particleSpecs, splitSpec
                 )
                 mainHandler.post {
                     result.success(
@@ -1689,6 +1909,281 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     result.error(
                         "prerender_failed",
                         e.message ?: "The stabilize render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    // ------------------------------------------------------------------
+    // Effects & Tracking passes (Phase C): Auto Follow and
+    // Cutout are pre-renders in the motionblur/stabilize family
+    // (phases "follow" / "cutout"); trackPoint returns a 2D
+    // point track's path (phase "track"); keyedStillPreview is
+    // the Chroma Key panel's CPU-keyed still.
+    // ------------------------------------------------------------------
+
+    private fun followClip(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val aspectW = call.argument<Number>("aspectW")?.toInt()
+        val aspectH = call.argument<Number>("aspectH")?.toInt()
+        val operationId = call.argument<String>("operationId") ?: ""
+        if (sourcePath.isNullOrBlank() || startMs == null || endMs == null ||
+            aspectW == null || aspectH == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "followClip needs sourcePath, startMs, endMs, aspectW and aspectH.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.followClip(
+                    sourcePath, startMs, endMs, aspectW, aspectH, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "durationMs" to outcome.durationMs,
+                            "width" to outcome.width,
+                            "height" to outcome.height,
+                            "audioCopied" to outcome.audioCopied
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "prerender_failed",
+                        e.message ?: "The Auto Follow render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun trackPoint(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val pointX = call.argument<Number>("pointX")?.toDouble()
+        val pointY = call.argument<Number>("pointY")?.toDouble()
+        val operationId = call.argument<String>("operationId") ?: ""
+        if (sourcePath.isNullOrBlank() || startMs == null || endMs == null ||
+            pointX == null || pointY == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "trackPoint needs sourcePath, startMs, endMs, pointX and pointY.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val path = nativeEngine.trackPoint(
+                    sourcePath, startMs, endMs, pointX, pointY, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to path.map { p ->
+                                mapOf(
+                                    "tMs" to p.first,
+                                    "dx" to p.second,
+                                    "dy" to p.third
+                                )
+                            }
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "track_failed",
+                        e.message ?: "The point track failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun cutoutClip(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val modelPath = call.argument<String>("modelPath")
+        val mode = call.argument<String>("mode") ?: "subject"
+        val bgColorArgb = call.argument<Number>("bgColorArgb")?.toLong()
+            ?: 0xFF000000L
+        val operationId = call.argument<String>("operationId") ?: ""
+        if (sourcePath.isNullOrBlank() || startMs == null || endMs == null ||
+            modelPath.isNullOrBlank()
+        ) {
+            result.error(
+                "invalid_arguments",
+                "cutoutClip needs sourcePath, startMs, endMs and modelPath.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.cutoutClip(
+                    sourcePath, startMs, endMs, modelPath, mode,
+                    bgColorArgb, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "durationMs" to outcome.durationMs,
+                            "width" to outcome.width,
+                            "height" to outcome.height,
+                            "audioCopied" to outcome.audioCopied
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "cutout_failed",
+                        e.message ?: "The cutout render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    /** The Chroma Key panel's preview still: the overlay frame
+     *  keyed on the CPU with the SAME colour-distance mapping
+     *  the GL composite shader uses (see GlRes.keyTolDistance),
+     *  composited over the base frame at the caller's pixel
+     *  rectangle, saved as a PNG in the cache. The live PiP
+     *  preview cannot be shader-keyed from Flutter, so this
+     *  still — labelled as such in the panel — is the preview. */
+    private fun keyedStillPreview(call: MethodCall, result: MethodChannel.Result) {
+        val basePath = call.argument<String>("basePath")
+        val baseTimeMs = call.argument<Number>("baseTimeMs")?.toLong()
+        val overlayPath = call.argument<String>("overlayPath")
+        val overlayTimeMs = call.argument<Number>("overlayTimeMs")?.toLong()
+        val keyColorArgb = call.argument<Number>("keyColorArgb")?.toLong()
+        val keyTolerance = call.argument<Number>("keyTolerance")?.toInt() ?: 50
+        val x = (call.argument<Number>("x"))?.toDouble()
+        val y = (call.argument<Number>("y"))?.toDouble()
+        val w = (call.argument<Number>("width"))?.toDouble()
+        val h = (call.argument<Number>("height"))?.toDouble()
+        if (basePath.isNullOrBlank() || overlayPath.isNullOrBlank() ||
+            baseTimeMs == null || overlayTimeMs == null ||
+            keyColorArgb == null || x == null || y == null ||
+            w == null || h == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "keyedStillPreview needs base/overlay paths and times, " +
+                    "the key colour and the target rectangle.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val baseStill = extractFramesBlocking(
+                    basePath, listOf(baseTimeMs), 720
+                ).firstOrNull()
+                val overlayStill = extractFramesBlocking(
+                    overlayPath, listOf(overlayTimeMs), 720
+                ).firstOrNull()
+                if (baseStill == null || overlayStill == null) {
+                    throw IllegalStateException(
+                        "A frame could not be grabbed for the key preview."
+                    )
+                }
+                val baseBitmap = BitmapFactory.decodeFile(baseStill)
+                val overlayBitmap = BitmapFactory.decodeFile(overlayStill)
+                if (baseBitmap == null || overlayBitmap == null) {
+                    throw IllegalStateException(
+                        "A preview frame could not be decoded."
+                    )
+                }
+                // Key the overlay bitmap in place (mutable copy):
+                // alpha *= smoothstep(0.55*tol, tol, distance).
+                val keyed = overlayBitmap.copy(
+                    Bitmap.Config.ARGB_8888, true
+                )
+                val kr = ((keyColorArgb shr 16) and 0xFF).toInt()
+                val kg = ((keyColorArgb shr 8) and 0xFF).toInt()
+                val kb = (keyColorArgb and 0xFF).toInt()
+                val tol = NativeMediaEngine.GlRes.keyTolDistance(keyTolerance)
+                    .toDouble()
+                val pixels = IntArray(keyed.width * keyed.height)
+                keyed.getPixels(pixels, 0, keyed.width, 0, 0, keyed.width, keyed.height)
+                for (i in pixels.indices) {
+                    val px = pixels[i]
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+                    val dr = (r - kr) / 255.0
+                    val dg = (g - kg) / 255.0
+                    val db = (b - kb) / 255.0
+                    val d = kotlin.math.sqrt(dr * dr + dg * dg + db * db)
+                    val t = ((d - tol * 0.55) / (tol - tol * 0.55))
+                        .coerceIn(0.0, 1.0)
+                    val smooth = t * t * (3 - 2 * t)
+                    val a = ((px ushr 24) * smooth).toInt().coerceIn(0, 255)
+                    pixels[i] = (a shl 24) or (px and 0x00FFFFFF)
+                }
+                keyed.setPixels(pixels, 0, keyed.width, 0, 0, keyed.width, keyed.height)
+                // Composite over the base at the caller's rect,
+                // which the app passes in STILL pixels (the
+                // still pipeline renders the base frame exactly
+                // 720 px tall, aspect preserved).
+                val canvasBitmap = baseBitmap.copy(
+                    Bitmap.Config.ARGB_8888, true
+                )
+                val canvas = android.graphics.Canvas(canvasBitmap)
+                val dest = android.graphics.RectF(
+                    x.toFloat(), y.toFloat(),
+                    (x + w).toFloat(), (y + h).toFloat()
+                )
+                canvas.drawBitmap(keyed, null, dest, null)
+                val dir = File(appContext.cacheDir, "keyed")
+                dir.mkdirs()
+                val outFile = File(
+                    dir,
+                    "key_${basePath.hashCode()}_${overlayPath.hashCode()}" +
+                        "_${baseTimeMs}_${overlayTimeMs}_$keyTolerance.png"
+                )
+                FileOutputStream(outFile).use { out ->
+                    canvasBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                baseBitmap.recycle()
+                overlayBitmap.recycle()
+                keyed.recycle()
+                canvasBitmap.recycle()
+                mainHandler.post {
+                    result.success(mapOf("path" to outFile.absolutePath))
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "keyed_still_failed",
+                        e.message ?: "The key preview failed.",
                         null
                     )
                 }
