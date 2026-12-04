@@ -14,6 +14,9 @@ Pod::Spec.new do |s|
   # publishing. ImageIO: watermark image loading. (PhotosUI is not needed:
   # the plugin presents no picker.)
   s.frameworks       = 'AVFoundation', 'CoreMedia', 'VideoToolbox', 'Photos', 'ImageIO'
-  s.platform = :ios, '13.0'
+  # iOS 14 floor: the Swift code references HEVC-with-alpha and HEVC
+  # Main10 profile symbols (AVVideoCodecType.hevcWithAlpha,
+  # AVVideoProfileLevelH265Main10AutoLevel) without availability guards.
+  s.platform = :ios, '14.0'
   s.swift_version = '5.0'
 end
