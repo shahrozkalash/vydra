@@ -9,5 +9,6 @@ export 'src/branding.dart';
 export 'src/timeline.dart';
 export 'src/batch.dart';
 export 'src/exporter.dart';
+export 'src/frames.dart';
 export 'src/aaf.dart';
 export 'src/publisher.dart';

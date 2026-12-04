@@ -96,6 +96,14 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 cancelJob(jobId)
             }
             result(nil)
+        case "extractFrames":
+            let args = call.arguments as? [String: Any]
+            extractFrames(
+                sourcePath: args?["sourcePath"] as? String,
+                timestampsMs: (args?["timestampsMs"] as? [NSNumber])?.map { $0.intValue },
+                heightPx: (args?["heightPx"] as? NSNumber)?.intValue ?? 96,
+                result: result
+            )
         case "publishToGallery":
             let args = call.arguments as? [String: Any]
             publishToGallery(path: args?["path"] as? String, result: result)
@@ -849,6 +857,132 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
         case "m4v": return .m4v
         default: return .mp4
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Frame extraction — AVAssetImageGenerator stills for the
+    // timeline filmstrip. One batched call: every requested
+    // timestamp becomes one JPEG in the app's cache directory
+    // (frames/<source key>/<timestampMs>.jpg), and the result is
+    // the paths in request order with nulls where a frame could
+    // not be grabbed. The key folds in the file size, so a
+    // replaced source file never serves stale frames, while an
+    // unchanged source is a pure cache hit. The work runs on a
+    // background queue; only the result returns on the main
+    // queue, so the channel never blocks the UI.
+    // ------------------------------------------------------------------
+
+    /// A deterministic string hash (DJB2 over the UTF-8 bytes).
+    /// Swift's own hashValue is randomised per process, which
+    /// would defeat an on-disk cache keyed by it.
+    private func stableSourceKey(_ path: String, fileSize: Int) -> String {
+        var hash: UInt64 = 5381
+        for byte in path.utf8 {
+            hash = (hash &* 33) &+ UInt64(byte)
+        }
+        return String(hash, radix: 16) + "_" + String(fileSize)
+    }
+
+    private func extractFrames(
+        sourcePath: String?,
+        timestampsMs: [Int]?,
+        heightPx: Int,
+        result: @escaping FlutterResult
+    ) {
+        guard let sourcePath = sourcePath, !sourcePath.isEmpty,
+              FileManager.default.fileExists(atPath: sourcePath)
+        else {
+            result(FlutterError(code: "input_missing",
+                                message: "Source file does not exist: \(sourcePath ?? "")",
+                                details: nil))
+            return
+        }
+        guard let timestampsMs = timestampsMs else {
+            result(FlutterError(code: "invalid_arguments",
+                                message: "timestampsMs is required.",
+                                details: nil))
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let paths = self.extractFramesBlocking(
+                sourcePath: sourcePath,
+                timestampsMs: timestampsMs,
+                heightPx: heightPx
+            )
+            DispatchQueue.main.async {
+                result(paths)
+            }
+        }
+    }
+
+    private func extractFramesBlocking(
+        sourcePath: String,
+        timestampsMs: [Int],
+        heightPx: Int
+    ) -> [Any] {
+        let fileManager = FileManager.default
+        let fileSize = (try? fileManager.attributesOfItem(atPath: sourcePath))?[.size]
+            as? Int ?? 0
+        let sourceKey = stableSourceKey(sourcePath, fileSize: fileSize)
+        guard let caches = fileManager.urls(
+            for: .cachesDirectory, in: .userDomainMask
+        ).first else {
+            return timestampsMs.map { _ in NSNull() }
+        }
+        let framesDir = caches
+            .appendingPathComponent("frames", isDirectory: true)
+            .appendingPathComponent(sourceKey, isDirectory: true)
+        try? fileManager.createDirectory(
+            at: framesDir, withIntermediateDirectories: true
+        )
+
+        let asset = AVURLAsset(url: URL(fileURLWithPath: sourcePath))
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        // Nearest-keyframe grabs: the same speed/accuracy tradeoff
+        // as Android's OPTION_CLOSEST_SYNC thumbnails.
+        generator.requestedTimeToleranceBefore = .positiveInfinity
+        generator.requestedTimeToleranceAfter = .positiveInfinity
+        // Scale to the requested height, keeping the source's
+        // aspect ratio (derived from the first video track).
+        if let track = asset.tracks(withMediaType: .video).first {
+            let natural = track.naturalSize.applying(track.preferredTransform)
+            let naturalHeight = abs(natural.height)
+            let naturalWidth = abs(natural.width)
+            if naturalHeight > 0 && naturalWidth > 0 {
+                let scale = Double(heightPx) / Double(naturalHeight)
+                generator.maximumSize = CGSize(
+                    width: (Double(naturalWidth) * scale).rounded(),
+                    height: Double(heightPx)
+                )
+            }
+        }
+
+        var paths: [Any] = []
+        paths.reserveCapacity(timestampsMs.count)
+        for timestampMs in timestampsMs {
+            let outURL = framesDir.appendingPathComponent("\(timestampMs).jpg")
+            if fileManager.fileExists(atPath: outURL.path),
+               (try? fileManager.attributesOfItem(atPath: outURL.path))?[.size]
+                   as? Int ?? 0 > 0 {
+                paths.append(outURL.path)
+                continue
+            }
+            let time = CMTime(value: CMTimeValue(timestampMs), timescale: 1000)
+            guard let cgImage = try? generator.copyCGImage(at: time, actualTime: nil),
+                  let data = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.8)
+            else {
+                paths.append(NSNull())
+                continue
+            }
+            do {
+                try data.write(to: outURL, options: .atomic)
+                paths.append(outURL.path)
+            } catch {
+                paths.append(NSNull())
+            }
+        }
+        return paths
     }
 
     // ------------------------------------------------------------------

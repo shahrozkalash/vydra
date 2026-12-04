@@ -30,8 +30,9 @@ void main() {
 /// generalises parts into a real timeline: a list of clips, each a range
 /// of its OWN source file (older projects migrate losslessly on load),
 /// played back to back across controller swaps and exported as one
-/// joined file — plus two extra tracks, V2 (overlay video, previewed as
-/// picture-in-picture) and A2 (extra audio), which preview live but are
+/// joined file — plus repeatable extra tracks (overlay video tracks
+/// V2, V3, …, previewed as picture-in-picture, and extra audio tracks
+/// A2, A3, …), which preview live but are
 /// not exported yet. Projects come in two kinds —
 /// video, and photo (a single still: import and framed display for now;
 /// photo tools land later). The remaining tools stay placeholders
@@ -786,11 +787,12 @@ class _ProjectCard extends StatelessWidget {
   }
 }
 
-/// One extra track's preview player (V2 overlay / A2 extra
-/// audio): the controller currently loaded for the track, which
-/// entry of the track it belongs to, and whether a load is in
-/// flight. The editor's sync logic (see _EditorScreenState's
-/// _syncTrackPlayer) drives it from the main transport.
+/// One extra track's preview player (an overlay video track or
+/// an extra audio track): the controller currently loaded for
+/// the track, which entry of the track it belongs to, and
+/// whether a load is in flight. The editor's sync logic (see
+/// _EditorScreenState's _syncTrackPlayer) drives it from the
+/// main transport.
 class _TrackPlayer {
   VideoPlayerController? controller;
 
@@ -810,6 +812,19 @@ class _TrackPlayer {
 /// lists in the center). The Export & License tab adds its export
 /// card to the stage. Leaving the editor is the platform back
 /// button, back to the project list.
+/// One timeline lane's build spec (see _EditorScreenState's
+/// timeline builder): its header chip label, height,
+/// mute-dimming flag, the track widget itself, and its tap /
+/// long-press handlers.
+typedef _LaneSpec = ({
+  String label,
+  double height,
+  bool muted,
+  Widget track,
+  void Function(double fraction) onTap,
+  VoidCallback? onLongPress
+});
+
 class EditorScreen extends StatefulWidget {
   const EditorScreen({
     super.key,
@@ -867,10 +882,12 @@ class _EditorScreenState extends State<EditorScreen> {
   /// this.
   int? _selectedClip;
 
-  /// The selected V2/A2 entry, when the selection is on an extra
-  /// track rather than V1: which track (v2: true = V2 overlay,
-  /// false = A2 audio) and the entry's index in its list.
-  ({bool v2, int index})? _selectedOverlay;
+  /// The selected extra-track entry, when the selection is on an
+  /// extra track rather than V1: which kind (video: true = an
+  /// overlay track, false = an extra-audio track), which track
+  /// of that kind (0 = V2/A2, 1 = V3/A3, …), and the entry's
+  /// index in that track's clip list.
+  ({bool video, int track, int index})? _selectedOverlay;
 
   /// Probed source durations (path → milliseconds) and frame sizes
   /// for every source the editor has loaded or probed this
@@ -881,20 +898,80 @@ class _EditorScreenState extends State<EditorScreen> {
   final Map<String, Size> _sourceSizes = <String, Size>{};
 
   /// The extra tracks, mirrored from the project on load and
-  /// persisted back on every change.
-  bool _hasV2 = false;
-  bool _hasA2 = false;
-  List<OverlayClip> _v2Clips = <OverlayClip>[];
-  List<OverlayClip> _a2Clips = <OverlayClip>[];
+  /// persisted back on every change: one clip list per track.
+  /// Video tracks stack above V1 (index 0 is V2, index 1 is V3,
+  /// …), audio tracks below A1 (index 0 is A2, …). Tracks are
+  /// repeatable — added from the + chip in the lane-header
+  /// column, removed by long-pressing their lane header while
+  /// empty.
+  List<List<OverlayClip>> _vTracks = <List<OverlayClip>>[];
+  List<List<OverlayClip>> _aTracks = <List<OverlayClip>>[];
 
-  /// The preview players for the extra tracks: each follows the
-  /// main transport (play/pause edges, seek jumps, clip windows)
-  /// so V2 shows as a picture-in-picture inset and A2's audio
-  /// plays under the edit. Neither is drift-corrected — a long
+  /// One preview player per extra track, kept parallel to the
+  /// track lists: each follows the main transport (play/pause
+  /// edges, seek jumps, clip windows) so a video track shows as
+  /// a picture-in-picture inset and an audio track's sound plays
+  /// under the edit. None is drift-corrected — a long
   /// uninterrupted play can wander slightly; a pause or seek
-  /// re-aligns them.
-  final _TrackPlayer _v2Player = _TrackPlayer();
-  final _TrackPlayer _a2Player = _TrackPlayer();
+  /// re-aligns it.
+  List<_TrackPlayer> _vPlayers = <_TrackPlayer>[];
+  List<_TrackPlayer> _aPlayers = <_TrackPlayer>[];
+
+  /// Caps on the extra tracks: at most this many added video
+  /// tracks (V2…V5) and this many added audio tracks (A2…A5).
+  /// When a cap is reached the add-track menu says so instead of
+  /// silently doing nothing.
+  static const int _maxExtraVideoTracks = 4;
+  static const int _maxExtraAudioTracks = 4;
+
+  /// Whether the V1 lane is showing its frame-by-frame filmstrip
+  /// (session-only; the metallic/colour choice persists on the
+  /// project as [Project.filmstripColor]).
+  bool _filmstripOpen = false;
+
+  /// Extracted filmstrip frames, keyed by
+  /// 'sourcePath|startMs|endMs|count': the frame JPEG paths in
+  /// order, nulls where the engine could not grab a frame. A
+  /// clip's entry appears only once its batch lands — until then
+  /// the lane draws the neutral blocks, so nothing changes size
+  /// while frames load.
+  final Map<String, List<String?>> _filmstripFrames =
+      <String, List<String?>>{};
+
+  /// Filmstrip cache keys with a batch currently in flight, so a
+  /// rebuild never asks twice for the same frames.
+  final Set<String> _filmstripLoading = <String>{};
+
+  /// The V1 lane's height while the filmstrip is open.
+  static const double _filmstripLaneHeight = 48;
+
+  /// Pixel height requested for extracted frames: twice the
+  /// filmstrip lane height, so they stay sharp on dense screens.
+  static const int _filmstripFrameHeightPx = 96;
+
+  /// The metallic black-and-white matrix for filmstrip frames:
+  /// the standard luminance weights with a slight contrast lift
+  /// (×1.12 around mid-grey), which is what makes the grey read
+  /// as polished chrome rather than flat grey.
+  static const List<double> _metallicFrameMatrix = <double>[
+    0.2381, 0.8010, 0.0809, 0.0, -15.3,
+    0.2381, 0.8010, 0.0809, 0.0, -15.3,
+    0.2381, 0.8010, 0.0809, 0.0, -15.3,
+    0.0, 0.0, 0.0, 1.0, 0.0,
+  ];
+
+  /// The V1 lane's current height: taller while its filmstrip
+  /// is open (and the edit, not an export, is on the timeline).
+  double get _v1LaneHeight =>
+      (_filmstripOpen && !_previewingExport)
+          ? _filmstripLaneHeight
+          : 34;
+
+  /// Display label of the extra video track at [track] (V2, V3, …).
+  String _videoTrackLabel(int track) => 'V${track + 2}';
+
+  /// Display label of the extra audio track at [track] (A2, A3, …).
+  String _audioTrackLabel(int track) => 'A${track + 2}';
 
   /// The shortest part a split may create, in milliseconds.
   static const int _minSegmentMs = 250;
@@ -938,8 +1015,12 @@ class _EditorScreenState extends State<EditorScreen> {
   void dispose() {
     _progressSub?.cancel();
     _controller?.dispose();
-    _v2Player.controller?.dispose();
-    _a2Player.controller?.dispose();
+    for (final _TrackPlayer player in <_TrackPlayer>[
+      ..._vPlayers,
+      ..._aPlayers,
+    ]) {
+      player.controller?.dispose();
+    }
     super.dispose();
   }
 
@@ -1216,14 +1297,17 @@ class _EditorScreenState extends State<EditorScreen> {
     _currentClipIndex = 0;
     _selectedClip = null;
     _selectedOverlay = null;
-    _hasV2 = widget.project.hasV2;
-    _hasA2 = widget.project.hasA2;
-    _v2Clips = List<OverlayClip>.of(
-      widget.project.v2Clips ?? const <OverlayClip>[],
-    );
-    _a2Clips = List<OverlayClip>.of(
-      widget.project.a2Clips ?? const <OverlayClip>[],
-    );
+    // The tracks model: Project.fromJson has already migrated
+    // the legacy single-track form (hasV2/v2Clips, hasA2/a2Clips)
+    // into vTracks/aTracks, so this just takes deep copies and
+    // builds a preview player per track.
+    _vTracks = (widget.project.vTracks ?? const <List<OverlayClip>>[])
+        .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
+        .toList();
+    _aTracks = (widget.project.aTracks ?? const <List<OverlayClip>>[])
+        .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
+        .toList();
+    _resetTrackPlayers();
     if (!usedSavedClips && clips.isNotEmpty) {
       // The project was just migrated (or its saved clips were
       // unusable): persist the new form and clear the legacy one.
@@ -1328,18 +1412,22 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   // ------------------------------------------------------------------
-  // Extra-track preview players (V2 overlay / A2 extra audio).
+  // Extra-track preview players (overlay video / extra audio).
   // ------------------------------------------------------------------
 
-  /// Re-syncs both extra-track players with the main transport:
-  /// each plays the entry whose window contains the playhead (the
-  /// LAST such entry wins, matching the timeline's stacking),
-  /// follows play/pause, and re-aligns after seek jumps. Called
-  /// from the main controller's ticks and from transport actions;
-  /// it is cheap when nothing changed.
+  /// Re-syncs every extra track's player with the main
+  /// transport: each plays the entry whose window contains the
+  /// playhead (the LAST such entry wins, matching the timeline's
+  /// stacking), follows play/pause, and re-aligns after seek
+  /// jumps. Called from the main controller's ticks and from
+  /// transport actions; it is cheap when nothing changed.
   void _syncOverlayPlayers() {
-    _syncTrackPlayer(_v2Player, _v2Clips, muted: true);
-    _syncTrackPlayer(_a2Player, _a2Clips, muted: false);
+    for (int i = 0; i < _vTracks.length; i++) {
+      _syncTrackPlayer(_vPlayers[i], _vTracks[i], muted: true);
+    }
+    for (int i = 0; i < _aTracks.length; i++) {
+      _syncTrackPlayer(_aPlayers[i], _aTracks[i], muted: false);
+    }
   }
 
   void _syncTrackPlayer(
@@ -1457,7 +1545,7 @@ class _EditorScreenState extends State<EditorScreen> {
   ///
   /// This is the REPLACE flow: the picked video becomes the whole
   /// V1 timeline (one full-range clip), invalidating the old cut
-  /// model and any export. The extra tracks (V2/A2) are the user's
+  /// model and any export. The extra tracks are the user's
   /// separate layers and survive a replace untouched.
   Future<void> _importVideo() async {
     if (_importing) return;
@@ -1499,8 +1587,9 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The Edit strip's Import tile: with no media yet it imports
   /// directly; with media it opens the import chooser — Replace
-  /// the V1 timeline, append a clip to V1's end, or (when the
-  /// tracks exist) add a clip to V2 / A2 at the playhead.
+  /// the V1 timeline, append a clip to V1's end, or (for every
+  /// extra track that exists) add a clip to that track at the
+  /// playhead.
   Future<void> _onImportTileTap() async {
     if (widget.project.isPhoto) {
       _importPhoto();
@@ -1557,28 +1646,33 @@ class _EditorScreenState extends State<EditorScreen> {
                   label: 'Add clip to end (V1)',
                   onTap: () => choose(_addClipToV1),
                 ),
-                if (_hasV2)
+                for (int t = 0; t < _vTracks.length; t++)
                   _SettingsRow(
                     icon: Icons.layers_outlined,
-                    label: 'Add overlay clip (V2)',
-                    onTap: () => choose(() => _addOverlayClip(v2: true)),
+                    label: 'Add overlay clip (${_videoTrackLabel(t)})',
+                    onTap: () => choose(
+                      () => _addOverlayClip(video: true, track: t),
+                    ),
                   ),
-                if (_hasA2)
+                for (int t = 0; t < _aTracks.length; t++)
                   _SettingsRow(
                     icon: Icons.audiotrack,
-                    label: 'Add audio clip (A2)',
-                    onTap: () => choose(() => _addOverlayClip(v2: false)),
+                    label: 'Add audio clip (${_audioTrackLabel(t)})',
+                    onTap: () => choose(
+                      () => _addOverlayClip(video: false, track: t),
+                    ),
                   ),
                 _SettingsRow(
                   icon: Icons.swap_horiz,
                   label: 'Replace current video',
                   onTap: () => choose(_importVideo),
                 ),
-                if (_hasA2) ...<Widget>[
+                if (_aTracks.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 8),
                   const Text(
-                    'A2 takes a video file — its audio track is '
-                    'what plays; audio files cannot be picked yet.',
+                    'Audio tracks take a video file — its audio '
+                    'track is what plays; audio files cannot be '
+                    'picked yet.',
                     style: TextStyle(
                       fontSize: 12,
                       color: VydraColors.textTertiary,
@@ -1645,12 +1739,16 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  /// Adds a picked video to an extra track at the playhead: a V2
-  /// overlay clip (shown as picture-in-picture while the playhead
-  /// is inside its window) or an A2 audio clip (the file's audio
-  /// plays under the edit). The clip starts at the playhead's edit
-  /// position and runs for its full source duration.
-  Future<void> _addOverlayClip({required bool v2}) async {
+  /// Adds a picked video to one extra track at the playhead: an
+  /// overlay clip on video track [track] (shown as
+  /// picture-in-picture while the playhead is inside its window)
+  /// or an audio clip on audio track [track] (the file's audio
+  /// plays under the edit). The clip starts at the playhead's
+  /// edit position and runs for its full source duration.
+  Future<void> _addOverlayClip({
+    required bool video,
+    required int track,
+  }) async {
     if (_importing) return;
     setState(() {
       _importing = true;
@@ -1682,10 +1780,10 @@ class _EditorScreenState extends State<EditorScreen> {
         sourceInMs: 0,
       );
       setState(() {
-        if (v2) {
-          _v2Clips = <OverlayClip>[..._v2Clips, entry];
+        if (video) {
+          _vTracks[track] = <OverlayClip>[..._vTracks[track], entry];
         } else {
-          _a2Clips = <OverlayClip>[..._a2Clips, entry];
+          _aTracks[track] = <OverlayClip>[..._aTracks[track], entry];
         }
         _exportedPath = null;
         _exportedSizeBytes = null;
@@ -1696,9 +1794,11 @@ class _EditorScreenState extends State<EditorScreen> {
       if (mounted) {
         _showSnack(
           context,
-          v2
-              ? 'Overlay clip added at the playhead'
-              : 'Audio clip added at the playhead',
+          video
+              ? 'Overlay clip added to ${_videoTrackLabel(track)} '
+                  'at the playhead'
+              : 'Audio clip added to ${_audioTrackLabel(track)} '
+                  'at the playhead',
         );
       }
     } finally {
@@ -1898,12 +1998,41 @@ class _EditorScreenState extends State<EditorScreen> {
     await widget.store.update(widget.project);
   }
 
-  /// Persists the extra tracks (existence flags + their clips).
+  /// Rebuilds the per-track preview players to run parallel to
+  /// the track lists (used on load; add/remove keep them in step
+  /// by hand).
+  void _resetTrackPlayers() {
+    for (final _TrackPlayer player in <_TrackPlayer>[
+      ..._vPlayers,
+      ..._aPlayers,
+    ]) {
+      player.controller?.dispose();
+    }
+    _vPlayers = <_TrackPlayer>[
+      for (int i = 0; i < _vTracks.length; i++) _TrackPlayer(),
+    ];
+    _aPlayers = <_TrackPlayer>[
+      for (int i = 0; i < _aTracks.length; i++) _TrackPlayer(),
+    ];
+  }
+
+  /// Persists the extra tracks (every track's clip list). The
+  /// legacy single-track fields are kept as mirrors of the FIRST
+  /// track of each kind, so a project opened by an older build
+  /// still shows its V2/A2.
   Future<void> _persistOverlays() async {
-    widget.project.hasV2 = _hasV2;
-    widget.project.hasA2 = _hasA2;
-    widget.project.v2Clips = List<OverlayClip>.of(_v2Clips);
-    widget.project.a2Clips = List<OverlayClip>.of(_a2Clips);
+    widget.project.vTracks = _vTracks
+        .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
+        .toList();
+    widget.project.aTracks = _aTracks
+        .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
+        .toList();
+    widget.project.hasV2 = _vTracks.isNotEmpty;
+    widget.project.hasA2 = _aTracks.isNotEmpty;
+    widget.project.v2Clips =
+        _vTracks.isEmpty ? null : List<OverlayClip>.of(_vTracks.first);
+    widget.project.a2Clips =
+        _aTracks.isEmpty ? null : List<OverlayClip>.of(_aTracks.first);
     await widget.store.update(widget.project);
   }
 
@@ -2024,35 +2153,38 @@ class _EditorScreenState extends State<EditorScreen> {
     _persistClips();
   }
 
-  /// Deletes the timeline-selected V2/A2 entry and resets that
-  /// track's preview player (its loaded entry no longer exists).
+  /// Deletes the timeline-selected extra-track entry and resets
+  /// that track's preview player (its loaded entry no longer
+  /// exists).
   void _deleteSelectedOverlay() {
-    final ({bool v2, int index})? selection = _selectedOverlay;
+    final ({bool video, int track, int index})? selection =
+        _selectedOverlay;
     if (selection == null) return;
-    final List<OverlayClip> entries =
-        selection.v2 ? _v2Clips : _a2Clips;
+    final List<List<OverlayClip>> tracks =
+        selection.video ? _vTracks : _aTracks;
+    if (selection.track < 0 || selection.track >= tracks.length) {
+      setState(() {
+        _selectedOverlay = null;
+      });
+      return;
+    }
+    final List<OverlayClip> entries = tracks[selection.track];
     if (selection.index < 0 || selection.index >= entries.length) {
       setState(() {
         _selectedOverlay = null;
       });
       return;
     }
-    final _TrackPlayer player = selection.v2 ? _v2Player : _a2Player;
+    final _TrackPlayer player =
+        (selection.video ? _vPlayers : _aPlayers)[selection.track];
     player.controller?.dispose();
     player.controller = null;
     player.activeIndex = -1;
     setState(() {
-      if (selection.v2) {
-        _v2Clips = <OverlayClip>[
-          ..._v2Clips.sublist(0, selection.index),
-          ..._v2Clips.sublist(selection.index + 1),
-        ];
-      } else {
-        _a2Clips = <OverlayClip>[
-          ..._a2Clips.sublist(0, selection.index),
-          ..._a2Clips.sublist(selection.index + 1),
-        ];
-      }
+      tracks[selection.track] = <OverlayClip>[
+        ...entries.sublist(0, selection.index),
+        ...entries.sublist(selection.index + 1),
+      ];
       _selectedOverlay = null;
     });
     _persistOverlays();
@@ -2150,9 +2282,9 @@ class _EditorScreenState extends State<EditorScreen> {
   /// full source range) is a plain export with no edit keys, which
   /// every platform honours; ANY real edit goes out as a clips
   /// export (one clipped item per clip, each from its own source,
-  /// concatenated). The V2 overlay and A2 extra-audio tracks are
-  /// NOT part of the export yet — the Export card says so whenever
-  /// those tracks hold clips.
+  /// concatenated). The extra tracks (overlay video and
+  /// extra audio) are NOT part of the export yet — the Export
+  /// card says so whenever any of them holds clips.
   Future<void> _exportTrimmed() async {
     final String? sourcePath = widget.project.sourceVideoPath;
     final VideoPlayerController? controller = _controller;
@@ -2268,8 +2400,12 @@ class _EditorScreenState extends State<EditorScreen> {
     // The extra tracks belong to the edit, not the file: park
     // their players either way (the export preview's ticks don't
     // drive the sync, and returning to the source re-syncs them).
-    _v2Player.controller?.pause();
-    _a2Player.controller?.pause();
+    for (final _TrackPlayer player in <_TrackPlayer>[
+      ..._vPlayers,
+      ..._aPlayers,
+    ]) {
+      player.controller?.pause();
+    }
     // Show the result in the preview — switch to Edit, its home tab.
     if (_tab != 0) {
       setState(() {
@@ -2636,14 +2772,15 @@ class _EditorScreenState extends State<EditorScreen> {
     _seekToFraction(fraction);
   }
 
-  /// A tap on a V2/A2 lane: selects the entry under the finger
-  /// (empty timeline space on that lane clears the selection),
-  /// then seeks like any other timeline tap.
-  void _onOverlayLaneTap(bool v2, double fraction) {
+  /// A tap on an extra track's lane: selects the entry under the
+  /// finger (empty timeline space on that lane clears the
+  /// selection), then seeks like any other timeline tap.
+  void _onOverlayLaneTap(bool video, int track, double fraction) {
     if (!_previewingExport && _editDurationMs > 0) {
       final int editMs =
           (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
-      final List<OverlayClip> entries = v2 ? _v2Clips : _a2Clips;
+      final List<OverlayClip> entries =
+          video ? _vTracks[track] : _aTracks[track];
       int? found;
       for (int i = 0; i < entries.length; i++) {
         if (editMs >= entries[i].startOffsetMs &&
@@ -2652,8 +2789,9 @@ class _EditorScreenState extends State<EditorScreen> {
         }
       }
       setState(() {
-        _selectedOverlay =
-            found == null ? null : (v2: v2, index: found);
+        _selectedOverlay = found == null
+            ? null
+            : (video: video, track: track, index: found);
         if (found != null) _selectedClip = null;
       });
     }
@@ -2663,22 +2801,33 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The timeline's action row, shown while anything is selected
   /// or the edit holds several clips: the selection's description
   /// with Delete clip / Cancel, plus Reset whenever anything is
-  /// cut away. The selection may be a V1 clip or a V2/A2 entry —
+  /// cut away. The selection may be a V1 clip or an extra-track
+  /// entry —
   /// the row serves whichever is live.
   Widget _buildSegmentActionRow() {
     final int? selected = _validSelectedClip;
     final EditClip? clip =
         selected != null ? _clips[selected] : null;
-    final ({bool v2, int index})? overlay = _selectedOverlay;
-    final OverlayClip? overlayClip = (overlay != null &&
-            overlay.index >= 0 &&
-            overlay.index <
-                (overlay.v2 ? _v2Clips : _a2Clips).length)
-        ? (overlay.v2 ? _v2Clips : _a2Clips)[overlay.index]
+    final ({bool video, int track, int index})? overlay =
+        _selectedOverlay;
+    final List<OverlayClip>? overlayEntries = (overlay != null &&
+            overlay.track >= 0 &&
+            overlay.track <
+                (overlay.video ? _vTracks : _aTracks).length)
+        ? (overlay.video
+            ? _vTracks[overlay.track]
+            : _aTracks[overlay.track])
+        : null;
+    final OverlayClip? overlayClip = (overlayEntries != null &&
+            overlay!.index >= 0 &&
+            overlay.index < overlayEntries.length)
+        ? overlayEntries[overlay.index]
         : null;
     final String label;
     if (overlayClip != null) {
-      final String overlayKind = overlay!.v2 ? 'Overlay' : 'Audio';
+      final String overlayKind = overlay!.video
+          ? 'Overlay (${_videoTrackLabel(overlay.track)})'
+          : 'Audio (${_audioTrackLabel(overlay.track)})';
       label = '$overlayKind clip · starts '
           '${_formatDuration(Duration(milliseconds: overlayClip.startOffsetMs))}'
           ' · '
@@ -2855,15 +3004,14 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The + Track menu: add the V2 overlay track or the A2 extra
-  /// audio track (each at most once). Tracks are filled from the
-  /// Import chooser once they exist; an EMPTY extra track is
-  /// removed by long-pressing its lane header.
+  /// The + Track menu: add the NEXT extra video track (V2, then
+  /// V3, …) or audio track (A2, then A3, …) — tracks are
+  /// repeatable up to [_maxExtraVideoTracks] /
+  /// [_maxExtraAudioTracks] of each kind, and a row at its cap
+  /// says so instead of silently doing nothing. Tracks are
+  /// filled from the Import chooser once they exist; an EMPTY
+  /// extra track is removed by long-pressing its lane header.
   Future<void> _openAddTrackMenu() async {
-    if (_hasV2 && _hasA2) {
-      _showSnack(context, 'Both extra tracks are already added');
-      return;
-    }
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: VydraColors.surfaceRaised,
@@ -2872,22 +3020,9 @@ class _EditorScreenState extends State<EditorScreen> {
             BorderRadius.vertical(top: Radius.circular(VydraRadii.sheet)),
       ),
       builder: (BuildContext sheetContext) {
-        void choose(bool v2) {
+        void choose(bool video) {
           Navigator.of(sheetContext).pop();
-          setState(() {
-            if (v2) {
-              _hasV2 = true;
-            } else {
-              _hasA2 = true;
-            }
-          });
-          _persistOverlays();
-          _showSnack(
-            context,
-            v2
-                ? 'V2 track added — Import can now add overlay clips'
-                : 'A2 track added — Import can now add audio clips',
-          );
+          _addTrack(video: video);
         }
 
         return SafeArea(
@@ -2917,22 +3052,28 @@ class _EditorScreenState extends State<EditorScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                if (!_hasV2)
-                  _SettingsRow(
-                    icon: Icons.layers_outlined,
-                    label: 'Add V2 — overlay video',
-                    onTap: () => choose(true),
-                  ),
-                if (!_hasA2)
-                  _SettingsRow(
-                    icon: Icons.audiotrack,
-                    label: 'Add A2 — extra audio',
-                    onTap: () => choose(false),
-                  ),
+                _SettingsRow(
+                  icon: Icons.layers_outlined,
+                  label: _vTracks.length >= _maxExtraVideoTracks
+                      ? 'Video tracks full — max '
+                          '$_maxExtraVideoTracks extra'
+                      : 'Add video track '
+                          '(${_videoTrackLabel(_vTracks.length)})',
+                  onTap: () => choose(true),
+                ),
+                _SettingsRow(
+                  icon: Icons.audiotrack,
+                  label: _aTracks.length >= _maxExtraAudioTracks
+                      ? 'Audio tracks full — max '
+                          '$_maxExtraAudioTracks extra'
+                      : 'Add audio track '
+                          '(${_audioTrackLabel(_aTracks.length)})',
+                  onTap: () => choose(false),
+                ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Long-press a V2/A2 lane label to remove the '
-                  'track while it is empty.',
+                  'Long-press an extra track\'s lane label to '
+                  'remove the track while it is empty.',
                   style: TextStyle(
                     fontSize: 12,
                     color: VydraColors.textTertiary,
@@ -2946,12 +3087,63 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// Removes an extra track (V2 when [v2], else A2) — only while
-  /// it holds no clips; a track with clips keeps them until they
-  /// are deleted one by one from the lane.
-  void _removeTrack(bool v2) {
-    final List<OverlayClip> entries = v2 ? _v2Clips : _a2Clips;
-    if (entries.isNotEmpty) {
+  /// Adds the next extra track of the kind (with its preview
+  /// player), or explains the cap when the kind is full.
+  void _addTrack({required bool video}) {
+    if (video && _vTracks.length >= _maxExtraVideoTracks) {
+      _showSnack(
+        context,
+        'Already at the max of $_maxExtraVideoTracks extra '
+        'video tracks',
+      );
+      return;
+    }
+    if (!video && _aTracks.length >= _maxExtraAudioTracks) {
+      _showSnack(
+        context,
+        'Already at the max of $_maxExtraAudioTracks extra '
+        'audio tracks',
+      );
+      return;
+    }
+    final String label = video
+        ? _videoTrackLabel(_vTracks.length)
+        : _audioTrackLabel(_aTracks.length);
+    setState(() {
+      if (video) {
+        _vTracks = <List<OverlayClip>>[
+          ..._vTracks,
+          <OverlayClip>[],
+        ];
+        _vPlayers = <_TrackPlayer>[..._vPlayers, _TrackPlayer()];
+      } else {
+        _aTracks = <List<OverlayClip>>[
+          ..._aTracks,
+          <OverlayClip>[],
+        ];
+        _aPlayers = <_TrackPlayer>[..._aPlayers, _TrackPlayer()];
+      }
+    });
+    _persistOverlays();
+    _showSnack(
+      context,
+      video
+          ? '$label track added — Import can now add overlay clips'
+          : '$label track added — Import can now add audio clips',
+    );
+  }
+
+  /// Removes ONE extra track (video track [track], or audio
+  /// track [track]) — only while it holds no clips; a track with
+  /// clips keeps them until they are deleted one by one from the
+  /// lane. Tracks above the removed one shift down a number, and
+  /// the selection follows its own track.
+  void _removeTrack({required bool video, required int track}) {
+    final List<List<OverlayClip>> tracks =
+        video ? _vTracks : _aTracks;
+    final String label =
+        video ? _videoTrackLabel(track) : _audioTrackLabel(track);
+    if (tracks[track].isNotEmpty) {
       _showSnack(
         context,
         'Delete its clips first — tap a clip on the lane, then '
@@ -2959,45 +3151,74 @@ class _EditorScreenState extends State<EditorScreen> {
       );
       return;
     }
-    final _TrackPlayer player = v2 ? _v2Player : _a2Player;
+    final _TrackPlayer player =
+        (video ? _vPlayers : _aPlayers)[track];
     player.controller?.dispose();
-    player.controller = null;
-    player.activeIndex = -1;
     setState(() {
-      if (v2) {
-        _hasV2 = false;
+      if (video) {
+        _vTracks = <List<OverlayClip>>[
+          ..._vTracks.sublist(0, track),
+          ..._vTracks.sublist(track + 1),
+        ];
+        _vPlayers = <_TrackPlayer>[
+          ..._vPlayers.sublist(0, track),
+          ..._vPlayers.sublist(track + 1),
+        ];
       } else {
-        _hasA2 = false;
+        _aTracks = <List<OverlayClip>>[
+          ..._aTracks.sublist(0, track),
+          ..._aTracks.sublist(track + 1),
+        ];
+        _aPlayers = <_TrackPlayer>[
+          ..._aPlayers.sublist(0, track),
+          ..._aPlayers.sublist(track + 1),
+        ];
       }
-      if (_selectedOverlay?.v2 == v2) _selectedOverlay = null;
+      final ({bool video, int track, int index})? selection =
+          _selectedOverlay;
+      if (selection != null && selection.video == video) {
+        if (selection.track == track) {
+          _selectedOverlay = null;
+        } else if (selection.track > track) {
+          _selectedOverlay = (
+            video: selection.video,
+            track: selection.track - 1,
+            index: selection.index,
+          );
+        }
+      }
     });
     _persistOverlays();
-    _showSnack(context, v2 ? 'V2 track removed' : 'A2 track removed');
+    _showSnack(context, '$label track removed');
   }
 
   /// The multi-track timeline, pinned under the preview just
   /// above the tools strip: Premiere-style lanes on one shared
   /// EDIT-clock scale (the clips back to back), with ONE playhead
   /// spanning every lane (knob on top, line through all lanes).
-  /// Lane stacking is Premiere's: V2 (overlay video) above V1,
-  /// A2 (extra audio) below A1; the extra lanes appear only once
-  /// their track is added from the + chip at the bottom of the
-  /// lane-header column (see [_addTrackChip]).
-  ///   V2 — overlay clips as blocks at their edit positions. Tap
-  ///        selects the entry under the finger (and seeks); drag
-  ///        seeks.
+  /// Lane stacking is Premiere's: extra video tracks above V1
+  /// (the highest-numbered on top, V2 just above V1), extra
+  /// audio tracks below A1 (A2, A3, … in order); the extra lanes
+  /// appear once their track is added from the + chip at the
+  /// bottom of the lane-header column (see [_addTrackChip]) —
+  /// the chip itself never disappears, because tracks are
+  /// repeatable.
+  ///   V2… — overlay clips as blocks at their edit positions.
+  ///        Tap selects the entry under the finger (and seeks);
+  ///        drag seeks.
   ///   V1 — the video lane: one block per clip, width ∝ its
   ///        duration, a divider at every join, the selected clip
-  ///        outlined. The plugin's timeline API is a data model
-  ///        (OTIO/EDL export) with no frame extraction, so blocks
-  ///        are styled rather than filmstrips. Tap selects; drag
-  ///        seeks.
+  ///        outlined. The rounded arrow at its top-left corner
+  ///        opens the frame-by-frame filmstrip (see
+  ///        _buildVideoTrack): extracted frames tiled across each
+  ///        block, metallic black-and-white unless the project
+  ///        chose colour. Tap selects; drag seeks.
   ///   A1 — the V1 clips' own audio, linked to V1: same block
   ///        joins, drawn as a waveform (see _buildAudioTrack's
   ///        honesty note). Tap/drag seeks; selection lives on
   ///        the clip lanes.
-  ///   A2 — extra-audio clips as blocks at their edit positions;
-  ///        selection works like V2's.
+  ///   A2… — extra-audio clips as blocks at their edit
+  ///        positions; selection works like the video tracks'.
   /// While an export is being previewed the lanes show the
   /// exported file instead: V1/A1 span its full range and the
   /// extra lanes hide (the file has no tracks to show). The live
@@ -3011,26 +3232,11 @@ class _EditorScreenState extends State<EditorScreen> {
         _previewingExport ? _durationMs : _editDurationMs;
     final int? selectedClip =
         !_previewingExport ? _validSelectedClip : null;
-    final ({bool v2, int index})? selectedOverlay =
+    final ({bool video, int track, int index})? selectedOverlay =
         !_previewingExport ? _selectedOverlay : null;
     const double headerWidth = 30;
     const double headerGap = 6;
     const double laneHeight = 34;
-    // Lane kinds: 0 = V1, 1 = A1, 2 = V2, 3 = A2. The kind picks
-    // the tap behaviour (select on the clip lanes, seek-only on
-    // A1) and whether the header long-press removes the track.
-    void onLaneTap(int kind, double fraction) {
-      switch (kind) {
-        case 0:
-          _onTimelineTap(fraction);
-        case 2:
-          _onOverlayLaneTap(true, fraction);
-        case 3:
-          _onOverlayLaneTap(false, fraction);
-        default:
-          _seekToFraction(fraction);
-      }
-    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
@@ -3050,58 +3256,77 @@ class _EditorScreenState extends State<EditorScreen> {
                   constraints.maxWidth - headerWidth - headerGap;
               final bool audioMuted =
                   !_previewingExport && widget.project.muted;
-              final List<
-                      ({
-                        String label,
-                        int kind,
-                        bool muted,
-                        Widget track
-                      })> lanes =
-                  <({String label, int kind, bool muted, Widget track})>[
-                if (_hasV2 && !_previewingExport)
-                  (
-                    label: 'V2',
-                    kind: 2,
+              // One spec per lane, top to bottom: the extra
+              // video tracks highest-numbered first (so V2 sits
+              // just above V1), then V1 and A1, then the extra
+              // audio tracks in order. Each spec carries its own
+              // height (V1 grows in filmstrip mode), tap handler
+              // (select on the clip lanes, seek-only on A1) and
+              // long-press (extra tracks remove themselves).
+              final List<_LaneSpec> lanes = <_LaneSpec>[];
+              if (!_previewingExport) {
+                for (int t = _vTracks.length - 1; t >= 0; t--) {
+                  lanes.add((
+                    label: _videoTrackLabel(t),
+                    height: laneHeight,
                     muted: false,
                     track: _buildOverlayTrack(
                       laneWidth,
                       totalMs,
-                      _v2Clips,
+                      _vTracks[t],
                       selectedIndex: (selectedOverlay != null &&
-                              selectedOverlay.v2)
+                              selectedOverlay.video &&
+                              selectedOverlay.track == t)
                           ? selectedOverlay.index
                           : null,
                     ),
-                  ),
-                (
-                  label: 'V1',
-                  kind: 0,
-                  muted: false,
-                  track: _buildVideoTrack(laneWidth, totalMs),
-                ),
-                (
-                  label: 'A1',
-                  kind: 1,
-                  muted: audioMuted,
-                  track:
-                      _buildAudioTrack(laneWidth, totalMs, muted: audioMuted),
-                ),
-                if (_hasA2 && !_previewingExport)
-                  (
-                    label: 'A2',
-                    kind: 3,
+                    onTap: (double fraction) =>
+                        _onOverlayLaneTap(true, t, fraction),
+                    onLongPress: () =>
+                        _removeTrack(video: true, track: t),
+                  ));
+                }
+              }
+              lanes.add((
+                label: 'V1',
+                height: _v1LaneHeight,
+                muted: false,
+                track: _buildVideoTrack(laneWidth, totalMs),
+                onTap: _onTimelineTap,
+                onLongPress: null,
+              ));
+              lanes.add((
+                label: 'A1',
+                height: laneHeight,
+                muted: audioMuted,
+                track:
+                    _buildAudioTrack(laneWidth, totalMs, muted: audioMuted),
+                onTap: _seekToFraction,
+                onLongPress: null,
+              ));
+              if (!_previewingExport) {
+                for (int t = 0; t < _aTracks.length; t++) {
+                  lanes.add((
+                    label: _audioTrackLabel(t),
+                    height: laneHeight,
                     muted: false,
                     track: _buildOverlayTrack(
                       laneWidth,
                       totalMs,
-                      _a2Clips,
+                      _aTracks[t],
                       selectedIndex: (selectedOverlay != null &&
-                              !selectedOverlay.v2)
+                              !selectedOverlay.video &&
+                              selectedOverlay.track == t)
                           ? selectedOverlay.index
                           : null,
                     ),
-                  ),
-              ];
+                    onTap: (double fraction) =>
+                        _onOverlayLaneTap(false, t, fraction),
+                    onLongPress: () =>
+                        _removeTrack(video: false, track: t),
+                  ));
+                }
+              }
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
@@ -3116,27 +3341,21 @@ class _EditorScreenState extends State<EditorScreen> {
                           children: <Widget>[
                             _laneHeader(
                               lanes[i].label,
-                              laneHeight,
+                              lanes[i].height,
                               muted: lanes[i].muted,
-                              onLongPress: switch (lanes[i].kind) {
-                                2 => () => _removeTrack(true),
-                                3 => () => _removeTrack(false),
-                                _ => null,
-                              },
+                              onLongPress: lanes[i].onLongPress,
                             ),
                             const SizedBox(width: headerGap),
                             Expanded(
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onTapUp: (TapUpDetails details) =>
-                                    onLaneTap(
-                                      lanes[i].kind,
+                                    lanes[i].onTap(
                                       details.localPosition.dx / laneWidth,
                                     ),
                                 onHorizontalDragStart:
                                     (DragStartDetails details) =>
-                                        onLaneTap(
-                                          lanes[i].kind,
+                                        lanes[i].onTap(
                                           details.localPosition.dx /
                                               laneWidth,
                                         ),
@@ -3234,18 +3453,18 @@ class _EditorScreenState extends State<EditorScreen> {
                   // The + chip row under the lanes: header column
                   // only — the lane area beside it stays empty, and
                   // the playhead overlay above spans only the lanes
-                  // themselves, never this row. The row collapses
-                  // once both extra tracks exist.
-                  if (!(_hasV2 && _hasA2)) ...<Widget>[
-                    const SizedBox(height: 4),
-                    Row(
-                      children: <Widget>[
-                        _addTrackChip(),
-                        const SizedBox(width: headerGap),
-                        const Expanded(child: SizedBox(height: 28)),
-                      ],
-                    ),
-                  ],
+                  // themselves, never this row. The chip NEVER
+                  // disappears: tracks are repeatable, so there is
+                  // always another one to add (up to the caps the
+                  // menu explains).
+                  const SizedBox(height: 4),
+                  Row(
+                    children: <Widget>[
+                      _addTrackChip(),
+                      const SizedBox(width: headerGap),
+                      const Expanded(child: SizedBox(height: 28)),
+                    ],
+                  ),
                 ],
               );
             },
@@ -3338,10 +3557,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// [_openAddTrackMenu]) from beside the tracks themselves, not
   /// from the transport header. It wears the lane chips' styling
   /// (same 30px column, surface, border, radius) at a compact
-  /// 28px height, and it hides entirely once both extra tracks
-  /// exist. While an export is previewed it stays visible but
-  /// inert — the extra lanes are hidden then, so there is
-  /// nothing to add to.
+  /// 28px height, and it NEVER disappears — tracks are
+  /// repeatable, so there is always another to add (the menu
+  /// explains the caps when a kind is full). While an export is
+  /// previewed it stays visible but inert — the extra lanes are
+  /// hidden then, so there is nothing to add to.
   Widget _addTrackChip() {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -3365,18 +3585,182 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The filmstrip arrow on the V1 lane: opens/closes the
+  /// frame-by-frame view of the lane.
+  void _toggleFilmstrip() {
+    setState(() {
+      _filmstripOpen = !_filmstripOpen;
+    });
+  }
+
+  /// The circle beside the filmstrip arrow: flips the frames
+  /// between metallic black-and-white and normal colour, and
+  /// persists the choice on the project (the mute toggle's
+  /// pattern).
+  void _toggleFilmstripColor() {
+    setState(() {
+      widget.project.filmstripColor = !widget.project.filmstripColor;
+    });
+    widget.store.update(widget.project);
+  }
+
+  /// How many frames tile [clip]'s block of [blockWidth] px:
+  /// one frame per frame-width, the frame width following the
+  /// clip source's aspect at the filmstrip lane's height.
+  int _filmstripFrameCount(EditClip clip, double blockWidth) {
+    final Size? size = _sourceSizes[clip.sourcePath];
+    double aspect = (size != null && size.height > 0)
+        ? size.width / size.height
+        : (_controller?.value.aspectRatio ?? (16 / 9));
+    if (aspect.isNaN || aspect <= 0) aspect = 16 / 9;
+    final double cellWidth = (_filmstripLaneHeight - 4) * aspect;
+    if (cellWidth <= 0 || blockWidth <= 0) return 1;
+    return (blockWidth / cellWidth).ceil().clamp(1, 40).toInt();
+  }
+
+  /// The in-memory cache key for one clip's frame batch.
+  String _filmstripKey(EditClip clip, int count) =>
+      '${clip.sourcePath}|${clip.startMs}|${clip.endMs}|$count';
+
+  /// Kicks off the frame batch for [clip] at [count] frames
+  /// unless it is cached or already in flight. Completion lands
+  /// in [_filmstripFrames] and rebuilds; a failed batch caches
+  /// all-null frames, so the lane simply stays neutral instead
+  /// of retrying on every rebuild. Timestamps sit at the
+  /// midpoints of the clip's kept range — a midpoint is never a
+  /// cut edge, so it avoids the black frames joins often start
+  /// with.
+  void _ensureFilmstripFrames(EditClip clip, int count) {
+    final String key = _filmstripKey(clip, count);
+    if (_filmstripFrames.containsKey(key) ||
+        _filmstripLoading.contains(key)) {
+      return;
+    }
+    _filmstripLoading.add(key);
+    final List<int> timestamps = <int>[
+      for (int i = 0; i < count; i++)
+        (clip.startMs + (i + 0.5) * clip.durationMs / count)
+            .round()
+            .clamp(clip.startMs, clip.endMs - 1),
+    ];
+    MobileVideoFrames.extractFrames(
+      clip.sourcePath,
+      timestamps,
+      heightPx: _filmstripFrameHeightPx,
+    ).then((List<String?> paths) {
+      _filmstripLoading.remove(key);
+      _filmstripFrames[key] = paths;
+      if (mounted) setState(() {});
+    }).catchError((Object _) {
+      _filmstripLoading.remove(key);
+      _filmstripFrames[key] =
+          List<String?>.filled(timestamps.length, null);
+      if (mounted) setState(() {});
+    });
+  }
+
+  /// One clip's filmstrip block: its extracted frames tiled
+  /// edge-to-edge across the block, in metallic black-and-white
+  /// unless the project chose colour. Until the batch lands —
+  /// and wherever a single frame could not be grabbed — the cell
+  /// is the neutral block fill, so the lane never changes size
+  /// while frames load.
+  Widget _buildFilmstripBlock(EditClip clip, double blockWidth) {
+    final int count = _filmstripFrameCount(clip, blockWidth);
+    _ensureFilmstripFrames(clip, count);
+    final List<String?>? frames =
+        _filmstripFrames[_filmstripKey(clip, count)];
+    final bool metallic = !widget.project.filmstripColor;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        for (int i = 0; i < count; i++)
+          Expanded(
+            child: (frames == null || frames[i] == null)
+                ? const ColoredBox(color: Color(0xFF26262C))
+                : _filmstripCell(frames[i]!, metallic),
+          ),
+      ],
+    );
+  }
+
+  /// One filmstrip frame cell: the JPEG cover-filling its cell,
+  /// run through the metallic matrix while the project is in
+  /// metallic mode, plain in colour mode.
+  Widget _filmstripCell(String path, bool metallic) {
+    final Widget image = Image.file(
+      File(path),
+      fit: BoxFit.cover,
+      gaplessPlayback: true,
+    );
+    if (!metallic) return image;
+    return ColorFiltered(
+      colorFilter: const ColorFilter.matrix(_metallicFrameMatrix),
+      child: image,
+    );
+  }
+
+  /// A small round control overlaid on the V1 lane (the
+  /// filmstrip arrow and its colour circle): a dark disc with a
+  /// hairline border, sized to sit inside the lane's corner. Its
+  /// own gesture detector wins taps over the lane's seek handler
+  /// beneath it (the deepest recogniser takes the arena).
+  Widget _filmstripButton({
+    required VoidCallback onTap,
+    required Widget child,
+  }) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        width: 22,
+        height: 22,
+        decoration: BoxDecoration(
+          color: const Color(0xD9161616),
+          shape: BoxShape.circle,
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: Center(child: child),
+      ),
+    );
+  }
+
+  /// The colour circle's face: a hollow silver ring while the
+  /// frames are metallic, a filled silver disc in colour mode —
+  /// the circle itself shows which mode is live.
+  Widget _filmstripColorDot() {
+    final bool color = widget.project.filmstripColor;
+    return Container(
+      width: 11,
+      height: 11,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: color ? VydraColors.silver : Colors.transparent,
+        border: Border.all(color: VydraColors.silver, width: 1.5),
+      ),
+    );
+  }
+
   /// The V1 video lane's track: one block per clip on the edit's
   /// clock — width ∝ the clip's duration, a silver divider at
   /// every join, the selected clip outlined in silver. While an
   /// export is previewed the lane is the file's single full span.
   /// (The shared playhead is drawn over all lanes by
   /// _buildTimeline.)
+  ///
+  /// In filmstrip mode (the rounded-arrow button at the lane's
+  /// top-left corner) the lane grows to [_filmstripLaneHeight]
+  /// and each block fills with the clip's extracted frames — see
+  /// _buildFilmstripBlock. The circle button beside the arrow
+  /// appears only in filmstrip mode and flips the frames between
+  /// metallic black-and-white and colour.
   Widget _buildVideoTrack(double width, int totalMs) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
     final int? selected = !_previewingExport ? _validSelectedClip : null;
+    final bool filmstrip = _filmstripOpen && !_previewingExport;
     return Container(
-      height: 34,
+      height: _v1LaneHeight,
       decoration: BoxDecoration(
         color: VydraColors.surfaceRaised,
         borderRadius: BorderRadius.circular(6),
@@ -3404,8 +3788,9 @@ class _EditorScreenState extends State<EditorScreen> {
             if (!_previewingExport && totalMs > 0)
               for (int i = 0; i < _clips.length; i++) ...<Widget>[
                 // The clip's block: a slightly lifted fill over
-                // its span (the join dividers below separate
-                // neighbouring blocks).
+                // its span — or, in filmstrip mode, its frames.
+                // (The join dividers below separate neighbouring
+                // blocks.)
                 Positioned(
                   left: xFor(_clipStartOffset(i) / totalMs),
                   top: 2,
@@ -3415,7 +3800,17 @@ class _EditorScreenState extends State<EditorScreen> {
                             totalMs,
                       ) -
                       xFor(_clipStartOffset(i) / totalMs),
-                  child: const ColoredBox(color: Color(0xFF26262C)),
+                  child: filmstrip
+                      ? _buildFilmstripBlock(
+                          _clips[i],
+                          xFor(
+                                (_clipStartOffset(i) +
+                                        _clips[i].durationMs) /
+                                    totalMs,
+                              ) -
+                              xFor(_clipStartOffset(i) / totalMs),
+                        )
+                      : const ColoredBox(color: Color(0xFF26262C)),
                 ),
                 // A silver divider on every join between clips.
                 if (i > 0)
@@ -3453,6 +3848,38 @@ class _EditorScreenState extends State<EditorScreen> {
                     ),
                   ),
               ],
+            // The filmstrip controls, overlaid at the lane's
+            // top-left corner: the rounded arrow opens/closes
+            // the filmstrip; the circle beside it — present only
+            // while the filmstrip is open — flips the frames
+            // between metallic black-and-white and colour.
+            if (!_previewingExport && totalMs > 0 && _clips.isNotEmpty)
+              Positioned(
+                left: 4,
+                top: 4,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    _filmstripButton(
+                      onTap: _toggleFilmstrip,
+                      child: Icon(
+                        Icons.replay,
+                        size: 13,
+                        color: _filmstripOpen
+                            ? VydraColors.silver
+                            : VydraColors.textSecondary,
+                      ),
+                    ),
+                    if (_filmstripOpen) ...<Widget>[
+                      const SizedBox(width: 6),
+                      _filmstripButton(
+                        onTap: _toggleFilmstripColor,
+                        child: _filmstripColorDot(),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
           ],
         ),
       ),
@@ -3529,10 +3956,11 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// An extra track's lane (V2 overlay / A2 extra audio): each
-  /// entry drawn as a block at its absolute edit position —
-  /// these tracks are sparse, so most of the lane is empty rail.
-  /// The selected entry is outlined in silver, like V1's clips.
+  /// An extra track's lane (an overlay video track / an extra
+  /// audio track): each entry drawn as a block at its absolute
+  /// edit position — these tracks are sparse, so most of the lane
+  /// is empty rail. The selected entry is outlined in silver,
+  /// like V1's clips.
   Widget _buildOverlayTrack(
     double width,
     int totalMs,
@@ -3762,19 +4190,18 @@ class _EditorScreenState extends State<EditorScreen> {
     // Honesty about the extra tracks: their clips preview live
     // but are not rendered into the file yet (see the export
     // engine's limits), and the card must not imply otherwise.
-    final List<String> notIncluded = <String>[
-      if (_v2Clips.isNotEmpty) 'Overlay track (V2)',
-      if (_a2Clips.isNotEmpty) 'Extra audio track (A2)',
-    ];
+    final bool hasExtraClips = <List<OverlayClip>>[
+      ..._vTracks,
+      ..._aTracks,
+    ].any((List<OverlayClip> track) => track.isNotEmpty);
     return _ExportCard(
       photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
       rangeLabel: rangeLabel,
-      extraNote: notIncluded.isEmpty
-          ? null
-          : '${notIncluded.join(' and ')} '
-              '${notIncluded.length > 1 ? 'are' : 'is'} not included '
-              'in export yet',
+      extraNote: hasExtraClips
+          ? 'Overlay and extra-audio tracks are not included '
+              'in export yet'
+          : null,
       exporting: _exporting,
       progress: _exportProgress,
       exportedPath: _exportedPath,
@@ -4096,12 +4523,14 @@ class _EditorScreenState extends State<EditorScreen> {
       // pill, no centre play badge: this is an editor, not a
       // player, so the transport lives in the timeline block's
       // header row. A tap on the picture toggles play/pause. The
-      // one thing allowed over the picture is the V2 overlay
-      // itself: while the playhead is inside an overlay clip's
-      // window, that clip plays as a picture-in-picture inset at
-      // the bottom-right of the frame (editors show the overlay
-      // where it will sit; its exact size/position controls come
-      // later).
+      // one thing allowed over the picture is the extra video
+      // tracks' overlays themselves: while the playhead is inside
+      // an overlay clip's window, that clip plays as a
+      // picture-in-picture inset at the bottom-right of the frame
+      // (editors show the overlay where it will sit; its exact
+      // size/position controls come later). Several tracks can be
+      // live at once: their insets stack with a small offset per
+      // track, the highest track painting on top.
       return Center(
         child: AspectRatio(
           aspectRatio: _safeAspectRatio(controller),
@@ -4122,31 +4551,51 @@ class _EditorScreenState extends State<EditorScreen> {
                       VideoPlayerValue value,
                       Widget? child,
                     ) {
-                      final VideoPlayerController? overlay =
-                          _v2Player.controller;
-                      if (_previewingExport ||
-                          overlay == null ||
-                          !overlay.value.isInitialized ||
-                          _v2Player.activeIndex < 0) {
+                      if (_previewingExport) {
                         return const SizedBox.shrink();
                       }
-                      return Positioned(
-                        right: 10,
-                        bottom: 10,
-                        width: constraints.maxWidth * 0.35,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            border: Border.all(color: VydraColors.border),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(9),
-                            child: AspectRatio(
-                              aspectRatio: _safeAspectRatio(overlay),
-                              child: VideoPlayer(overlay),
+                      // One inset per live extra video track,
+                      // painted lowest track first so the highest
+                      // track ends up on top; each higher track
+                      // steps 12px further from the corner, so
+                      // simultaneous insets never perfectly
+                      // overlap.
+                      final List<Widget> insets = <Widget>[];
+                      for (int t = 0; t < _vPlayers.length; t++) {
+                        final VideoPlayerController? overlay =
+                            _vPlayers[t].controller;
+                        if (overlay == null ||
+                            !overlay.value.isInitialized ||
+                            _vPlayers[t].activeIndex < 0) {
+                          continue;
+                        }
+                        insets.add(
+                          Positioned(
+                            right: 10.0 + t * 12,
+                            bottom: 10.0 + t * 12,
+                            width: constraints.maxWidth * 0.35,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                border:
+                                    Border.all(color: VydraColors.border),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(9),
+                                child: AspectRatio(
+                                  aspectRatio: _safeAspectRatio(overlay),
+                                  child: VideoPlayer(overlay),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                        );
+                      }
+                      if (insets.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      return Positioned.fill(
+                        child: Stack(children: insets),
                       );
                     },
                   ),

@@ -3,9 +3,11 @@ package dev.mobilevideopro.mobile_video_pro
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -30,6 +32,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
 
@@ -99,6 +102,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 }
                 result.success(null)
             }
+            "extractFrames" -> extractFrames(call, result)
             "publishToGallery" -> publishToGallery(call.argument<String>("path"), result)
             "shareFile" -> shareFile(call.argument<String>("path"), result)
             else -> result.notImplemented()
@@ -650,6 +654,117 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         job.progressRunnable?.let { mainHandler.removeCallbacks(it) }
         jobs.remove(job.id)
         mainHandler.post { job.result.error(code, message, details) }
+    }
+
+    // ------------------------------------------------------------------
+    // Frame extraction — MediaMetadataRetriever stills for the
+    // timeline filmstrip. One batched call: every requested
+    // timestamp becomes one JPEG in the app's cache directory
+    // (frames/<source key>/<timestampMs>.jpg), and the result is
+    // the paths in request order with nulls where a frame could
+    // not be grabbed. The key folds in the file length, so a
+    // replaced source file never serves stale frames, while an
+    // unchanged source is a pure cache hit — re-extraction of an
+    // already-grabbed frame never happens. The work runs on a
+    // background thread; only the result posts back to the main
+    // thread, so the channel never blocks the UI.
+    // ------------------------------------------------------------------
+
+    private fun extractFrames(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val timestamps = call.argument<List<Number>>("timestampsMs")
+        val heightPx = call.argument<Int>("heightPx") ?: 96
+        if (sourcePath.isNullOrBlank() || !File(sourcePath).exists()) {
+            result.error("input_missing", "Source file does not exist: $sourcePath", null)
+            return
+        }
+        if (timestamps == null) {
+            result.error("invalid_arguments", "timestampsMs is required.", null)
+            return
+        }
+        val timestampsMs = timestamps.map { it.toLong() }
+        Thread {
+            val paths = extractFramesBlocking(sourcePath, timestampsMs, heightPx)
+            mainHandler.post { result.success(paths) }
+        }.start()
+    }
+
+    private fun extractFramesBlocking(
+        sourcePath: String,
+        timestampsMs: List<Long>,
+        heightPx: Int
+    ): List<String?> {
+        val sourceFile = File(sourcePath)
+        val sourceKey = Integer.toHexString(sourcePath.hashCode()) +
+            "_" + sourceFile.length()
+        val framesDir = File(File(appContext.cacheDir, "frames"), sourceKey)
+        framesDir.mkdirs()
+
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(sourcePath)
+        } catch (e: Exception) {
+            // Unreadable source: every frame is a miss, but the
+            // channel survives and reports them as nulls.
+            try {
+                retriever.release()
+            } catch (ignored: Exception) {
+            }
+            return List(timestampsMs.size) { null }
+        }
+        try {
+            return timestampsMs.map { timestampMs ->
+                extractOneFrame(retriever, framesDir, timestampMs, heightPx)
+            }
+        } finally {
+            try {
+                retriever.release()
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    /** One frame of the batch: the cached JPEG when it already
+     *  exists, a fresh grab otherwise; null on any failure. */
+    private fun extractOneFrame(
+        retriever: MediaMetadataRetriever,
+        framesDir: File,
+        timestampMs: Long,
+        heightPx: Int
+    ): String? {
+        val outFile = File(framesDir, "$timestampMs.jpg")
+        if (outFile.exists() && outFile.length() > 0) {
+            return outFile.absolutePath
+        }
+        val bitmap = try {
+            retriever.getFrameAtTime(
+                timestampMs * 1000,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            )
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        val scaled = scaleToHeight(bitmap, heightPx)
+        val written = try {
+            FileOutputStream(outFile).use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            }
+        } catch (e: Exception) {
+            false
+        }
+        if (scaled !== bitmap) scaled.recycle()
+        bitmap.recycle()
+        return if (written && outFile.length() > 0) outFile.absolutePath else null
+    }
+
+    /** Scales [bitmap] to exactly [heightPx] tall, keeping its
+     *  aspect ratio; returns the input when it already fits. */
+    private fun scaleToHeight(bitmap: Bitmap, heightPx: Int): Bitmap {
+        if (bitmap.height == heightPx || bitmap.height <= 0) return bitmap
+        val width = (bitmap.width.toDouble() * heightPx / bitmap.height)
+            .toInt()
+            .coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, width, heightPx, true)
     }
 
     // ------------------------------------------------------------------

@@ -124,8 +124,10 @@ class OverlayClip {
 /// kind, and the imported media. The cut model hangs off it: first
 /// a persisted trim range, then kept segments of one source, and
 /// since the multi-clip round a list of [EditClip]s (each a
-/// range of its own source) plus optional V2/A2 extra tracks. The
-/// legacy fields stay readable forever — see [clips].
+/// range of its own source) plus extra tracks — first a single
+/// V2/A2 pair, since the repeatable-tracks round a list of video
+/// tracks and a list of audio tracks ([vTracks] / [aTracks]).
+/// The legacy fields stay readable forever — see [clips].
 class Project {
   Project({
     required this.id,
@@ -142,7 +144,43 @@ class Project {
     this.hasA2 = false,
     this.v2Clips,
     this.a2Clips,
+    this.vTracks,
+    this.aTracks,
+    this.filmstripColor = false,
   });
+
+  /// Parses one saved track list (a list of clip lists) for the
+  /// repeatable-tracks model; null when the key is absent.
+  static List<List<OverlayClip>>? _parseTracks(dynamic raw) {
+    if (raw is! List<dynamic>) return null;
+    return raw
+        .map(
+          (dynamic track) => (track as List<dynamic>)
+              .map(
+                (dynamic e) =>
+                    OverlayClip.fromJson(e as Map<String, dynamic>),
+              )
+              .toList(),
+        )
+        .toList();
+  }
+
+  /// The repeatable-tracks form of one legacy single track: the
+  /// track exists when its flag was set, holding its saved clips
+  /// (possibly none). No flag, no track.
+  static List<List<OverlayClip>> _migrateLegacyTrack(
+    bool existed,
+    List<dynamic>? rawClips,
+  ) {
+    if (!existed) return <List<OverlayClip>>[];
+    return <List<OverlayClip>>[
+      (rawClips ?? const <dynamic>[])
+          .map(
+            (dynamic e) => OverlayClip.fromJson(e as Map<String, dynamic>),
+          )
+          .toList(),
+    ];
+  }
 
   factory Project.fromJson(Map<String, dynamic> json) {
     final List<dynamic>? rawSegments = json['segments'] as List<dynamic>?;
@@ -196,6 +234,22 @@ class Project {
             (dynamic e) => OverlayClip.fromJson(e as Map<String, dynamic>),
           )
           .toList(),
+      // The repeatable-tracks model (V2, V3, … / A2, A3, …).
+      // When the saved form already carries it, it wins. Otherwise
+      // it is MIGRATED here, losslessly, from the legacy
+      // single-track form: hasV2 + v2Clips become the first video
+      // track's clip list, hasA2 + a2Clips the first audio
+      // track's. A project saved before tracks existed migrates
+      // to no tracks at all.
+      vTracks:
+          _parseTracks(json['vTracks']) ??
+          _migrateLegacyTrack(json['hasV2'] as bool? ?? false, rawV2),
+      aTracks:
+          _parseTracks(json['aTracks']) ??
+          _migrateLegacyTrack(json['hasA2'] as bool? ?? false, rawA2),
+      // Projects saved before the filmstrip existed have no key:
+      // they load with the metallic black-and-white panel.
+      filmstripColor: json['filmstripColor'] as bool? ?? false,
     );
   }
 
@@ -255,6 +309,26 @@ class Project {
   List<OverlayClip>? v2Clips;
   List<OverlayClip>? a2Clips;
 
+  /// The extra tracks, repeatable: [vTracks] holds one clip list
+  /// per extra VIDEO track (index 0 is V2, index 1 is V3, …) and
+  /// [aTracks] one per extra AUDIO track (index 0 is A2, …).
+  /// This is THE tracks model since the repeatable-tracks round;
+  /// the legacy single-track fields above are kept as mirrors of
+  /// the first track (written by the editor on every persist) and
+  /// are still READ as the migration source for projects saved
+  /// before this model existed — see [Project.fromJson]. Null
+  /// only in memory for a project constructed by hand; fromJson
+  /// always produces a (possibly empty) list.
+  List<List<OverlayClip>>? vTracks;
+  List<List<OverlayClip>>? aTracks;
+
+  /// The V1 filmstrip's colour mode: false (the default) shows
+  /// the extracted frames in metallic black and white — Vydra's
+  /// chrome identity — and true shows them in normal colour. The
+  /// filmstrip's open/closed state is session-only and lives in
+  /// the editor; this choice persists per project.
+  bool filmstripColor;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -271,6 +345,19 @@ class Project {
       'hasA2': hasA2,
       'v2Clips': v2Clips?.map((OverlayClip c) => c.toJson()).toList(),
       'a2Clips': a2Clips?.map((OverlayClip c) => c.toJson()).toList(),
+      'vTracks': vTracks
+          ?.map(
+            (List<OverlayClip> track) =>
+                track.map((OverlayClip c) => c.toJson()).toList(),
+          )
+          .toList(),
+      'aTracks': aTracks
+          ?.map(
+            (List<OverlayClip> track) =>
+                track.map((OverlayClip c) => c.toJson()).toList(),
+          )
+          .toList(),
+      'filmstripColor': filmstripColor,
     };
   }
 }
