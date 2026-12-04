@@ -32,15 +32,15 @@ class ClipSegment {
 /// track is a list of these, played back to back in order — the
 /// exported file is their concatenation. Clips may come from
 /// different source files; each carries its own in/out points.
-class TimelineClip {
-  const TimelineClip({
+class EditClip {
+  const EditClip({
     required this.sourcePath,
     required this.startMs,
     required this.endMs,
   });
 
-  factory TimelineClip.fromJson(Map<String, dynamic> json) {
-    return TimelineClip(
+  factory EditClip.fromJson(Map<String, dynamic> json) {
+    return EditClip(
       sourcePath: json['sourcePath'] as String? ?? '',
       startMs: (json['startMs'] as num?)?.toInt() ?? 0,
       endMs: (json['endMs'] as num?)?.toInt() ?? 0,
@@ -53,8 +53,8 @@ class TimelineClip {
 
   int get durationMs => endMs - startMs;
 
-  TimelineClip copyWith({String? sourcePath, int? startMs, int? endMs}) {
-    return TimelineClip(
+  EditClip copyWith({String? sourcePath, int? startMs, int? endMs}) {
+    return EditClip(
       sourcePath: sourcePath ?? this.sourcePath,
       startMs: startMs ?? this.startMs,
       endMs: endMs ?? this.endMs,
@@ -123,7 +123,7 @@ class OverlayClip {
 /// Deliberately minimal at the spine: a name, a creation time, a
 /// kind, and the imported media. The cut model hangs off it: first
 /// a persisted trim range, then kept segments of one source, and
-/// since the multi-clip round a list of [TimelineClip]s (each a
+/// since the multi-clip round a list of [EditClip]s (each a
 /// range of its own source) plus optional V2/A2 extra tracks. The
 /// legacy fields stay readable forever — see [clips].
 class Project {
@@ -179,7 +179,7 @@ class Project {
       // while a project has not been migrated yet.
       clips: rawClips
           ?.map(
-            (dynamic e) => TimelineClip.fromJson(e as Map<String, dynamic>),
+            (dynamic e) => EditClip.fromJson(e as Map<String, dynamic>),
           )
           .toList(),
       // Extra tracks (V2 overlay / A2 extra audio). Projects saved
@@ -240,7 +240,7 @@ class Project {
   /// For video projects, [sourceVideoPath] mirrors the first
   /// clip's source (the header/status line and the export profile
   /// read it); it is kept in sync by the editor on every persist.
-  List<TimelineClip>? clips;
+  List<EditClip>? clips;
 
   /// Whether the project carries the extra tracks: V2 (overlay
   /// video, stacked above V1) and A2 (extra audio, under A1).
@@ -266,7 +266,7 @@ class Project {
       'trimEndMs': trimEndMs,
       'segments': segments?.map((ClipSegment s) => s.toJson()).toList(),
       'muted': muted,
-      'clips': clips?.map((TimelineClip c) => c.toJson()).toList(),
+      'clips': clips?.map((EditClip c) => c.toJson()).toList(),
       'hasV2': hasV2,
       'hasA2': hasA2,
       'v2Clips': v2Clips?.map((OverlayClip c) => c.toJson()).toList(),

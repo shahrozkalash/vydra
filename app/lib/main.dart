@@ -846,7 +846,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// more is what used to be "parts mode" (split + delete on the
   /// timeline) — except clips may now come from different files,
   /// and there are no gaps: deleted material simply is not a clip.
-  List<TimelineClip> _clips = <TimelineClip>[];
+  List<EditClip> _clips = <EditClip>[];
 
   /// Index into [_clips] of the clip the preview controller is
   /// currently showing. Playback swaps controllers at clip joins.
@@ -1022,7 +1022,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }) async {
     if (index < 0 || index >= _clips.length || _swappingClip) return;
     _swappingClip = true;
-    final TimelineClip clip = _clips[index];
+    final EditClip clip = _clips[index];
     final File file = File(clip.sourcePath);
     if (!await file.exists()) {
       _swappingClip = false;
@@ -1125,7 +1125,7 @@ class _EditorScreenState extends State<EditorScreen> {
   ///
   /// The persisted [Project.clips] win when they are still valid.
   /// Otherwise this is THE migration for older projects, and it is
-  /// lossless: every kept segment becomes one [TimelineClip] of the
+  /// lossless: every kept segment becomes one [EditClip] of the
   /// same source with the same range; a persisted trim range
   /// becomes one clip; an untouched project becomes one full-range
   /// clip. [durationMs] is the (first) source's real duration,
@@ -1134,12 +1134,12 @@ class _EditorScreenState extends State<EditorScreen> {
   /// new form immediately, and the legacy fields are cleared.
   void _initClipsFromProject(int durationMs) {
     final String? primaryPath = widget.project.sourceVideoPath;
-    List<TimelineClip> clips = <TimelineClip>[];
+    List<EditClip> clips = <EditClip>[];
     bool usedSavedClips = false;
-    final List<TimelineClip>? saved = widget.project.clips;
+    final List<EditClip>? saved = widget.project.clips;
     if (saved != null && saved.isNotEmpty) {
       bool valid = true;
-      for (final TimelineClip clip in saved) {
+      for (final EditClip clip in saved) {
         if (clip.sourcePath.isEmpty ||
             clip.startMs < 0 ||
             clip.endMs <= clip.startMs) {
@@ -1155,7 +1155,7 @@ class _EditorScreenState extends State<EditorScreen> {
         }
       }
       if (valid) {
-        clips = List<TimelineClip>.of(saved);
+        clips = List<EditClip>.of(saved);
         usedSavedClips = true;
       }
     }
@@ -1177,7 +1177,7 @@ class _EditorScreenState extends State<EditorScreen> {
         if (valid) {
           clips = savedSegments
               .map(
-                (ClipSegment s) => TimelineClip(
+                (ClipSegment s) => EditClip(
                   sourcePath: primaryPath,
                   startMs: s.startMs,
                   endMs: s.endMs,
@@ -1194,16 +1194,16 @@ class _EditorScreenState extends State<EditorScreen> {
             savedStart >= 0 &&
             savedEnd > savedStart &&
             savedEnd <= durationMs) {
-          clips = <TimelineClip>[
-            TimelineClip(
+          clips = <EditClip>[
+            EditClip(
               sourcePath: primaryPath,
               startMs: savedStart,
               endMs: savedEnd,
             ),
           ];
         } else {
-          clips = <TimelineClip>[
-            TimelineClip(
+          clips = <EditClip>[
+            EditClip(
               sourcePath: primaryPath,
               startMs: 0,
               endMs: durationMs,
@@ -1227,7 +1227,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (!usedSavedClips && clips.isNotEmpty) {
       // The project was just migrated (or its saved clips were
       // unusable): persist the new form and clear the legacy one.
-      widget.project.clips = List<TimelineClip>.of(clips);
+      widget.project.clips = List<EditClip>.of(clips);
       widget.project.segments = null;
       widget.project.trimStartMs = null;
       widget.project.trimEndMs = null;
@@ -1244,7 +1244,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Total duration of the edit: the clips' durations summed.
   int get _editDurationMs {
     int total = 0;
-    for (final TimelineClip clip in _clips) {
+    for (final EditClip clip in _clips) {
       total += clip.durationMs;
     }
     return total;
@@ -1267,7 +1267,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_clips.isEmpty || _currentClipIndex >= _clips.length) {
       return sourcePositionMs;
     }
-    final TimelineClip clip = _clips[_currentClipIndex];
+    final EditClip clip = _clips[_currentClipIndex];
     final int intoClip = (sourcePositionMs - clip.startMs)
         .clamp(0, clip.durationMs)
         .toInt();
@@ -1305,7 +1305,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _syncOverlayPlayers();
     if (!value.isPlaying) return;
     final int positionMs = value.position.inMilliseconds;
-    final TimelineClip clip = _clips[_currentClipIndex];
+    final EditClip clip = _clips[_currentClipIndex];
     if (positionMs >= clip.startMs && positionMs < clip.endMs) return;
     if (positionMs >= clip.endMs) {
       if (_currentClipIndex < _clips.length - 1) {
@@ -1477,7 +1477,7 @@ class _EditorScreenState extends State<EditorScreen> {
       widget.project.segments = null;
       widget.project.clips = null;
       setState(() {
-        _clips = <TimelineClip>[];
+        _clips = <EditClip>[];
         _currentClipIndex = 0;
         _selectedClip = null;
         _selectedOverlay = null;
@@ -1616,9 +1616,9 @@ class _EditorScreenState extends State<EditorScreen> {
       }
       final bool wasEmpty = _clips.isEmpty;
       setState(() {
-        _clips = <TimelineClip>[
+        _clips = <EditClip>[
           ..._clips,
-          TimelineClip(
+          EditClip(
             sourcePath: picked.path,
             startMs: 0,
             endMs: probe.durationMs,
@@ -1729,7 +1729,7 @@ class _EditorScreenState extends State<EditorScreen> {
       widget.project.segments = null;
       widget.project.clips = null;
       setState(() {
-        _clips = <TimelineClip>[];
+        _clips = <EditClip>[];
         _selectedClip = null;
         _selectedOverlay = null;
         _videoMissing = false;
@@ -1760,7 +1760,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // snaps into it — and parked at the very end of the edit, it
     // restarts the whole edit from the first clip.
     if (!_previewingExport && _clips.isNotEmpty) {
-      final TimelineClip clip = _clips[_currentClipIndex];
+      final EditClip clip = _clips[_currentClipIndex];
       final int positionMs = controller.value.position.inMilliseconds;
       if (positionMs < clip.startMs || positionMs >= clip.endMs) {
         final bool atEditEnd = _currentClipIndex == _clips.length - 1 &&
@@ -1816,7 +1816,7 @@ class _EditorScreenState extends State<EditorScreen> {
   bool get _hasCuts {
     if (_clips.length > 1) return true;
     if (_clips.length != 1) return false;
-    final TimelineClip only = _clips.first;
+    final EditClip only = _clips.first;
     if (only.startMs > 0) return true;
     final int? sourceDuration = _sourceDurationOf(only.sourcePath);
     return sourceDuration != null && only.endMs < sourceDuration;
@@ -1830,12 +1830,12 @@ class _EditorScreenState extends State<EditorScreen> {
   void _onTrimStartChanged(double value) {
     if (_clips.isEmpty) return;
     final int targetIndex = _validSelectedClip ?? 0;
-    final TimelineClip target = _clips[targetIndex];
+    final EditClip target = _clips[targetIndex];
     final double upper = (target.endMs - _minSegmentMs).toDouble();
     final double clamped =
         value.clamp(0.0, upper < 0 ? 0.0 : upper).toDouble();
     setState(() {
-      _clips = <TimelineClip>[
+      _clips = <EditClip>[
         for (int i = 0; i < _clips.length; i++)
           i == targetIndex
               ? target.copyWith(startMs: clamped.round())
@@ -1856,7 +1856,7 @@ class _EditorScreenState extends State<EditorScreen> {
   void _onTrimEndChanged(double value) {
     if (_clips.isEmpty) return;
     final int targetIndex = _validSelectedClip ?? _clips.length - 1;
-    final TimelineClip target = _clips[targetIndex];
+    final EditClip target = _clips[targetIndex];
     final double lower = (target.startMs + _minSegmentMs).toDouble();
     final int? sourceDuration = _sourceDurationOf(target.sourcePath);
     final double upper =
@@ -1864,7 +1864,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final double clamped =
         lower >= upper ? upper : value.clamp(lower, upper).toDouble();
     setState(() {
-      _clips = <TimelineClip>[
+      _clips = <EditClip>[
         for (int i = 0; i < _clips.length; i++)
           i == targetIndex
               ? target.copyWith(endMs: clamped.round())
@@ -1888,7 +1888,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// fields are cleared, and [Project.sourceVideoPath] is kept
   /// mirroring the first clip's source.
   Future<void> _persistClips() async {
-    widget.project.clips = List<TimelineClip>.of(_clips);
+    widget.project.clips = List<EditClip>.of(_clips);
     widget.project.segments = null;
     widget.project.trimStartMs = null;
     widget.project.trimEndMs = null;
@@ -1916,14 +1916,14 @@ class _EditorScreenState extends State<EditorScreen> {
       await _resetClips();
       return;
     }
-    final TimelineClip clip = _clips[selected];
+    final EditClip clip = _clips[selected];
     await _probeSourceDuration(clip.sourcePath);
     final int duration = _sourceDurationOf(clip.sourcePath) ?? clip.endMs;
     setState(() {
-      _clips = <TimelineClip>[
+      _clips = <EditClip>[
         for (int i = 0; i < _clips.length; i++)
           i == selected
-              ? TimelineClip(
+              ? EditClip(
                   sourcePath: clip.sourcePath,
                   startMs: 0,
                   endMs: duration,
@@ -1959,18 +1959,18 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     if (_clips.isEmpty) return;
     final int positionMs = _controller!.value.position.inMilliseconds;
-    final TimelineClip clip = _clips[_currentClipIndex];
+    final EditClip clip = _clips[_currentClipIndex];
     if (positionMs > clip.startMs + _minSegmentMs &&
         positionMs < clip.endMs - _minSegmentMs) {
       setState(() {
-        _clips = <TimelineClip>[
+        _clips = <EditClip>[
           ..._clips.sublist(0, _currentClipIndex),
-          TimelineClip(
+          EditClip(
             sourcePath: clip.sourcePath,
             startMs: clip.startMs,
             endMs: positionMs,
           ),
-          TimelineClip(
+          EditClip(
             sourcePath: clip.sourcePath,
             startMs: positionMs,
             endMs: clip.endMs,
@@ -2003,7 +2003,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final bool wasPlaying = _controller?.value.isPlaying ?? false;
     setState(() {
-      _clips = <TimelineClip>[
+      _clips = <EditClip>[
         ..._clips.sublist(0, index),
         ..._clips.sublist(index + 1),
       ];
@@ -2067,7 +2067,7 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _resetClips() async {
     if (_clips.isEmpty) return;
     final Set<String> sources =
-        _clips.map((TimelineClip c) => c.sourcePath).toSet();
+        _clips.map<String>((EditClip c) => c.sourcePath).toSet();
     for (final String source in sources) {
       await _probeSourceDuration(source);
     }
@@ -2080,8 +2080,8 @@ class _EditorScreenState extends State<EditorScreen> {
           _loadedSourcePath != source ||
           _previewingExport;
       setState(() {
-        _clips = <TimelineClip>[
-          TimelineClip(sourcePath: source, startMs: 0, endMs: duration),
+        _clips = <EditClip>[
+          EditClip(sourcePath: source, startMs: 0, endMs: duration),
         ];
         _selectedClip = null;
         _selectedOverlay = null;
@@ -2096,7 +2096,7 @@ class _EditorScreenState extends State<EditorScreen> {
       setState(() {
         _clips = _clips
             .map(
-              (TimelineClip c) => TimelineClip(
+              (EditClip c) => EditClip(
                 sourcePath: c.sourcePath,
                 startMs: 0,
                 endMs: _sourceDurationOf(c.sourcePath) ?? c.endMs,
@@ -2179,7 +2179,7 @@ class _EditorScreenState extends State<EditorScreen> {
       // The frame comes from the FIRST clip: the profile matches
       // its size (probed when it was added or loaded), and the
       // engine scales any later, differently-sized clips to fit.
-      final TimelineClip firstClip = _clips.first;
+      final EditClip firstClip = _clips.first;
       final Size profileSize =
           _sourceSizes[firstClip.sourcePath] ?? active.value.size;
       final int? firstSourceDuration =
@@ -2195,8 +2195,8 @@ class _EditorScreenState extends State<EditorScreen> {
         clips: untouchedSingle
             ? null
             : _clips
-                .map(
-                  (TimelineClip c) => ExportClip(
+                .map<ExportClip>(
+                  (EditClip c) => ExportClip(
                     sourcePath: c.sourcePath,
                     start: Duration(milliseconds: c.startMs),
                     end: Duration(milliseconds: c.endMs),
@@ -2509,7 +2509,7 @@ class _EditorScreenState extends State<EditorScreen> {
       // Show the clip the sliders will edit: the selected clip if
       // there is one, else the first clip — at its in-point.
       final int target = _validSelectedClip ?? 0;
-      final TimelineClip clip = _clips[target];
+      final EditClip clip = _clips[target];
       _probeSourceDuration(clip.sourcePath);
       if (target == _currentClipIndex) {
         _controller?.seekTo(Duration(milliseconds: clip.startMs));
@@ -2529,9 +2529,9 @@ class _EditorScreenState extends State<EditorScreen> {
     // them, so the sliders, timeline, playback and export all read
     // the same model.
     final int? selected = _validSelectedClip;
-    final TimelineClip startClip =
+    final EditClip startClip =
         selected != null ? _clips[selected] : _clips.first;
-    final TimelineClip endClip =
+    final EditClip endClip =
         selected != null ? _clips[selected] : _clips.last;
     // The sliders' maxima are the target clips' SOURCE durations
     // (probed on selection/open); until a probe lands, the clip's
@@ -2583,7 +2583,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_clips.isEmpty) return;
     final int clamped = editMs.clamp(0, _editDurationMs).toInt();
     final int index = _clipIndexAtEditMs(clamped) ?? 0;
-    final TimelineClip clip = _clips[index];
+    final EditClip clip = _clips[index];
     final int sourceMs =
         clip.startMs + (clamped - _clipStartOffset(index));
     if (index == _currentClipIndex) {
@@ -2667,7 +2667,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// the row serves whichever is live.
   Widget _buildSegmentActionRow() {
     final int? selected = _validSelectedClip;
-    final TimelineClip? clip =
+    final EditClip? clip =
         selected != null ? _clips[selected] : null;
     final ({bool v2, int index})? overlay = _selectedOverlay;
     final OverlayClip? overlayClip = (overlay != null &&
@@ -3709,7 +3709,7 @@ class _EditorScreenState extends State<EditorScreen> {
           '${_formatDuration(Duration(milliseconds: _editDurationMs))} '
           'total — joined back to back';
     } else if (_hasCuts && _clips.length == 1) {
-      final TimelineClip only = _clips.first;
+      final EditClip only = _clips.first;
       rangeLabel = 'Trimmed range '
           '${_formatDuration(Duration(milliseconds: only.startMs))}'
           ' – '
