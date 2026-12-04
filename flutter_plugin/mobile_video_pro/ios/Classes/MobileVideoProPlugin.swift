@@ -112,6 +112,15 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 code: "composite_not_supported",
                 message: "Overlay compositing is not available in the iOS build.",
                 details: nil))
+        case "applyLutToImages", "analyzeImage":
+            // The colour-grade still pipeline is Android-only
+            // (plain bitmap LUT work beside the Media3 grade);
+            // the iOS build is parked and the app does not offer
+            // the flow here.
+            result(FlutterError(
+                code: "grade_not_supported",
+                message: "Colour grading is not available in the iOS build.",
+                details: nil))
         case "extractFrames":
             let args = call.arguments as? [String: Any]
             extractFrames(
@@ -324,6 +333,18 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
             fail("audio_tracks_not_supported",
                  "Extra audio tracks are not connected in the iOS build; " +
                  "export without extra audio tracks or use Android.")
+            return
+        }
+
+        // A colour grade (a 3D LUT) is part of the ExportConfig
+        // contract and the Android build honours it (Media3
+        // SingleColorLut on every item). This iOS pipeline has
+        // no LUT stage yet, so refuse rather than silently
+        // export the ungraded picture.
+        if args["lutCube"] != nil {
+            fail("grade_not_supported",
+                 "Colour grading is not connected in the iOS build; " +
+                 "export without a colour grade or use Android.")
             return
         }
 

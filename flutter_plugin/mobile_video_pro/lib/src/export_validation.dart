@@ -174,6 +174,26 @@ List<ExportIssue> validateExportConfig(ExportConfig c) {
       );
     }
   }
+  final List<int>? lutCube = c.lutCube;
+  if (lutCube != null) {
+    final int? lutSize = c.lutSize;
+    if (lutSize == null || lutSize < 2) {
+      error(
+        'invalid_grade',
+        'A colour LUT needs its cube size (at least 2).',
+      );
+    } else if (lutCube.length != lutSize * lutSize * lutSize) {
+      error(
+        'invalid_grade',
+        'The colour LUT cube must hold exactly size³ entries.',
+      );
+    }
+  } else if (c.lutSize != null) {
+    error(
+      'invalid_grade',
+      'A LUT size without a LUT cube is meaningless.',
+    );
+  }
   final List<ExportAudioTrack>? audioTracks = c.audioTracks;
   if (audioTracks != null) {
     for (final ExportAudioTrack track in audioTracks) {

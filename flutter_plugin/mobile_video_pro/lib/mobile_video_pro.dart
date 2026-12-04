@@ -10,6 +10,7 @@ export 'src/timeline.dart';
 export 'src/batch.dart';
 export 'src/exporter.dart';
 export 'src/frames.dart';
+export 'src/grade.dart';
 export 'src/native_media.dart';
 export 'src/aaf.dart';
 export 'src/publisher.dart';

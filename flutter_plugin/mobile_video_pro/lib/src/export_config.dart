@@ -166,6 +166,8 @@ class ExportConfig {
     this.targetWidth,
     this.targetHeight,
     this.audioTracks,
+    this.lutCube,
+    this.lutSize,
   });
 
   final String inputPath;
@@ -255,6 +257,22 @@ class ExportConfig {
   /// silences the main track's audio only.
   final List<ExportAudioTrack>? audioTracks;
 
+  /// A 3D colour LUT applied to the whole video in the render:
+  /// [lutCube] holds [lutSize]³ packed ARGB ints in R-major
+  /// order (index = (r × size + g) × size + b, each entry the
+  /// OUTPUT colour for that lattice input colour, alpha ignored
+  /// and written as 0xFF). Null (the default) means no grade.
+  /// Android (Media3) applies it through the effect pipeline's
+  /// SingleColorLut, ahead of text overlays, on every timeline
+  /// shape; the iOS build refuses it with a typed
+  /// `grade_not_supported` error. Sent as `lutCube` / `lutSize`
+  /// only when set.
+  final List<int>? lutCube;
+
+  /// The LUT cube's side length (17 for the app's grades).
+  /// Required — and validated — whenever [lutCube] is set.
+  final int? lutSize;
+
   int get frameRate => customFrameRate ?? profile.frameRate;
   int get videoBitrate => customVideoBitrate ?? profile.videoBitrate;
 
@@ -288,5 +306,9 @@ class ExportConfig {
     },
     if (audioTracks != null)
       'audioTracks': audioTracks!.map((t) => t.toMap()).toList(),
+    if (lutCube != null) ...{
+      'lutCube': lutCube,
+      'lutSize': lutSize,
+    },
   };
 }

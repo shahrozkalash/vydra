@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Typeface
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -29,6 +31,7 @@ import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.OverlaySettings
+import androidx.media3.effect.SingleColorLut
 import androidx.media3.effect.TextOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -231,6 +234,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 result.success(null)
             }
             "extractFrames" -> extractFrames(call, result)
+            "applyLutToImages" -> applyLutToImages(call, result)
+            "analyzeImage" -> analyzeImage(call, result)
             "reverseClip" -> reverseClip(call, result)
             "compositeOverlays" -> compositeOverlays(call, result)
             "publishToGallery" -> publishToGallery(call.argument<String>("path"), result)
@@ -345,6 +350,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val targetWidth = args.int("targetWidth")
         val targetHeight = args.int("targetHeight")
         val audioTracksArg = args["audioTracks"] as? List<*>
+        val lutCubeArg = args["lutCube"] as? List<*>
+        val lutSizeArg = args.int("lutSize")
 
         if (inputPath.isNullOrBlank() || !File(inputPath).exists()) {
             result.error("input_missing", "Input file does not exist: $inputPath", null)
@@ -388,6 +395,40 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 null
             )
             return
+        }
+        // Colour grade: the Dart side sends a 3D LUT as a flat
+        // list of packed ARGB ints in R-major order
+        // (index = (r × size + g) × size + b). Media3's
+        // SingleColorLut wants the nested cube[r][g][b] shape;
+        // it then runs as a GL effect on every item (see
+        // editedItemFor), grading the picture ahead of the text
+        // overlays. Malformed cubes are refused typed, never
+        // silently dropped.
+        val gradeLut: SingleColorLut? = if (lutCubeArg == null) {
+            null
+        } else {
+            val size = lutSizeArg ?: 0
+            if (size < 2 || lutCubeArg.size != size * size * size) {
+                result.error(
+                    "invalid_grade",
+                    "The colour LUT cube must hold exactly size³ entries " +
+                        "with a size of at least 2.",
+                    null
+                )
+                return
+            }
+            val cube = Array(size) { Array(size) { IntArray(size) } }
+            var flat = 0
+            for (r in 0 until size) {
+                for (g in 0 until size) {
+                    for (b in 0 until size) {
+                        cube[r][g][b] =
+                            (lutCubeArg[flat] as? Number)?.toInt() ?: 0
+                        flat++
+                    }
+                }
+            }
+            SingleColorLut.createFromCube(cube)
         }
 
         // --- Typed boundaries: never silently produce a lesser file. ---
@@ -838,6 +879,16 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             // 1.0 adds nothing.
             val videoEffects = mutableListOf<Effect>(presentation)
             val audioProcessors = mutableListOf<AudioProcessor>()
+            // The colour grade rides right after the
+            // presentation: it is a per-pixel colour transform
+            // of the presented picture, and it must land BEFORE
+            // the text overlays below so captions stay the
+            // colour they were authored in. Every timeline
+            // shape funnels through this builder, so one
+            // insertion grades the whole V1 composition.
+            if (gradeLut != null) {
+                videoEffects.add(gradeLut)
+            }
             if (speed != 1.0) {
                 val speedPair = Effects.createExperimentalSpeedChangingEffect(
                     ConstantSpeedProvider(speed.toFloat())
@@ -1413,6 +1464,221 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             .toInt()
             .coerceAtLeast(1)
         return Bitmap.createScaledBitmap(bitmap, width, heightPx, true)
+    }
+
+    // ------------------------------------------------------------------
+    // Colour grade stills — the export LUT applied to still images
+    // on disk (the editor's graded preview frame + graded
+    // filmstrip thumbnails), and the frame statistics behind Auto
+    // Grade. Plain CPU bitmap work on a background thread; preview
+    // sizes keep it cheap. The LUT transport matches the export:
+    // size³ packed ARGB ints in R-major order, trilinear sampling.
+    // ------------------------------------------------------------------
+
+    private fun applyLutToImages(call: MethodCall, result: MethodChannel.Result) {
+        val paths = call.argument<List<String>>("imagePaths") ?: emptyList()
+        val cubeArg = call.argument<List<Number>>("lutCube")
+        val size = call.argument<Int>("lutSize") ?: 0
+        if (cubeArg == null || size < 2 || cubeArg.size != size * size * size) {
+            result.error(
+                "invalid_grade",
+                "The colour LUT cube must hold exactly size³ entries " +
+                    "with a size of at least 2.",
+                null
+            )
+            return
+        }
+        val cube = IntArray(cubeArg.size) { cubeArg[it].toInt() }
+        Thread {
+            val outputs = paths.map { path -> gradeStill(path, cube, size) }
+            Handler(Looper.getMainLooper()).post { result.success(outputs) }
+        }.start()
+    }
+
+    /** Grades one still through the LUT and returns the graded
+     *  copy's path (cached under cacheDir/graded/<lutHash>/), or
+     *  null when the image cannot be decoded or written. */
+    private fun gradeStill(sourcePath: String, cube: IntArray, size: Int): String? {
+        val source = File(sourcePath)
+        if (!source.exists()) return null
+        val cacheDir = File(appContext.cacheDir, "graded/${lutHash(cube)}")
+        if (!cacheDir.exists()) cacheDir.mkdirs()
+        val outFile = File(
+            cacheDir,
+            "${Integer.toHexString(sourcePath.hashCode())}_${source.length()}.jpg"
+        )
+        if (outFile.exists() && outFile.length() > 0) return outFile.absolutePath
+        val bitmap = try {
+            BitmapFactory.decodeFile(sourcePath)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) {
+            bitmap.recycle()
+            return null
+        }
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        bitmap.recycle()
+        val span = (size - 1).toDouble()
+        for (i in pixels.indices) {
+            val px = pixels[i]
+            pixels[i] = lutSample(
+                cube, size,
+                Color.red(px) / 255.0 * span,
+                Color.green(px) / 255.0 * span,
+                Color.blue(px) / 255.0 * span
+            )
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+        val written = try {
+            FileOutputStream(outFile).use { stream ->
+                out.compress(Bitmap.CompressFormat.JPEG, 88, stream)
+            }
+        } catch (e: Exception) {
+            false
+        }
+        out.recycle()
+        return if (written && outFile.length() > 0) outFile.absolutePath else null
+    }
+
+    /** Trilinear sample of the flat R-major cube at fractional
+     *  lattice coordinates; returns a packed opaque ARGB int. */
+    private fun lutSample(
+        cube: IntArray,
+        size: Int,
+        fr: Double,
+        fg: Double,
+        fb: Double
+    ): Int {
+        val r0 = fr.toInt().coerceIn(0, size - 2)
+        val g0 = fg.toInt().coerceIn(0, size - 2)
+        val b0 = fb.toInt().coerceIn(0, size - 2)
+        val tr = fr - r0
+        val tg = fg - g0
+        val tb = fb - b0
+        fun corner(dr: Int, dg: Int, db: Int): Int =
+            cube[((r0 + dr) * size + (g0 + dg)) * size + (b0 + db)]
+        fun channel(dr: Int, dg: Int, db: Int, shift: Int): Double =
+            ((corner(dr, dg, db) shr shift) and 0xFF).toDouble()
+        fun blend(shift: Int): Int {
+            val c00 = channel(0, 0, 0, shift) * (1 - tb) + channel(0, 0, 1, shift) * tb
+            val c10 = channel(1, 0, 0, shift) * (1 - tb) + channel(1, 0, 1, shift) * tb
+            val c01 = channel(0, 1, 0, shift) * (1 - tb) + channel(0, 1, 1, shift) * tb
+            val c11 = channel(1, 1, 0, shift) * (1 - tb) + channel(1, 1, 1, shift) * tb
+            val c0 = c00 * (1 - tg) + c01 * tg
+            val c1 = c10 * (1 - tg) + c11 * tg
+            return (c0 * (1 - tr) + c1 * tr).roundToInt().coerceIn(0, 255)
+        }
+        return (0xFF shl 24) or (blend(16) shl 16) or (blend(8) shl 8) or blend(0)
+    }
+
+    /** FNV-1a hash of the flat LUT as hex — the cache key that
+     *  ties a graded copy to exactly one grade. */
+    private fun lutHash(cube: IntArray): String {
+        var hash = -3750763034362895579L // FNV-1a 64-bit offset basis
+        for (value in cube) {
+            hash = hash xor (value.toLong() and 0xFFFFFFFFL)
+            hash *= 1099511628211L // FNV prime
+        }
+        return java.lang.Long.toHexString(hash)
+    }
+
+    private fun analyzeImage(call: MethodCall, result: MethodChannel.Result) {
+        val path = call.argument<String>("imagePath")
+        if (path.isNullOrBlank() || !File(path).exists()) {
+            result.error("input_missing", "No file exists at path: $path", null)
+            return
+        }
+        Thread {
+            val stats = try {
+                analyzeBitmap(path)
+            } catch (e: Exception) {
+                null
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (stats == null) {
+                    result.error(
+                        "analysis_failed",
+                        "Could not decode the image for analysis.",
+                        null
+                    )
+                } else {
+                    result.success(stats)
+                }
+            }
+        }.start()
+    }
+
+    /** Colour statistics of one still: channel means, luma
+     *  percentiles from a 256-bin histogram, and mean
+     *  (max−min)/max saturation — stride-sampled so a
+     *  full-resolution photo costs the same as a frame. */
+    private fun analyzeBitmap(path: String): Map<String, Double>? {
+        val bitmap = BitmapFactory.decodeFile(path) ?: return null
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) {
+            bitmap.recycle()
+            return null
+        }
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        bitmap.recycle()
+        var stride = 1
+        while ((w / stride) * (h / stride) > 262_144 && stride < 64) stride++
+        val hist = LongArray(256)
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        var sumSat = 0.0
+        var count = 0L
+        var y = 0
+        while (y < h) {
+            var x = 0
+            val row = y * w
+            while (x < w) {
+                val px = pixels[row + x]
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                sumR += r
+                sumG += g
+                sumB += b
+                val luma = (0.2126 * r + 0.7152 * g + 0.0722 * b)
+                    .toInt()
+                    .coerceIn(0, 255)
+                hist[luma]++
+                val mx = maxOf(r, g, b)
+                val mn = minOf(r, g, b)
+                if (mx > 0) sumSat += (mx - mn).toDouble() / mx
+                count++
+                x += stride
+            }
+            y += stride
+        }
+        if (count == 0L) return null
+        fun percentile(frac: Double): Double {
+            val target = frac * count
+            var acc = 0L
+            for (i in 0..255) {
+                acc += hist[i]
+                if (acc >= target) return i / 255.0
+            }
+            return 1.0
+        }
+        return mapOf(
+            "meanR" to sumR / count / 255.0,
+            "meanG" to sumG / count / 255.0,
+            "meanB" to sumB / count / 255.0,
+            "medianLuma" to percentile(0.5),
+            "p5Luma" to percentile(0.05),
+            "p95Luma" to percentile(0.95),
+            "meanSaturation" to sumSat / count
+        )
     }
 
     // ------------------------------------------------------------------
