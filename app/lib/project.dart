@@ -15,6 +15,8 @@ class Project {
     required this.name,
     required this.createdAt,
     this.sourceVideoPath,
+    this.trimStartMs,
+    this.trimEndMs,
   });
 
   factory Project.fromJson(Map<String, dynamic> json) {
@@ -25,6 +27,8 @@ class Project {
           DateTime.tryParse(json['createdAt'] as String? ?? '') ??
           DateTime.fromMillisecondsSinceEpoch(0),
       sourceVideoPath: json['sourceVideoPath'] as String?,
+      trimStartMs: (json['trimStartMs'] as num?)?.toInt(),
+      trimEndMs: (json['trimEndMs'] as num?)?.toInt(),
     );
   }
 
@@ -35,12 +39,20 @@ class Project {
   /// Path of the imported source video on this device, or null.
   String? sourceVideoPath;
 
+  /// The persisted trim range (M2 slice 2), as millisecond offsets into
+  /// the source video. Both null means "no trim" (the full clip); the
+  /// editor only stores a range once the user actually narrows it.
+  int? trimStartMs;
+  int? trimEndMs;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
       'name': name,
       'createdAt': createdAt.toIso8601String(),
       'sourceVideoPath': sourceVideoPath,
+      'trimStartMs': trimStartMs,
+      'trimEndMs': trimEndMs,
     };
   }
 }
