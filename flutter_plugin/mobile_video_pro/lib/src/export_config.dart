@@ -22,6 +22,8 @@ class ExportConfig {
     this.includeAudio = true,
     this.watermark,
     this.metadata = const {},
+    this.trimStart,
+    this.trimEnd,
   });
 
   final String inputPath;
@@ -37,6 +39,16 @@ class ExportConfig {
   final bool includeAudio;
   final WatermarkConfig? watermark;
   final Map<String, String> metadata;
+
+  /// Trim range, as offsets into the source. Either bound may be null
+  /// (open-ended); both null means the whole source is exported. When a
+  /// bound is set it is sent to the native side as `trimStartMs` /
+  /// `trimEndMs` and applied as a clipping configuration on the input.
+  /// Android (Media3) honours it; the iOS build refuses trimmed exports
+  /// with a typed `trim_not_supported` error rather than exporting the
+  /// untrimmed file.
+  final Duration? trimStart;
+  final Duration? trimEnd;
 
   int get frameRate => customFrameRate ?? profile.frameRate;
   int get videoBitrate => customVideoBitrate ?? profile.videoBitrate;
@@ -58,5 +70,7 @@ class ExportConfig {
     'includeAudio': includeAudio,
     'watermark': watermark?.toMap(),
     'metadata': metadata,
+    if (trimStart != null) 'trimStartMs': trimStart!.inMilliseconds,
+    if (trimEnd != null) 'trimEndMs': trimEnd!.inMilliseconds,
   };
 }
