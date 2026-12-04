@@ -68,5 +68,39 @@ List<ExportIssue> validateExportConfig(ExportConfig c) {
   if (c.trimStart != null && c.trimEnd != null && c.trimEnd! <= c.trimStart!) {
     error('invalid_trim', 'Trim end must be after trim start.');
   }
+  final List<ExportSegment>? segments = c.segments;
+  if (segments != null) {
+    if (segments.isEmpty) {
+      error('invalid_segments', 'Segments must not be empty when provided.');
+    }
+    if (c.trimStart != null || c.trimEnd != null) {
+      error(
+        'invalid_segments',
+        'Provide either a trim range or segments, not both.',
+      );
+    }
+    // Structural checks only: ExportConfig carries no source duration,
+    // so the "within duration" bound is enforced by the caller (the
+    // app knows the duration) and re-checked natively where cheap.
+    Duration? previousEnd;
+    for (final ExportSegment segment in segments) {
+      if (segment.start < Duration.zero) {
+        error('invalid_segments', 'Segment start must not be negative.');
+      }
+      if (segment.end <= segment.start) {
+        error(
+          'invalid_segments',
+          'Segment end must be after segment start.',
+        );
+      }
+      if (previousEnd != null && segment.start < previousEnd) {
+        error(
+          'invalid_segments',
+          'Segments must be ordered and must not overlap.',
+        );
+      }
+      previousEnd = segment.end;
+    }
+  }
   return out;
 }
