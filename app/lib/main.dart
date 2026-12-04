@@ -209,7 +209,7 @@ class VydraPassChip extends StatelessWidget {
           decoration: BoxDecoration(
             color: VydraColors.accentSoft,
             borderRadius: VydraRadii.cardRadius,
-            border: Border.all(color: VydraColors.accent),
+            border: Border.all(color: VydraColors.silver),
           ),
           child: const Row(
             mainAxisSize: MainAxisSize.min,
@@ -217,13 +217,13 @@ class VydraPassChip extends StatelessWidget {
               Icon(
                 Icons.workspace_premium_outlined,
                 size: 16,
-                color: VydraColors.accent,
+                color: VydraColors.silver,
               ),
               SizedBox(width: 6),
               Text(
                 'Vydra Pass',
                 style: TextStyle(
-                  color: VydraColors.accent,
+                  color: VydraColors.silver,
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
@@ -255,18 +255,75 @@ class _PassChip extends StatelessWidget {
           Icon(
             Icons.workspace_premium_outlined,
             size: 11,
-            color: VydraColors.accent,
+            color: VydraColors.silver,
           ),
           SizedBox(width: 4),
           Text(
             'Vydra Pass',
             style: TextStyle(
-              color: VydraColors.accent,
+              color: VydraColors.silver,
               fontSize: 10,
               fontWeight: FontWeight.w600,
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// A filled primary button wearing the chrome-silver gradient instead
+/// of the theme's flat accent fill — same shape, padding and type as a
+/// FilledButton, black label on polished silver. Every filled accent
+/// button in the app goes through here so the chrome stays consistent;
+/// the gradient dims while the button is disabled.
+class SilverFilledButton extends StatelessWidget {
+  const SilverFilledButton({
+    super.key,
+    required this.onPressed,
+    required Widget child,
+  })  : icon = null,
+        label = child;
+
+  const SilverFilledButton.icon({
+    super.key,
+    required this.onPressed,
+    required this.icon,
+    required this.label,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget? icon;
+  final Widget label;
+
+  @override
+  Widget build(BuildContext context) {
+    final ButtonStyle style = FilledButton.styleFrom(
+      backgroundColor: Colors.transparent,
+      foregroundColor: VydraColors.onAccent,
+      shadowColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: VydraRadii.cardRadius,
+      ),
+      textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+    );
+    final Widget button = icon == null
+        ? FilledButton(onPressed: onPressed, style: style, child: label)
+        : FilledButton.icon(
+            onPressed: onPressed,
+            style: style,
+            icon: icon!,
+            label: label,
+          );
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: VydraColors.silverGradient,
+        borderRadius: VydraRadii.cardRadius,
+      ),
+      child: Opacity(
+        opacity: onPressed == null ? 0.45 : 1,
+        child: button,
       ),
     );
   }
@@ -455,9 +512,19 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text(
-          'Vydra',
-          style: TextStyle(fontWeight: FontWeight.w700),
+        // The brand wordmark wears the chrome-silver gradient, like the
+        // metal logo on the install screen. (Project names in the
+        // editor header stay plain white — that's user content.)
+        title: ShaderMask(
+          shaderCallback: (Rect bounds) =>
+              VydraColors.silverGradient.createShader(bounds),
+          child: const Text(
+            'Vydra',
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+            ),
+          ),
         ),
         actions: const <Widget>[VydraPassChip()],
       ),
@@ -484,7 +551,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
       children: <Widget>[
-        FilledButton.icon(
+        SilverFilledButton.icon(
           onPressed: _createProject,
           icon: const Icon(Icons.add),
           label: const Text('New Project'),
@@ -555,7 +622,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               ),
             ),
             const SizedBox(height: 28),
-            FilledButton.icon(
+            SilverFilledButton.icon(
               onPressed: _createProject,
               icon: const Icon(Icons.add),
               label: const Text('New Project'),
@@ -609,7 +676,7 @@ class _NameProjectDialogState extends State<_NameProjectDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
-        FilledButton(
+        SilverFilledButton(
           onPressed: _submit,
           child: const Text('Create'),
         ),
@@ -641,14 +708,12 @@ class _ProjectCard extends StatelessWidget {
             : _formatDate(project.createdAt);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[VydraColors.surface, VydraColors.surfaceRaised],
-        ),
+      decoration: const BoxDecoration(
+        gradient: VydraColors.surfaceSheen,
         borderRadius: VydraRadii.cardRadius,
-        border: Border.all(color: VydraColors.border),
+        border: Border.fromBorderSide(
+          BorderSide(color: VydraColors.border),
+        ),
       ),
       child: ListTile(
         contentPadding:
@@ -1593,21 +1658,40 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The preview stage: rounded frame (radius 20), thin border, and —
   /// once a video is loaded — the player with a frosted transport bar
-  /// floating over its bottom edge.
+  /// floating over its bottom edge. The frame follows the loaded
+  /// video's real shape (a vertical 9:16 clip gets a tall frame, not a
+  /// letterboxed 16:9 one), capped at ~55% of the screen height and
+  /// centered; before load — and for photo projects, which have no
+  /// controller — the 16:9 placeholder frame stays.
   Widget _buildPreview() {
+    final VideoPlayerController? controller = _controller;
+    double aspectRatio = 16 / 9;
+    if (controller != null &&
+        controller.value.isInitialized &&
+        controller.value.aspectRatio > 0) {
+      aspectRatio = controller.value.aspectRatio;
+    }
+    final double maxStageHeight = MediaQuery.sizeOf(context).height * 0.55;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-      child: AspectRatio(
-        aspectRatio: 16 / 9,
-        child: Container(
-          decoration: BoxDecoration(
-            color: VydraColors.surface,
-            borderRadius: VydraRadii.sheetRadius,
-            border: Border.all(color: VydraColors.border),
-          ),
-          child: ClipRRect(
-            borderRadius: VydraRadii.sheetRadius,
-            child: _buildPreviewContent(),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxStageHeight),
+          child: AspectRatio(
+            aspectRatio: aspectRatio,
+            child: Container(
+              decoration: const BoxDecoration(
+                gradient: VydraColors.surfaceSheen,
+                borderRadius: VydraRadii.sheetRadius,
+                border: Border.fromBorderSide(
+                  BorderSide(color: VydraColors.border),
+                ),
+              ),
+              child: ClipRRect(
+                borderRadius: VydraRadii.sheetRadius,
+                child: _buildPreviewContent(),
+              ),
+            ),
           ),
         ),
       ),
@@ -1667,7 +1751,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
             const SizedBox(height: 14),
-            FilledButton.icon(
+            SilverFilledButton.icon(
               onPressed: _importing ? null : _importPhoto,
               icon: const Icon(Icons.file_upload_outlined, size: 18),
               label: const Text('Re-import photo'),
@@ -1699,7 +1783,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              FilledButton.icon(
+              SilverFilledButton.icon(
                 onPressed: _importing ? null : _importPhoto,
                 icon: _importing
                     ? const SizedBox(
@@ -1811,7 +1895,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
             const SizedBox(height: 14),
-            FilledButton.icon(
+            SilverFilledButton.icon(
               onPressed: _importing ? null : _importVideo,
               icon: const Icon(Icons.file_upload_outlined, size: 18),
               label: const Text('Re-import video'),
@@ -1843,7 +1927,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              FilledButton.icon(
+              SilverFilledButton.icon(
                 onPressed: _importing ? null : _importVideo,
                 icon: _importing
                     ? const SizedBox(
@@ -2264,7 +2348,7 @@ class _ExportCard extends StatelessWidget {
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
-              child: FilledButton.icon(
+              child: SilverFilledButton.icon(
                 onPressed: (hasVideo && !exporting) ? onExport : null,
                 icon: exporting
                     ? const SizedBox(
