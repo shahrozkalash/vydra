@@ -4898,7 +4898,23 @@ class _EditorScreenState extends State<EditorScreen> {
               // — a tab change changes content with zero visible
               // shake anywhere on screen.
               Expanded(child: _buildCenterSection()),
-              _buildToolsStrip(),
+              // Export & License swaps the strip OUT (Sheroz,
+              // 2026-12-05): the export card is that tab's whole
+              // working surface, so while it is up the strip
+              // hides and the card's scrolling area takes the
+              // strip's place, open all the way down to the tab
+              // bar. Only the strip's own 96px tab-bar clearance
+              // stays, as a spacer, so the card's end never
+              // slides under the floating bar. The swap is
+              // instant, like the center section's tab swap
+              // above: the two states have different heights, so
+              // the strip's internal cross-fade would resize the
+              // column mid-animation and shake the stage.
+              // Leaving the tab brings the strip back.
+              if (_tab == 5)
+                const SizedBox(height: 96)
+              else
+                _buildToolsStrip(),
             ],
           ),
         ),
@@ -4944,7 +4960,12 @@ class _EditorScreenState extends State<EditorScreen> {
                 child: Column(
                   children: <Widget>[
                     Expanded(child: _buildLandscapeSide()),
-                    _buildToolsStrip(reserveNavSpace: false),
+                    // Same Export & License swap as portrait: no
+                    // strip while the export card is up (the tab
+                    // bar sits in this column's flow, so no
+                    // clearance spacer is needed).
+                    if (_tab != 5)
+                      _buildToolsStrip(reserveNavSpace: false),
                     _buildNavBar(),
                   ],
                 ),
@@ -11226,7 +11247,9 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The tools strip: ONE horizontally scrollable row of compact
   /// tiles in a floating glass bar at the bottom of the editor
-  /// body, just above the floating tab bar, always visible. Its
+  /// body, just above the floating tab bar. It renders on every
+  /// tab except Export & License, whose export card takes its
+  /// place (see the scaffolds). Its
   /// contents are the tools of the currently selected tab —
   /// switching tabs cross-fades the strip's rows inside the bar
   /// (see the note in the builder) and the other categories'
