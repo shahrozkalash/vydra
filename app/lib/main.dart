@@ -1192,6 +1192,13 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _prepareAndLoad() async {
     await _healMediaPaths();
     if (!mounted) return;
+    if (widget.project.isPhoto) {
+      // Photo projects never run the video load path whose
+      // _initClipsFromProject mirrors the grade into the editor:
+      // load it here, so a reopened photo project shows its
+      // saved grade instead of neutral sliders.
+      _grade = widget.project.grade;
+    }
     final String? path = widget.project.sourceVideoPath;
     if (path == null) return;
     if (widget.project.isPhoto) {
