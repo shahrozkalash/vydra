@@ -23,8 +23,10 @@ void main() {
 /// from the gallery, and plays it in the editor preview. M2 slice 2 adds
 /// the first real edit: a persisted trim range (Edit tab) and an export
 /// of the trimmed clip through the mobile_video_pro engine (Export tab),
-/// with a play-export preview toggle. The remaining tool panels stay
-/// placeholders for later M2 slices, M3 and M4.
+/// with a play-export preview toggle. Projects come in two kinds —
+/// video, and photo (a single still: import and framed display for now;
+/// photo tools land later). The remaining tool panels stay placeholders
+/// for later M2 slices, M3 and M4.
 class VydraApp extends StatelessWidget {
   const VydraApp({super.key});
 
@@ -300,15 +302,110 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   }
 
   Future<void> _createProject() async {
+    final String? kind = await _chooseProjectKind();
+    if (kind == null || !mounted) return;
     final String? name = await showDialog<String>(
       context: context,
       builder: (BuildContext context) => const _NameProjectDialog(),
     );
     if (name == null || !mounted) return;
-    final Project project = await _store.create(name);
+    final Project project = await _store.create(name, kind: kind);
     await _reload();
     if (!mounted) return;
     await _openProject(project);
+  }
+
+  /// The New Project chooser: "Video project" or "Photo project", in
+  /// a bottom sheet in the app's style. Returns the kind, or null when
+  /// dismissed.
+  Future<String?> _chooseProjectKind() {
+    return showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: VydraColors.surfaceRaised,
+      shape: const RoundedRectangleBorder(
+        borderRadius:
+            BorderRadius.vertical(top: Radius.circular(VydraRadii.sheet)),
+      ),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: VydraColors.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'New project',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.movie_outlined,
+                    size: 24,
+                    color: VydraColors.textSecondary,
+                  ),
+                  title: const Text(
+                    'Video project',
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    'Edit a clip — trim, color, sound and export.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                  onTap: () => Navigator.of(sheetContext).pop('video'),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(
+                    Icons.image_outlined,
+                    size: 24,
+                    color: VydraColors.textSecondary,
+                  ),
+                  title: const Text(
+                    'Photo project',
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    'Work on a single still image.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                  onTap: () => Navigator.of(sheetContext).pop('photo'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _openProject(Project project) async {
@@ -329,7 +426,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           title: Text('Delete "${project.name}"?'),
           content: const Text(
             'This removes the project from this device. '
-            'The source video file itself is not deleted.',
+            'The source media file itself is not deleted.',
           ),
           actions: <Widget>[
             TextButton(
@@ -369,7 +466,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: <Color>[Color(0xFF14141D), VydraColors.background],
+            colors: <Color>[Color(0xFF0A0A0A), VydraColors.background],
           ),
         ),
         child: _buildBody(),
@@ -536,7 +633,12 @@ class _ProjectCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool hasVideo = project.sourceVideoPath != null;
+    final bool hasMedia = project.sourceVideoPath != null;
+    final String subtitle = project.isPhoto
+        ? '${_formatDate(project.createdAt)} · Photo'
+        : hasMedia
+            ? '${_formatDate(project.createdAt)} · Video imported'
+            : _formatDate(project.createdAt);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
@@ -559,8 +661,8 @@ class _ProjectCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: VydraColors.border),
           ),
-          child: const Icon(
-            Icons.movie_outlined,
+          child: Icon(
+            project.isPhoto ? Icons.image_outlined : Icons.movie_outlined,
             size: 22,
             color: VydraColors.textSecondary,
           ),
@@ -574,9 +676,7 @@ class _ProjectCard extends StatelessWidget {
           ),
         ),
         subtitle: Text(
-          hasVideo
-              ? '${_formatDate(project.createdAt)} · Video imported'
-              : _formatDate(project.createdAt),
+          subtitle,
           style: const TextStyle(
             fontSize: 12,
             color: VydraColors.textSecondary,
@@ -598,12 +698,12 @@ class _ProjectCard extends StatelessWidget {
   }
 }
 
-/// The editor shell (layout restructured in M2 slice 2, after the
-/// user's reference UI): a floating four-item pill bar — Edit, Assets,
-/// Projects, Export — switches sections. Edit is the main surface
-/// (project header, preview, tools docked at the bottom); Assets holds
-/// the other tool categories as sections; Export leads with the export
-/// card. Projects pops back to the home list.
+/// The editor shell: the frosted-glass bottom NavigationBar with the
+/// six MODULES.md tabs (restored after a brief pill-bar detour in M2
+/// slice 2 — the user preferred the old navigation). Edit is the main
+/// surface (project header, preview, tools docked at the bottom); the
+/// Export & License tab leads with the export card. Leaving the editor
+/// is the platform back button, back to the project list.
 class EditorScreen extends StatefulWidget {
   const EditorScreen({
     super.key,
@@ -619,9 +719,9 @@ class EditorScreen extends StatefulWidget {
 }
 
 class _EditorScreenState extends State<EditorScreen> {
-  /// Bottom pill section: 0 = Edit, 1 = Assets, 2 = Export.
-  /// (Projects is an action, not a section — it pops back home.)
-  int _section = 0;
+  /// Selected bottom-navigation tab: an index into [kEditorTabs]
+  /// (0 = Edit … 5 = Export & License).
+  int _tab = 0;
 
   /// Whether the trim sliders are expanded above the Edit tools dock.
   bool _trimOpen = false;
@@ -657,9 +757,22 @@ class _EditorScreenState extends State<EditorScreen> {
   void initState() {
     super.initState();
     final String? path = widget.project.sourceVideoPath;
-    if (path != null) {
+    if (path == null) return;
+    if (widget.project.isPhoto) {
+      _checkPhotoExists(path);
+    } else {
       _loadVideo(path);
     }
+  }
+
+  /// Photo projects show a still, not a player — just verify the file
+  /// is still there so the preview can show its missing state.
+  Future<void> _checkPhotoExists(String path) async {
+    final bool exists = await File(path).exists();
+    if (!mounted) return;
+    setState(() {
+      _videoMissing = !exists;
+    });
   }
 
   @override
@@ -785,6 +898,38 @@ class _EditorScreenState extends State<EditorScreen> {
       });
       await widget.store.update(widget.project);
       await _loadVideo(picked.path);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  /// Gallery import for photo projects: a single still via the system
+  /// photo picker. The path persists in the project's source media
+  /// field, exactly like a video import.
+  Future<void> _importPhoto() async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+    });
+    try {
+      final XFile? picked = await _picker.pickImage(
+        source: ImageSource.gallery,
+      );
+      if (picked == null) return;
+      widget.project.sourceVideoPath = picked.path;
+      widget.project.trimStartMs = null;
+      widget.project.trimEndMs = null;
+      setState(() {
+        _videoMissing = false;
+        _exportedPath = null;
+        _exportedSizeBytes = null;
+        _exportError = null;
+      });
+      await widget.store.update(widget.project);
     } finally {
       if (mounted) {
         setState(() {
@@ -1008,10 +1153,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Switches the preview between the source clip and the exported file.
   Future<void> _toggleExportPreview() async {
     if (_exporting) return;
-    // The preview lives on the Edit section — bring it into view.
-    if (_section != 0) {
+    // The preview lives on the Edit tab — bring it into view.
+    if (_tab != 0) {
       setState(() {
-        _section = 0;
+        _tab = 0;
       });
     }
     if (_previewingExport) {
@@ -1026,6 +1171,11 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   String get _importStateLabel {
+    if (widget.project.isPhoto) {
+      if (_videoMissing) return 'Photo file not found';
+      if (widget.project.sourceVideoPath != null) return 'Photo imported';
+      return 'No photo yet';
+    }
     if (_videoMissing) return 'Video file not found';
     if (widget.project.sourceVideoPath != null) return 'Video imported';
     return 'No video yet';
@@ -1040,12 +1190,13 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBody: true,
       body: Container(
         decoration: const BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: <Color>[Color(0xFF14141D), VydraColors.background],
+            colors: <Color>[Color(0xFF0A0A0A), VydraColors.background],
           ),
         ),
         child: SafeArea(
@@ -1066,37 +1217,62 @@ class _EditorScreenState extends State<EditorScreen> {
                 child: SlideTransition(position: slide, child: child),
               );
             },
-            child: _section == 0
-                ? _buildEditSection()
-                : _section == 1
-                    ? _buildAssetsPanel()
-                    : _buildExportPanel(),
+            child: _buildPanel(_tab),
           ),
         ),
       ),
-      bottomNavigationBar: _PillNavBar(
-        section: _section,
-        onSection: _onSectionSelected,
-        onProjects: () => Navigator.of(context).pop(),
+      bottomNavigationBar: _buildNavBar(),
+    );
+  }
+
+  /// The panel for [tab]: Edit is the main surface, Export & License
+  /// leads with the export card, and the other four tabs are their
+  /// tool lists.
+  Widget _buildPanel(int tab) {
+    if (tab == 0) return _buildEditSection();
+    if (tab == 5) return _buildExportPanel();
+    return _buildToolPanel(tab);
+  }
+
+  /// The frosted-glass bottom bar: the six MODULES.md tabs over a
+  /// blurred translucent surface (the body extends beneath it).
+  Widget _buildNavBar() {
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        child: NavigationBar(
+          backgroundColor: VydraColors.surfaceFrosted,
+          selectedIndex: _tab,
+          onDestinationSelected: _onTabSelected,
+          destinations: <NavigationDestination>[
+            for (final EditorTab tab in kEditorTabs)
+              NavigationDestination(
+                icon: Icon(tab.icon),
+                label: tab.label,
+              ),
+          ],
+        ),
       ),
     );
   }
 
-  void _onSectionSelected(int index) {
-    if (index == _section) return;
+  void _onTabSelected(int index) {
+    if (index == _tab) return;
     HapticFeedback.selectionClick();
     // The preview only exists on Edit — don't leave audio running
-    // behind the Assets/Export sections.
+    // behind the other tabs.
     if (index != 0) _controller?.pause();
     setState(() {
-      _section = index;
+      _tab = index;
     });
   }
 
-  /// The Edit section: project header, the preview, an open stage (the
-  /// trim sliders expand at its bottom), and the tools dock pinned
-  /// above the pill bar — CapCut-style, tools live at the bottom now,
-  /// not in a full-screen list in the center.
+  /// The Edit tab: project header, the preview, an open stage (the
+  /// trim sliders expand at its bottom), and the tools dock pinned at
+  /// the bottom — CapCut-style, tools live in a tools section at the
+  /// bottom, not in a full-screen list in the center. The spacer below
+  /// the dock clears the frosted navigation bar floating over the
+  /// extended body.
   Widget _buildEditSection() {
     return Column(
       key: const ValueKey<String>('section-edit'),
@@ -1115,11 +1291,13 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         ),
         _buildToolsDock(),
+        const SizedBox(height: 84),
       ],
     );
   }
 
   bool get _canTrim =>
+      !widget.project.isPhoto &&
       _videoReady &&
       !_videoMissing &&
       _trimStartMs != null &&
@@ -1157,9 +1335,10 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// The tools dock: a horizontally scrollable row of compact tiles
-  /// (Trim first, then Import/Replace, then the Edit tab's tools).
+  /// (Trim first — video projects only — then Import/Replace, then the
+  /// Edit tab's tools).
   Widget _buildToolsDock() {
-    final bool hasVideo =
+    final bool hasMedia =
         widget.project.sourceVideoPath != null && !_videoMissing;
     return Container(
       decoration: const BoxDecoration(
@@ -1172,16 +1351,19 @@ class _EditorScreenState extends State<EditorScreen> {
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
           children: <Widget>[
-            _DockTile(
-              icon: Icons.content_cut,
-              label: 'Trim',
-              selected: _trimOpen,
-              onTap: _toggleTrim,
-            ),
+            if (!widget.project.isPhoto)
+              _DockTile(
+                icon: Icons.content_cut,
+                label: 'Trim',
+                selected: _trimOpen,
+                onTap: _toggleTrim,
+              ),
             _DockTile(
               icon: Icons.file_upload_outlined,
-              label: hasVideo ? 'Replace' : 'Import',
-              onTap: _importing ? null : _importVideo,
+              label: hasMedia ? 'Replace' : 'Import',
+              onTap: _importing
+                  ? null
+                  : (widget.project.isPhoto ? _importPhoto : _importVideo),
             ),
             for (final EditorTool tool in kEditorTabs[0].tools)
               _DockTile(
@@ -1198,53 +1380,26 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The Assets section: the four non-Edit tool categories (MODULES.md)
-  /// as titled sections with their tool tiles — category browsing, not
-  /// the main edit surface.
-  Widget _buildAssetsPanel() {
+  /// A tool tab's panel (Color & Image, Effects & Tracking, Audio,
+  /// AI Studio): the tab's tagline, then its tool tiles. Bottom
+  /// padding clears the frosted navigation bar floating over the
+  /// extended body.
+  Widget _buildToolPanel(int tab) {
+    final EditorTab data = kEditorTabs[tab];
     return ListView(
-      key: const ValueKey<String>('section-assets'),
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      key: ValueKey<String>('tab-$tab'),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 104),
       children: <Widget>[
-        const Text(
-          'Assets',
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: VydraColors.textPrimary,
-          ),
-        ),
-        const SizedBox(height: 4),
-        const Text(
-          'Every tool beyond the everyday cuts, by category.',
-          style: TextStyle(
+        Text(
+          data.tagline,
+          style: const TextStyle(
             fontSize: 13,
             color: VydraColors.textSecondary,
           ),
         ),
-        for (int i = 1; i <= 4; i++) ...<Widget>[
-          const SizedBox(height: 24),
-          Text(
-            kEditorTabs[i].label,
-            style: const TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-              color: VydraColors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            kEditorTabs[i].tagline,
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 12),
-          for (final EditorTool tool in kEditorTabs[i].tools)
-            _ToolRow(tool: tool),
-        ],
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
+        for (final EditorTool tool in data.tools) _ToolRow(tool: tool),
+        const SizedBox(height: 4),
         const Text(
           'These tools land across M2–M4.',
           style: TextStyle(
@@ -1256,22 +1411,13 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The Export section: the slice-2 export card on top, then the
-  /// Export & License tools (Vydra Pass, Quality Inspector, …).
+  /// The Export & License tab: the slice-2 export card on top, then
+  /// the tab's tools (Vydra Pass, Quality Inspector, …).
   Widget _buildExportPanel() {
     return ListView(
       key: const ValueKey<String>('section-export'),
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 104),
       children: <Widget>[
-        const Text(
-          'Export & License',
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w700,
-            color: VydraColors.textPrimary,
-          ),
-        ),
-        const SizedBox(height: 12),
         _buildExportCard(),
         Text(
           kEditorTabs[5].tagline,
@@ -1306,6 +1452,7 @@ class _EditorScreenState extends State<EditorScreen> {
             ' long'
         : 'Full clip · no trim set';
     return _ExportCard(
+      photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
       rangeLabel: rangeLabel,
       exporting: _exporting,
@@ -1467,7 +1614,119 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The photo project's preview: the imported still in the same
+  /// framed stage — no transport bar, no player. The import and
+  /// missing states mirror the video ones.
+  Widget _buildPhotoPreviewContent() {
+    final String? path = widget.project.sourceVideoPath;
+    if (path != null && !_videoMissing) {
+      return Image.file(
+        File(path),
+        fit: BoxFit.contain,
+        width: double.infinity,
+        height: double.infinity,
+        errorBuilder:
+            (BuildContext context, Object error, StackTrace? stackTrace) {
+          return const Center(
+            child: Text(
+              'This photo could not be loaded.',
+              style: TextStyle(
+                fontSize: 13,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          );
+        },
+      );
+    }
+    if (_videoMissing) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Icon(
+              Icons.broken_image_outlined,
+              size: 40,
+              color: VydraColors.textTertiary,
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Photo file not found',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'The photo moved or was deleted from this device.',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: _importing ? null : _importPhoto,
+              icon: const Icon(Icons.file_upload_outlined, size: 18),
+              label: const Text('Re-import photo'),
+            ),
+          ],
+        ),
+      );
+    }
+    return GestureDetector(
+      onTap: _importPhoto,
+      child: Container(
+        color: Colors.transparent,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  color: VydraColors.surfaceFrosted,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: VydraColors.border),
+                ),
+                child: const Icon(
+                  Icons.image_outlined,
+                  size: 26,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: _importing ? null : _importPhoto,
+                icon: _importing
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.image_outlined, size: 18),
+                label: Text(_importing ? 'Importing…' : 'Import photo'),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Tap to pick a photo from your gallery',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPreviewContent() {
+    if (widget.project.isPhoto) return _buildPhotoPreviewContent();
     final VideoPlayerController? controller = _controller;
     if (_videoReady && controller != null) {
       return Stack(
@@ -1913,9 +2172,11 @@ class _TrimSliderRow extends StatelessWidget {
 /// The Export tab's export card (M2 slice 2): runs the trim export
 /// through the mobile_video_pro engine, shows live progress, then the
 /// saved file with a play-export preview toggle. Plugin errors land
-/// here as readable text, never a crash.
+/// here as readable text, never a crash. Photo projects get a graceful
+/// "comes later" note instead of the video export action.
 class _ExportCard extends StatelessWidget {
   const _ExportCard({
+    required this.photoProject,
     required this.hasVideo,
     required this.rangeLabel,
     required this.exporting,
@@ -1928,6 +2189,9 @@ class _ExportCard extends StatelessWidget {
     required this.onTogglePreview,
   });
 
+  /// True for photo projects: the card explains that photo export
+  /// comes later and hides the video export action.
+  final bool photoProject;
   final bool hasVideo;
   final String rangeLabel;
   final bool exporting;
@@ -1985,27 +2249,35 @@ class _ExportCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            hasVideo ? rangeLabel : 'Import a video first (Edit tab).',
+            photoProject
+                ? 'Photo export comes later — this card exports '
+                    'video projects.'
+                : hasVideo
+                    ? rangeLabel
+                    : 'Import a video first (Edit tab).',
             style: const TextStyle(
               fontSize: 12,
               color: VydraColors.textSecondary,
             ),
           ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: (hasVideo && !exporting) ? onExport : null,
-              icon: exporting
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.ios_share, size: 18),
-              label: Text(exporting ? 'Exporting…' : 'Export trimmed video'),
+          if (!photoProject) ...<Widget>[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: (hasVideo && !exporting) ? onExport : null,
+                icon: exporting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.ios_share, size: 18),
+                label:
+                    Text(exporting ? 'Exporting…' : 'Export trimmed video'),
+              ),
             ),
-          ),
+          ],
           if (exporting) ...<Widget>[
             const SizedBox(height: 12),
             LinearProgressIndicator(
@@ -2218,124 +2490,6 @@ class _DockTile extends StatelessWidget {
                 color: selected
                     ? VydraColors.textPrimary
                     : VydraColors.textSecondary,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// The floating pill bar (M2 slice 2 layout): a rounded-full frosted
-/// container with side margins, floating above the bottom edge, with
-/// four items — Edit, Assets, Projects, Export. Projects is an action
-/// (back to the project list); the other three switch sections, with
-/// Export at the far right end.
-class _PillNavBar extends StatelessWidget {
-  const _PillNavBar({
-    required this.section,
-    required this.onSection,
-    required this.onProjects,
-  });
-
-  final int section;
-  final ValueChanged<int> onSection;
-  final VoidCallback onProjects;
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(999),
-          child: BackdropFilter(
-            filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: VydraColors.surfaceFrosted,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: VydraColors.border),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: <Widget>[
-                  _PillItem(
-                    icon: Icons.content_cut,
-                    label: 'Edit',
-                    selected: section == 0,
-                    onTap: () => onSection(0),
-                  ),
-                  _PillItem(
-                    icon: Icons.grid_view,
-                    label: 'Assets',
-                    selected: section == 1,
-                    onTap: () => onSection(1),
-                  ),
-                  _PillItem(
-                    icon: Icons.bar_chart,
-                    label: 'Projects',
-                    selected: false,
-                    onTap: onProjects,
-                  ),
-                  _PillItem(
-                    icon: Icons.ios_share,
-                    label: 'Export',
-                    selected: section == 2,
-                    onTap: () => onSection(2),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// One item in the pill bar: icon over a tiny label, with an
-/// accent-soft pill behind it while its section is active.
-class _PillItem extends StatelessWidget {
-  const _PillItem({
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final Color color =
-        selected ? VydraColors.accent : VydraColors.textSecondary;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(999),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        decoration: BoxDecoration(
-          color: selected ? VydraColors.accentSoft : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(icon, size: 22, color: color),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: color,
               ),
             ),
           ],
