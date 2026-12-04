@@ -23,7 +23,11 @@ void main() {
 /// from the gallery, and plays it in the editor preview. M2 slice 2 adds
 /// the first real edit: a persisted trim range (Edit tab) and an export
 /// of the trimmed clip through the mobile_video_pro engine (Export tab),
-/// with a play-export preview toggle. Projects come in two kinds —
+/// with a play-export preview toggle. M2 slice 3 generalises the trim
+/// range into kept parts: Split at the playhead and Delete part on the
+/// timeline, playback that skips the deleted parts, and a segmented
+/// export that joins the kept parts into one file. Projects come in
+/// two kinds —
 /// video, and photo (a single still: import and framed display for now;
 /// photo tools land later). The remaining tools stay placeholders
 /// for later M2 slices, M3 and M4.
@@ -757,6 +761,21 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The narrowest trim the sliders allow (Media3 needs end > start).
   static const double _minTrimGapMs = 200;
 
+  /// The kept parts of the source clip, in order — THE cut model.
+  /// Empty until a source video has loaded; once loaded it always
+  /// holds at least one segment. One segment is the trim case (the
+  /// sliders edit it); two or more is "parts mode" (split + delete
+  /// on the timeline). Everything between segments is a deleted part.
+  List<ClipSegment> _segments = <ClipSegment>[];
+
+  /// Index into [_segments] of the part selected on the timeline, or
+  /// null. The timeline's action row (Delete part / Cancel) keys off
+  /// this.
+  int? _selectedSegment;
+
+  /// The shortest part a split may create, in milliseconds.
+  static const int _minSegmentMs = 250;
+
   /// Export state for the Export tab's card.
   bool _exporting = false;
   double? _exportProgress;
@@ -854,40 +873,108 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
-  /// Sets the trim sliders from the project's persisted range when it
-  /// is still valid for a clip of [durationMs], else the full range.
+  /// Builds the kept-parts list for a clip of [durationMs] from the
+  /// project: its persisted segments when they are still valid, else
+  /// its persisted trim range as a single segment (the migration for
+  /// projects saved before parts existed), else the full clip. The
+  /// trim sliders then mirror the single-segment case.
   void _initTrimFromProject(int durationMs) {
-    double start = 0;
-    double end = durationMs.toDouble();
-    final int? savedStart = widget.project.trimStartMs;
-    final int? savedEnd = widget.project.trimEndMs;
-    if (savedStart != null &&
-        savedEnd != null &&
-        savedStart >= 0 &&
-        savedEnd > savedStart &&
-        savedEnd <= durationMs) {
-      start = savedStart.toDouble();
-      end = savedEnd.toDouble();
+    List<ClipSegment> segments = <ClipSegment>[];
+    final List<ClipSegment>? saved = widget.project.segments;
+    if (saved != null && saved.isNotEmpty) {
+      bool valid = true;
+      int previousEnd = 0;
+      for (final ClipSegment segment in saved) {
+        if (segment.startMs < previousEnd ||
+            segment.endMs <= segment.startMs ||
+            segment.endMs > durationMs) {
+          valid = false;
+          break;
+        }
+        previousEnd = segment.endMs;
+      }
+      if (valid) segments = List<ClipSegment>.of(saved);
     }
-    _trimStartMs = start;
-    _trimEndMs = end;
+    if (segments.isEmpty) {
+      final int? savedStart = widget.project.trimStartMs;
+      final int? savedEnd = widget.project.trimEndMs;
+      if (savedStart != null &&
+          savedEnd != null &&
+          savedStart >= 0 &&
+          savedEnd > savedStart &&
+          savedEnd <= durationMs) {
+        segments = <ClipSegment>[
+          ClipSegment(startMs: savedStart, endMs: savedEnd),
+        ];
+      } else {
+        segments = <ClipSegment>[
+          ClipSegment(startMs: 0, endMs: durationMs),
+        ];
+      }
+    }
+    _segments = segments;
+    _selectedSegment = null;
+    _syncTrimFromSegments();
   }
 
-  /// Trim-aware playback: while the SOURCE preview plays, reaching the
-  /// trim end pauses and rewinds to the trim start, so tapping play
-  /// again replays exactly the range that will be exported.
+  /// Mirrors the single kept segment into the trim slider state.
+  /// In parts mode the sliders are not shown, so there is nothing
+  /// to mirror — the doubles simply keep their last values.
+  void _syncTrimFromSegments() {
+    if (_segments.length == 1) {
+      _trimStartMs = _segments.first.startMs.toDouble();
+      _trimEndMs = _segments.first.endMs.toDouble();
+    }
+  }
+
+  /// Index of the kept segment containing [positionMs], or null when
+  /// the position sits in a deleted gap (or outside every part).
+  int? _segmentIndexAt(int positionMs) {
+    for (int i = 0; i < _segments.length; i++) {
+      final ClipSegment segment = _segments[i];
+      if (positionMs >= segment.startMs && positionMs < segment.endMs) {
+        return i;
+      }
+    }
+    return null;
+  }
+
+  /// Where a seek to [targetMs] should actually land so the preview
+  /// never parks inside a deleted part: the target itself when it is
+  /// inside a kept segment, the next kept start when it is in a gap,
+  /// or the previous kept end when no part follows.
+  int _snapSeekTarget(int targetMs) {
+    if (_segments.isEmpty) return targetMs;
+    if (_segmentIndexAt(targetMs) != null) return targetMs;
+    for (final ClipSegment segment in _segments) {
+      if (segment.startMs > targetMs) return segment.startMs;
+    }
+    return _segments.last.endMs;
+  }
+
+  /// Parts-aware playback: while the SOURCE preview plays, only the
+  /// kept segments are shown — crossing into a deleted gap jumps to
+  /// the next kept start, and reaching the end of the last kept part
+  /// pauses and rewinds to the first kept start, so tapping play
+  /// again replays exactly what will be exported. (The single
+  /// segment case is the old trim behaviour, generalised.)
   void _onPlaybackTick(VideoPlayerController controller) {
     if (!mounted || _controller != controller || _previewingExport) return;
-    final double? endMs = _trimEndMs;
-    if (endMs == null) return;
+    if (_segments.isEmpty) return;
     final VideoPlayerValue value = controller.value;
     if (!value.isInitialized || !value.isPlaying) return;
-    if (value.position.inMilliseconds >= endMs) {
+    final int positionMs = value.position.inMilliseconds;
+    if (_segmentIndexAt(positionMs) != null) return;
+    if (positionMs >= _segments.last.endMs) {
       controller.pause();
       controller.seekTo(
-        Duration(milliseconds: (_trimStartMs ?? 0).round()),
+        Duration(milliseconds: _segments.first.startMs),
       );
+      return;
     }
+    controller.seekTo(
+      Duration(milliseconds: _snapSeekTarget(positionMs)),
+    );
   }
 
   /// Gallery import: system photo picker on Android, so no media
@@ -902,11 +989,14 @@ class _EditorScreenState extends State<EditorScreen> {
         source: ImageSource.gallery,
       );
       if (picked == null) return;
-      // A new source invalidates the old trim range and export.
+      // A new source invalidates the old trim range, parts and export.
       widget.project.sourceVideoPath = picked.path;
       widget.project.trimStartMs = null;
       widget.project.trimEndMs = null;
+      widget.project.segments = null;
       setState(() {
+        _segments = <ClipSegment>[];
+        _selectedSegment = null;
         _exportedPath = null;
         _exportedSizeBytes = null;
         _exportError = null;
@@ -939,7 +1029,10 @@ class _EditorScreenState extends State<EditorScreen> {
       widget.project.sourceVideoPath = picked.path;
       widget.project.trimStartMs = null;
       widget.project.trimEndMs = null;
+      widget.project.segments = null;
       setState(() {
+        _segments = <ClipSegment>[];
+        _selectedSegment = null;
         _videoMissing = false;
         _exportedPath = null;
         _exportedSizeBytes = null;
@@ -962,14 +1055,16 @@ class _EditorScreenState extends State<EditorScreen> {
       controller.pause();
       return;
     }
-    // Source preview with a trim range: play means "play the range" —
-    // jump into it when parked outside it.
-    final double? startMs = _trimStartMs;
-    final double? endMs = _trimEndMs;
-    if (!_previewingExport && startMs != null && endMs != null) {
+    // Source preview: play means "play the kept parts" — when parked
+    // outside them (before the first part, in a deleted gap, or past
+    // the last part's end) jump to the nearest sensible kept start.
+    if (!_previewingExport && _segments.isNotEmpty) {
       final int positionMs = controller.value.position.inMilliseconds;
-      if (positionMs < startMs || positionMs >= endMs) {
-        controller.seekTo(Duration(milliseconds: startMs.round()));
+      if (_segmentIndexAt(positionMs) == null) {
+        final int targetMs = positionMs >= _segments.last.endMs
+            ? _segments.first.startMs
+            : _snapSeekTarget(positionMs);
+        controller.seekTo(Duration(milliseconds: targetMs));
       }
       controller.play();
       return;
@@ -987,11 +1082,27 @@ class _EditorScreenState extends State<EditorScreen> {
 
   int get _durationMs => _controller?.value.duration.inMilliseconds ?? 0;
 
-  bool get _hasTrim {
-    final double? start = _trimStartMs;
-    final double? end = _trimEndMs;
-    if (start == null || end == null) return false;
-    return start > 0 || end < _durationMs;
+  /// True when the clip is in parts mode: two or more kept segments,
+  /// edited with Split / Delete part on the timeline instead of the
+  /// trim sliders.
+  bool get _partsMode => _segments.length > 1;
+
+  /// True when anything is cut away: several kept parts, or a single
+  /// part narrower than the full clip.
+  bool get _hasCuts {
+    if (_segments.length > 1) return true;
+    if (_segments.length != 1) return false;
+    final ClipSegment only = _segments.first;
+    return only.startMs > 0 || only.endMs < _durationMs;
+  }
+
+  /// Total duration of the kept parts — the exported file's length.
+  int get _keptDurationMs {
+    int total = 0;
+    for (final ClipSegment segment in _segments) {
+      total += segment.durationMs;
+    }
+    return total;
   }
 
   void _onTrimStartChanged(double value) {
@@ -1001,6 +1112,13 @@ class _EditorScreenState extends State<EditorScreen> {
         upper <= 0 ? 0 : value.clamp(0.0, upper).toDouble();
     setState(() {
       _trimStartMs = clamped;
+      // The sliders edit the single kept segment directly, so the
+      // timeline, playback and export all read the same model.
+      if (_segments.length == 1) {
+        _segments = <ClipSegment>[
+          ClipSegment(startMs: clamped.round(), endMs: end.round()),
+        ];
+      }
     });
     // The preview follows the start handle so the cut point is visible.
     final VideoPlayerController? controller = _controller;
@@ -1017,31 +1135,141 @@ class _EditorScreenState extends State<EditorScreen> {
         lower >= upper ? upper : value.clamp(lower, upper).toDouble();
     setState(() {
       _trimEndMs = clamped;
+      if (_segments.length == 1) {
+        _segments = <ClipSegment>[
+          ClipSegment(startMs: start.round(), endMs: clamped.round()),
+        ];
+      }
     });
   }
 
-  /// Persists the slider range on the project. A full-width range is
-  /// stored as nulls — "no trim" — so the JSON stays honest.
-  Future<void> _persistTrim() async {
-    final int start = (_trimStartMs ?? 0).round();
-    final int end = (_trimEndMs ?? _durationMs).round();
-    if (start <= 0 && end >= _durationMs) {
+  /// Persists the kept parts on the project. The stored form stays
+  /// honest: one full-width part is stored as all nulls ("no cuts"),
+  /// one narrower part as the trim range, and only a genuine parts
+  /// edit (two or more kept parts) writes the segments list.
+  Future<void> _persistSegments() async {
+    if (_segments.length == 1) {
+      final ClipSegment only = _segments.first;
+      widget.project.segments = null;
+      if (only.startMs <= 0 && only.endMs >= _durationMs) {
+        widget.project.trimStartMs = null;
+        widget.project.trimEndMs = null;
+      } else {
+        widget.project.trimStartMs = only.startMs;
+        widget.project.trimEndMs = only.endMs;
+      }
+    } else {
+      widget.project.segments = List<ClipSegment>.of(_segments);
       widget.project.trimStartMs = null;
       widget.project.trimEndMs = null;
-    } else {
-      widget.project.trimStartMs = start;
-      widget.project.trimEndMs = end;
     }
     await widget.store.update(widget.project);
   }
+
+  /// The trim sliders' persist hook (drag end).
+  Future<void> _persistTrim() => _persistSegments();
 
   void _resetTrim() {
     setState(() {
       _trimStartMs = 0;
       _trimEndMs = _durationMs.toDouble();
+      _segments = <ClipSegment>[
+        ClipSegment(startMs: 0, endMs: _durationMs),
+      ];
+      _selectedSegment = null;
     });
     _controller?.seekTo(Duration.zero);
-    _persistTrim();
+    _persistSegments();
+  }
+
+  // ------------------------------------------------------------------
+  // Split + delete parts (Edit tab, timeline).
+  // ------------------------------------------------------------------
+
+  /// Splits the kept part under the playhead at the playhead
+  /// position. Both halves must stay at least [_minSegmentMs] long;
+  /// a playhead in a deleted gap, on a boundary, or too close to an
+  /// edge gets a gentle explanation instead.
+  void _splitAtPlayhead() {
+    if (widget.project.isPhoto ||
+        !_videoReady ||
+        _videoMissing ||
+        _controller == null) {
+      _showSnack(context, 'Import a video first');
+      return;
+    }
+    if (_previewingExport) {
+      _showSnack(context, 'Switch back to the source to split it');
+      return;
+    }
+    final int positionMs = _controller!.value.position.inMilliseconds;
+    for (int i = 0; i < _segments.length; i++) {
+      final ClipSegment segment = _segments[i];
+      if (positionMs > segment.startMs + _minSegmentMs &&
+          positionMs < segment.endMs - _minSegmentMs) {
+        setState(() {
+          _segments = <ClipSegment>[
+            ..._segments.sublist(0, i),
+            ClipSegment(startMs: segment.startMs, endMs: positionMs),
+            ClipSegment(startMs: positionMs, endMs: segment.endMs),
+            ..._segments.sublist(i + 1),
+          ];
+          _selectedSegment = null;
+          _syncTrimFromSegments();
+        });
+        HapticFeedback.selectionClick();
+        _persistSegments();
+        return;
+      }
+    }
+    _showSnack(
+      context,
+      'Playhead must sit inside a part, away from its edges, to split it',
+    );
+  }
+
+  /// Deletes the timeline-selected part. The last remaining part can
+  /// never be deleted — at least one part must stay.
+  void _deleteSelectedSegment() {
+    final int? index = _selectedSegment;
+    if (index == null || index >= _segments.length) return;
+    if (_segments.length <= 1) {
+      _showSnack(context, 'At least one part must remain');
+      return;
+    }
+    final ClipSegment removed = _segments[index];
+    setState(() {
+      _segments = <ClipSegment>[
+        ..._segments.sublist(0, index),
+        ..._segments.sublist(index + 1),
+      ];
+      _selectedSegment = null;
+      _syncTrimFromSegments();
+    });
+    // If the playhead sat inside the deleted part, move it to the
+    // next kept start (or back to the first kept start).
+    final VideoPlayerController? controller = _controller;
+    if (controller != null && controller.value.isInitialized) {
+      final int positionMs = controller.value.position.inMilliseconds;
+      if (positionMs >= removed.startMs && positionMs < removed.endMs) {
+        controller.seekTo(
+          Duration(milliseconds: _snapSeekTarget(positionMs)),
+        );
+      }
+    }
+    _persistSegments();
+  }
+
+  /// Restores the whole clip as a single kept part.
+  void _resetParts() {
+    setState(() {
+      _segments = <ClipSegment>[
+        ClipSegment(startMs: 0, endMs: _durationMs),
+      ];
+      _selectedSegment = null;
+      _syncTrimFromSegments();
+    });
+    _persistSegments();
   }
 
   // ------------------------------------------------------------------
@@ -1076,8 +1304,9 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// Exports the trim range (or the full clip when untrimmed) through
-  /// the mobile_video_pro engine into documents/exports/<projectId>.mp4.
+  /// Exports the kept parts (one part = the trim range, several =
+  /// one joined file, no cuts = the full clip) through the
+  /// mobile_video_pro engine into documents/exports/<projectId>.mp4.
   Future<void> _exportTrimmed() async {
     final String? sourcePath = widget.project.sourceVideoPath;
     final VideoPlayerController? controller = _controller;
@@ -1101,15 +1330,35 @@ class _EditorScreenState extends State<EditorScreen> {
       await outDir.create(recursive: true);
       final String outputPath = '${outDir.path}/${widget.project.id}.mp4';
       final int durationMs = active.value.duration.inMilliseconds;
-      final int startMs = (_trimStartMs ?? 0).round();
-      final int endMs = (_trimEndMs ?? durationMs).round();
-      final bool hasTrim = startMs > 0 || endMs < durationMs;
+      // The kept parts drive the export: one narrowed part is the
+      // classic trim; several parts go out as one segmented export
+      // (the engine concatenates them, gaps left out); the whole
+      // clip sends neither.
+      final List<ClipSegment> kept = _segments
+          .where(
+            (ClipSegment s) => s.startMs >= 0 && s.endMs <= durationMs,
+          )
+          .toList();
+      final bool useSegments = kept.length > 1;
+      final bool useTrim = kept.length == 1 &&
+          (kept.first.startMs > 0 || kept.first.endMs < durationMs);
       final ExportConfig config = ExportConfig(
         inputPath: sourcePath,
         outputPath: outputPath,
         profile: _profileForSource(active.value.size),
-        trimStart: hasTrim ? Duration(milliseconds: startMs) : null,
-        trimEnd: hasTrim ? Duration(milliseconds: endMs) : null,
+        trimStart:
+            useTrim ? Duration(milliseconds: kept.first.startMs) : null,
+        trimEnd: useTrim ? Duration(milliseconds: kept.first.endMs) : null,
+        segments: useSegments
+            ? kept
+                .map(
+                  (ClipSegment s) => ExportSegment(
+                    start: Duration(milliseconds: s.startMs),
+                    end: Duration(milliseconds: s.endMs),
+                  ),
+                )
+                .toList()
+            : null,
       );
       _progressSub = _exporter.progressEvents.listen(
         (Map<Object?, Object?> event) {
@@ -1333,8 +1582,7 @@ class _EditorScreenState extends State<EditorScreen> {
       !widget.project.isPhoto &&
       _videoReady &&
       !_videoMissing &&
-      _trimStartMs != null &&
-      _trimEndMs != null &&
+      _segments.isNotEmpty &&
       _durationMs > 0;
 
   void _toggleTrim() {
@@ -1346,15 +1594,25 @@ class _EditorScreenState extends State<EditorScreen> {
     setState(() {
       _trimOpen = !_trimOpen;
     });
-    if (_trimOpen && !_previewingExport) {
-      // Show the start cut point as the sliders open.
+    if (_trimOpen && !_previewingExport && _segments.isNotEmpty) {
+      // Show the first kept start as the card opens.
       _controller?.seekTo(
-        Duration(milliseconds: (_trimStartMs ?? 0).round()),
+        Duration(milliseconds: _segments.first.startMs),
       );
     }
   }
 
   Widget _buildTrimCard() {
+    if (_partsMode) {
+      // Parts mode has its own editor (the timeline), so the trim
+      // card explains that instead of showing sliders that would
+      // fight it.
+      return _PartsModeCard(
+        partCount: _segments.length,
+        keptDuration: Duration(milliseconds: _keptDurationMs),
+        onResetParts: _resetParts,
+      );
+    }
     return _TrimCard(
       durationMs: _durationMs,
       startMs: _trimStartMs!,
@@ -1382,38 +1640,152 @@ class _EditorScreenState extends State<EditorScreen> {
     if (controller == null || !controller.value.isInitialized) return;
     final int durationMs = controller.value.duration.inMilliseconds;
     if (durationMs <= 0) return;
+    int targetMs = (fraction.clamp(0.0, 1.0) * durationMs).round();
+    // On the source preview a seek never parks inside a deleted
+    // part; the exported file's preview seeks freely.
+    if (!_previewingExport) {
+      targetMs = _snapSeekTarget(targetMs);
+    }
+    controller.seekTo(Duration(milliseconds: targetMs));
+  }
+
+  /// Transport-bar seeks on the source preview snap out of deleted
+  /// parts, exactly like timeline seeks.
+  void _seekWithSnap(Duration position) {
+    final VideoPlayerController? controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
     controller.seekTo(
-      Duration(
-        milliseconds: (fraction.clamp(0.0, 1.0) * durationMs).round(),
+      Duration(milliseconds: _snapSeekTarget(position.inMilliseconds)),
+    );
+  }
+
+  /// A tap (or drag start) on the timeline: selects the kept part
+  /// under the finger — tapping a deleted gap clears the selection —
+  /// then seeks like any other timeline tap.
+  void _onTimelineTap(double fraction) {
+    if (!_previewingExport && _durationMs > 0) {
+      final int targetMs =
+          (fraction.clamp(0.0, 1.0) * _durationMs).round();
+      final int? index = _segmentIndexAt(targetMs);
+      if (index != _selectedSegment) {
+        setState(() {
+          _selectedSegment = index;
+        });
+      }
+    }
+    _seekToFraction(fraction);
+  }
+
+  /// The timeline's action row, shown while a part is selected or
+  /// the clip is in parts mode: the selected part's range with
+  /// Delete part / Cancel, plus Reset parts whenever anything is
+  /// cut away.
+  Widget _buildSegmentActionRow() {
+    final int? selected = _selectedSegment;
+    final ClipSegment? segment =
+        (selected != null && selected < _segments.length)
+            ? _segments[selected]
+            : null;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              segment != null
+                  ? 'Part ${selected! + 1} · '
+                      '${_formatDuration(Duration(milliseconds: segment.startMs))}'
+                      ' – '
+                      '${_formatDuration(Duration(milliseconds: segment.endMs))}'
+                  : '${_segments.length} parts — tap a part to select it',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          if (segment != null) ...<Widget>[
+            TextButton(
+              onPressed: _deleteSelectedSegment,
+              style: TextButton.styleFrom(
+                foregroundColor: VydraColors.error,
+              ),
+              child: const Text('Delete part'),
+            ),
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _selectedSegment = null;
+                });
+              },
+              child: const Text('Cancel'),
+            ),
+          ],
+          if (_hasCuts)
+            TextButton(
+              onPressed: _resetParts,
+              child: const Text('Reset parts'),
+            ),
+        ],
       ),
     );
   }
 
-  /// The timeline bar: one track for the whole clip, pinned under
-  /// the preview just above the tools strip. The plugin's timeline
-  /// API is a data model (OTIO/EDL export) with no frame
-  /// extraction, so the track is styled rather than a filmstrip:
-  /// tick marks, the clip's start/end times, a playhead that
-  /// follows playback, and the trim range kept bright while
-  /// everything outside it dims (the sliders stay the trim
-  /// controls; both read the same state). Tap or drag anywhere on
-  /// the track to seek. While an export is being previewed the
-  /// track shows the exported file's full range, undimmed. The
-  /// live position readout lives on the transport bar, so the
-  /// timeline carries only the static end labels.
+  /// The timeline bar: one track spanning the whole source clip,
+  /// pinned under the preview just above the tools strip. The
+  /// plugin's timeline API is a data model (OTIO/EDL export) with
+  /// no frame extraction, so the track is styled rather than a
+  /// filmstrip: tick marks, the clip's start/end times, a playhead
+  /// that follows playback, and the cut model drawn on it — kept
+  /// parts bright, deleted parts dimmed with an ✕, silver markers
+  /// on every part boundary, and the selected part outlined. Tap
+  /// selects the part under the finger (and seeks); drag seeks.
+  /// While an export is being previewed the track shows the
+  /// exported file's full range, undimmed. The live position
+  /// readout lives on the transport bar, so the timeline carries
+  /// only the static end labels.
   Widget _buildTimeline() {
     final VideoPlayerController controller = _controller!;
     final int durationMs = _durationMs;
-    final bool showTrim = !_previewingExport && _hasTrim;
-    final double trimStartFraction =
-        showTrim ? (_trimStartMs ?? 0) / durationMs : 0;
-    final double trimEndFraction =
-        showTrim ? (_trimEndMs ?? durationMs.toDouble()) / durationMs : 1;
+    final bool showParts = !_previewingExport && _hasCuts;
+    // Deleted regions across the full source, as [start, end]
+    // fraction pairs: the head/tail outside a single trim, and the
+    // gaps between kept parts in parts mode.
+    final List<List<double>> gaps = <List<double>>[];
+    if (showParts && durationMs > 0) {
+      double cursor = 0;
+      for (final ClipSegment segment in _segments) {
+        final double startFraction = segment.startMs / durationMs;
+        if (startFraction > cursor) {
+          gaps.add(<double>[cursor, startFraction]);
+        }
+        final double endFraction = segment.endMs / durationMs;
+        if (endFraction > cursor) cursor = endFraction;
+      }
+      if (cursor < 1) gaps.add(<double>[cursor, 1]);
+    }
+    // Every part boundary strictly inside the track, deduplicated
+    // (a split point is one marker, not two).
+    final Set<double> boundaries = <double>{};
+    if (showParts && durationMs > 0) {
+      for (final ClipSegment segment in _segments) {
+        for (final int edge in <int>[segment.startMs, segment.endMs]) {
+          final double fraction = edge / durationMs;
+          if (fraction > 0 && fraction < 1) boundaries.add(fraction);
+        }
+      }
+    }
+    final int? selected =
+        !_previewingExport ? _selectedSegment : null;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
+          if (!_previewingExport && (selected != null || _partsMode))
+            _buildSegmentActionRow(),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final double width = constraints.maxWidth;
@@ -1422,9 +1794,9 @@ class _EditorScreenState extends State<EditorScreen> {
               return GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTapUp: (TapUpDetails details) =>
-                    _seekToFraction(details.localPosition.dx / width),
+                    _onTimelineTap(details.localPosition.dx / width),
                 onHorizontalDragStart: (DragStartDetails details) =>
-                    _seekToFraction(details.localPosition.dx / width),
+                    _onTimelineTap(details.localPosition.dx / width),
                 onHorizontalDragUpdate: (DragUpdateDetails details) =>
                     _seekToFraction(details.localPosition.dx / width),
                 child: Container(
@@ -1470,48 +1842,78 @@ class _EditorScreenState extends State<EditorScreen> {
                                 ],
                               ),
                             ),
-                            if (showTrim) ...<Widget>[
+                            // Deleted regions: dimmed, with an
+                            // ✕ when the gap is wide enough to
+                            // carry one.
+                            for (final List<double> gap in gaps) ...<Widget>[
                               Positioned(
-                                left: 0,
+                                left: xFor(gap[0]),
                                 top: 0,
                                 bottom: 0,
-                                width: xFor(trimStartFraction),
+                                width: xFor(gap[1]) - xFor(gap[0]),
                                 child: const ColoredBox(
                                   color: Color(0x8C000000),
                                 ),
                               ),
-                              Positioned(
-                                left: xFor(trimEndFraction),
-                                right: 0,
-                                top: 0,
-                                bottom: 0,
-                                child: const ColoredBox(
-                                  color: Color(0x8C000000),
+                              if (xFor(gap[1]) - xFor(gap[0]) > 30)
+                                Positioned(
+                                  left: xFor(gap[0]),
+                                  top: 0,
+                                  bottom: 0,
+                                  width: xFor(gap[1]) - xFor(gap[0]),
+                                  child: const Center(
+                                    child: Text(
+                                      '✕',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: VydraColors.textTertiary,
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                              ),
-                              Positioned(
-                                left: (xFor(trimStartFraction) - 1)
-                                    .clamp(0.0, width - 2)
-                                    .toDouble(),
-                                top: 0,
-                                bottom: 0,
-                                child: Container(
-                                  width: 2,
-                                  color: VydraColors.silver,
-                                ),
-                              ),
-                              Positioned(
-                                left: (xFor(trimEndFraction) - 1)
-                                    .clamp(0.0, width - 2)
-                                    .toDouble(),
-                                top: 0,
-                                bottom: 0,
-                                child: Container(
-                                  width: 2,
-                                  color: VydraColors.silver,
-                                ),
-                              ),
                             ],
+                            // The selected part, outlined in
+                            // silver over its span.
+                            if (selected != null &&
+                                selected < _segments.length &&
+                                durMs > 0)
+                              Positioned(
+                                left: xFor(
+                                  _segments[selected].startMs / durMs,
+                                ),
+                                top: 0,
+                                bottom: 0,
+                                width: xFor(
+                                      _segments[selected].endMs / durMs,
+                                    ) -
+                                    xFor(
+                                      _segments[selected].startMs / durMs,
+                                    ),
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x14FFFFFF),
+                                    border: Border.all(
+                                      color: VydraColors.silver,
+                                      width: 1.5,
+                                    ),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                              ),
+                            // A silver marker on every part
+                            // boundary.
+                            for (final double fraction in boundaries)
+                              Positioned(
+                                left: (xFor(fraction) - 1)
+                                    .clamp(0.0, width - 2)
+                                    .toDouble(),
+                                top: 0,
+                                bottom: 0,
+                                child: Container(
+                                  width: 2,
+                                  color: VydraColors.silver,
+                                ),
+                              ),
                             // Playhead: knob on top, line through the
                             // track, centered on the play position.
                             Positioned(
@@ -1623,10 +2025,11 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The strip's tiles for the selected tab. Edit leads with its two
+  /// The strip's tiles for the selected tab. Edit leads with its
   /// real actions — Trim (video projects only; its sliders expand in
-  /// the center stage above the strip) and Import/Replace — then the
-  /// tab's tools; every other tab is just its tools.
+  /// the center stage above the strip), Split (at the playhead, on
+  /// the timeline's parts model) and Import/Replace — then the tab's
+  /// tools; every other tab is just its tools.
   List<Widget> _stripTiles() {
     if (_tab == 0) {
       final bool hasMedia =
@@ -1638,6 +2041,12 @@ class _EditorScreenState extends State<EditorScreen> {
             label: 'Trim',
             selected: _trimOpen,
             onTap: _toggleTrim,
+          ),
+        if (!widget.project.isPhoto)
+          _DockTile(
+            icon: Icons.call_split,
+            label: 'Split',
+            onTap: _splitAtPlayhead,
           ),
         _DockTile(
           icon: Icons.file_upload_outlined,
@@ -1671,15 +2080,23 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _buildExportCard() {
-    final String rangeLabel = _hasTrim
-        ? 'Trimmed range '
-            '${_formatDuration(Duration(milliseconds: (_trimStartMs ?? 0).round()))}'
-            ' – '
-            '${_formatDuration(Duration(milliseconds: (_trimEndMs ?? 0).round()))}'
-            ' · '
-            '${_formatDuration(Duration(milliseconds: ((_trimEndMs ?? 0) - (_trimStartMs ?? 0)).round()))}'
-            ' long'
-        : 'Full clip · no trim set';
+    final String rangeLabel;
+    if (!_hasCuts) {
+      rangeLabel = 'Full clip · no cuts';
+    } else if (_segments.length == 1) {
+      final ClipSegment only = _segments.first;
+      rangeLabel = 'Trimmed range '
+          '${_formatDuration(Duration(milliseconds: only.startMs))}'
+          ' – '
+          '${_formatDuration(Duration(milliseconds: only.endMs))}'
+          ' · '
+          '${_formatDuration(Duration(milliseconds: only.durationMs))}'
+          ' long';
+    } else {
+      rangeLabel = '${_segments.length} parts · '
+          '${_formatDuration(Duration(milliseconds: _keptDurationMs))} '
+          'total — deleted parts are left out';
+    }
     return _ExportCard(
       photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
@@ -2051,6 +2468,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 child: _TransportBar(
                   controller: controller,
                   onTogglePlay: _togglePlay,
+                  onSeek: _previewingExport ? null : _seekWithSnap,
                 ),
               ),
             ],
@@ -2157,10 +2575,16 @@ class _TransportBar extends StatelessWidget {
   const _TransportBar({
     required this.controller,
     required this.onTogglePlay,
+    this.onSeek,
   });
 
   final VideoPlayerController controller;
   final VoidCallback onTogglePlay;
+
+  /// Optional seek override (the editor passes a snapping seek for
+  /// the source preview so the slider cannot park inside a deleted
+  /// part). Null seeks the controller directly.
+  final ValueChanged<Duration>? onSeek;
 
   @override
   Widget build(BuildContext context) {
@@ -2220,9 +2644,13 @@ class _TransportBar extends StatelessWidget {
                         value: durationMs > 0 ? positionMs.toDouble() : 0,
                         max: durationMs > 0 ? durationMs.toDouble() : 1,
                         onChanged: (double v) {
-                          controller.seekTo(
-                            Duration(milliseconds: v.round()),
-                          );
+                          final Duration target =
+                              Duration(milliseconds: v.round());
+                          if (onSeek != null) {
+                            onSeek!(target);
+                          } else {
+                            controller.seekTo(target);
+                          }
                         },
                       ),
                     ),
@@ -2240,6 +2668,88 @@ class _TransportBar extends StatelessWidget {
             },
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The card that replaces the trim sliders in parts mode: the clip
+/// is cut into several kept parts, and those are edited on the
+/// timeline (Split in the strip, tap a part to delete it) — two
+/// editors for the same ranges would fight, so the sliders step
+/// aside and this card explains where the editing lives.
+class _PartsModeCard extends StatelessWidget {
+  const _PartsModeCard({
+    required this.partCount,
+    required this.keptDuration,
+    required this.onResetParts,
+  });
+
+  final int partCount;
+  final Duration keptDuration;
+  final VoidCallback onResetParts;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[VydraColors.surface, VydraColors.surfaceRaised],
+        ),
+        borderRadius: VydraRadii.cardRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: VydraColors.accentSoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: VydraColors.border),
+                ),
+                child: const Icon(
+                  Icons.call_split,
+                  size: 19,
+                  color: VydraColors.accent,
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Text(
+                'Parts mode',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: onResetParts,
+                child: const Text('Reset parts'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'This clip is cut into $partCount parts '
+            '(${_formatDuration(keptDuration)} kept). Use Split in '
+            'the tool strip to cut at the playhead, and tap a part '
+            'on the timeline to delete it.',
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
       ),
     );
   }
