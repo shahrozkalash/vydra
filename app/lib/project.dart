@@ -293,6 +293,136 @@ class TextItem {
   }
 }
 
+/// The project's colour grade (M3, the Color & Image tab):
+/// twelve point-operation parameters, each −100..+100 with 0
+/// neutral. Every one of them is expressible as a 3D LUT, which
+/// is how the grade renders — generated from these values in
+/// Dart (see grade_lut.dart), applied in export by the Media3
+/// pass and in preview by the same LUT over a still frame.
+/// Spatial operations (vignette, grain, clarity, noise
+/// reduction) are deliberately NOT here: a LUT cannot express
+/// them; they belong to a later GL phase.
+class GradeSettings {
+  const GradeSettings({
+    this.exposure = 0,
+    this.contrast = 0,
+    this.highlights = 0,
+    this.shadows = 0,
+    this.whites = 0,
+    this.blacks = 0,
+    this.brilliance = 0,
+    this.fade = 0,
+    this.saturation = 0,
+    this.vibrance = 0,
+    this.temperature = 0,
+    this.tint = 0,
+  });
+
+  factory GradeSettings.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const GradeSettings();
+    int read(String key) =>
+        ((json[key] as num?)?.toInt() ?? 0).clamp(-100, 100);
+    return GradeSettings(
+      exposure: read('exposure'),
+      contrast: read('contrast'),
+      highlights: read('highlights'),
+      shadows: read('shadows'),
+      whites: read('whites'),
+      blacks: read('blacks'),
+      brilliance: read('brilliance'),
+      fade: read('fade'),
+      saturation: read('saturation'),
+      vibrance: read('vibrance'),
+      temperature: read('temperature'),
+      tint: read('tint'),
+    );
+  }
+
+  // Light group.
+  final int exposure;
+  final int contrast;
+  final int highlights;
+  final int shadows;
+  final int whites;
+  final int blacks;
+  final int brilliance;
+  final int fade;
+
+  // Color group.
+  final int saturation;
+  final int vibrance;
+  final int temperature;
+  final int tint;
+
+  /// True when every parameter sits at neutral — no grade.
+  bool get isNeutral =>
+      exposure == 0 &&
+      contrast == 0 &&
+      highlights == 0 &&
+      shadows == 0 &&
+      whites == 0 &&
+      blacks == 0 &&
+      brilliance == 0 &&
+      fade == 0 &&
+      saturation == 0 &&
+      vibrance == 0 &&
+      temperature == 0 &&
+      tint == 0;
+
+  /// A compact identity of the twelve values, used as the cache
+  /// key for graded preview stills and filmstrip thumbnails.
+  String get signature => '$exposure,$contrast,$highlights,$shadows,'
+      '$whites,$blacks,$brilliance,$fade,$saturation,$vibrance,'
+      '$temperature,$tint';
+
+  GradeSettings copyWith({
+    int? exposure,
+    int? contrast,
+    int? highlights,
+    int? shadows,
+    int? whites,
+    int? blacks,
+    int? brilliance,
+    int? fade,
+    int? saturation,
+    int? vibrance,
+    int? temperature,
+    int? tint,
+  }) {
+    return GradeSettings(
+      exposure: exposure ?? this.exposure,
+      contrast: contrast ?? this.contrast,
+      highlights: highlights ?? this.highlights,
+      shadows: shadows ?? this.shadows,
+      whites: whites ?? this.whites,
+      blacks: blacks ?? this.blacks,
+      brilliance: brilliance ?? this.brilliance,
+      fade: fade ?? this.fade,
+      saturation: saturation ?? this.saturation,
+      vibrance: vibrance ?? this.vibrance,
+      temperature: temperature ?? this.temperature,
+      tint: tint ?? this.tint,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'exposure': exposure,
+      'contrast': contrast,
+      'highlights': highlights,
+      'shadows': shadows,
+      'whites': whites,
+      'blacks': blacks,
+      'brilliance': brilliance,
+      'fade': fade,
+      'saturation': saturation,
+      'vibrance': vibrance,
+      'temperature': temperature,
+      'tint': tint,
+    };
+  }
+}
+
 /// A single Vydra project (M2 slice 1).
 ///
 /// Deliberately minimal at the spine: a name, a creation time, a
@@ -324,6 +454,7 @@ class Project {
     this.filmstripColor = false,
     this.texts = const <TextItem>[],
     this.exportPreset = 'source',
+    this.grade = const GradeSettings(),
   });
 
   /// Parses one saved track list (a list of clip lists) for the
@@ -440,6 +571,11 @@ class Project {
       // key: they export at the source's own frame ('source').
       // Unknown ids also fall back to 'source' in the editor.
       exportPreset: json['exportPreset'] as String? ?? 'source',
+      // Projects saved before colour grading existed have no
+      // 'grade' key: the neutral grade.
+      grade: GradeSettings.fromJson(
+        json['grade'] as Map<String, dynamic>?,
+      ),
     );
   }
 
@@ -531,6 +667,12 @@ class Project {
   /// per project.
   String exportPreset;
 
+  /// The colour grade (M3): twelve point-op parameters, all
+  /// neutral by default. Rendered as a 3D LUT in export and in
+  /// the graded-still preview. Written to JSON only while
+  /// non-neutral, so ungraded projects keep their old shape.
+  GradeSettings grade;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -562,6 +704,7 @@ class Project {
       'filmstripColor': filmstripColor,
       'texts': texts.map((TextItem t) => t.toJson()).toList(),
       'exportPreset': exportPreset,
+      if (!grade.isNeutral) 'grade': grade.toJson(),
     };
   }
 }
