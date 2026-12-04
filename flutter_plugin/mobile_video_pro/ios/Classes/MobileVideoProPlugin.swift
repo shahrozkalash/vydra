@@ -96,6 +96,22 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 cancelJob(jobId)
             }
             result(nil)
+        case "reverseClip":
+            // The reverse pre-render pass is Android-only (plain
+            // MediaCodec work in NativeMedia.kt); the iOS build is
+            // parked and the app does not offer the flow here.
+            result(FlutterError(
+                code: "reverse_not_supported",
+                message: "Reverse rendering is not available in the iOS build.",
+                details: nil))
+        case "compositeOverlays":
+            // The overlay composite pass is Android-only (OpenGL
+            // ES + MediaCodec in NativeMedia.kt); the iOS build is
+            // parked and the app does not offer the flow here.
+            result(FlutterError(
+                code: "composite_not_supported",
+                message: "Overlay compositing is not available in the iOS build.",
+                details: nil))
         case "extractFrames":
             let args = call.arguments as? [String: Any]
             extractFrames(
