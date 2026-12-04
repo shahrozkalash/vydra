@@ -28,7 +28,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
-import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -144,7 +144,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
      *  an output frame [frameHeight] px tall. The string carries
      *  its styling as spans (colour, bold, absolute size in px —
      *  the overlay rasterises at frame scale, so px map 1:1 onto
-     *  the output frame). Position: StaticOverlaySettings anchors
+     *  the output frame). Position: OverlaySettings anchors
      *  are normalised device coordinates (x right, y UP, centre
      *  0,0, edges ±1); the spec's fractions (y DOWN) convert as
      *  ndcX = 2x − 1, ndcY = 1 − 2y, and anchoring the overlay's
@@ -171,7 +171,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
             )
         }
-        val settings = StaticOverlaySettings.Builder()
+        val settings = OverlaySettings.Builder()
             .setBackgroundFrameAnchor(spec.x * 2f - 1f, 1f - spec.y * 2f)
             .setOverlayFrameAnchor(0f, 0f)
             .build()
@@ -231,6 +231,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 result.success(null)
             }
             "extractFrames" -> extractFrames(call, result)
+            "reverseClip" -> reverseClip(call, result)
+            "compositeOverlays" -> compositeOverlays(call, result)
             "publishToGallery" -> publishToGallery(call.argument<String>("path"), result)
             "shareFile" -> shareFile(call.argument<String>("path"), result)
             else -> result.notImplemented()
@@ -1166,6 +1168,140 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         job.progressRunnable?.let { mainHandler.removeCallbacks(it) }
         jobs.remove(job.id)
         mainHandler.post { job.result.error(code, message, details) }
+    }
+
+    // ------------------------------------------------------------------
+    // Native passes (see NativeMedia.kt): reverse + overlay
+    // composite — the two steps Media3 1.5.1 cannot do. Both run
+    // on a background thread; progress lands on the SAME progress
+    // event channel the exporter uses, keyed by the caller's
+    // operationId with a "phase" of "reverse" / "composite".
+    // ------------------------------------------------------------------
+
+    private val nativeEngine: NativeMediaEngine by lazy {
+        NativeMediaEngine(appContext) { operationId, phase, progress ->
+            mainHandler.post {
+                sink?.success(
+                    mapOf(
+                        "jobId" to operationId,
+                        "phase" to phase,
+                        "progress" to progress,
+                        "state" to "running"
+                    )
+                )
+            }
+        }
+    }
+
+    private fun reverseClip(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val operationId = call.argument<String>("operationId") ?: ""
+        if (sourcePath.isNullOrBlank() || startMs == null || endMs == null) {
+            result.error(
+                "invalid_arguments",
+                "reverseClip needs sourcePath, startMs and endMs.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.reverseClip(
+                    sourcePath, startMs, endMs, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "durationMs" to outcome.durationMs,
+                            "width" to outcome.width,
+                            "height" to outcome.height,
+                            "audioReversed" to outcome.audioReversed
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "reverse_failed",
+                        e.message ?: "The reverse render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun compositeOverlays(call: MethodCall, result: MethodChannel.Result) {
+        val basePath = call.argument<String>("basePath")
+        val outputPath = call.argument<String>("outputPath")
+        val operationId = call.argument<String>("operationId") ?: ""
+        val overlaysArg = call.argument<List<*>>("overlays")
+        if (basePath.isNullOrBlank() || outputPath.isNullOrBlank() ||
+            overlaysArg == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "compositeOverlays needs basePath, outputPath and overlays.",
+                null
+            )
+            return
+        }
+        val specs = mutableListOf<NativeMediaEngine.OverlaySpec>()
+        for (entry in overlaysArg) {
+            val map = entry as? Map<*, *>
+            val path = map?.get("sourcePath") as? String
+            val start = (map?.get("startOffsetMs") as? Number)?.toLong()
+            val duration = (map?.get("durationMs") as? Number)?.toLong()
+            val sourceIn = (map?.get("sourceInMs") as? Number)?.toLong()
+            val x = (map?.get("x") as? Number)?.toDouble()
+            val y = (map?.get("y") as? Number)?.toDouble()
+            val w = (map?.get("width") as? Number)?.toDouble()
+            val h = (map?.get("height") as? Number)?.toDouble()
+            if (path == null || start == null || duration == null ||
+                sourceIn == null || x == null || y == null ||
+                w == null || h == null
+            ) {
+                result.error(
+                    "invalid_arguments",
+                    "Every overlay needs sourcePath, startOffsetMs, " +
+                        "durationMs, sourceInMs, x, y, width and height.",
+                    null
+                )
+                return
+            }
+            specs.add(
+                NativeMediaEngine.OverlaySpec(
+                    path, start, duration, sourceIn, x, y, w, h
+                )
+            )
+        }
+        Thread {
+            try {
+                nativeEngine.compositeOverlays(
+                    basePath, specs, outputPath, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf("outputPath" to outputPath, "status" to "completed")
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "composite_failed",
+                        e.message ?: "The overlay composite failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
     }
 
     // ------------------------------------------------------------------
