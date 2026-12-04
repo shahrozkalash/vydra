@@ -528,12 +528,26 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         children: <Widget>[
           _buildCreateOptions(),
           Expanded(
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
+            // The empty-state block is centred when there is room
+            // and scrolls when there is not: with the name dialog's
+            // keyboard open the body shrinks (resizeToAvoidBottom-
+            // Inset) and a fixed centred column overflowed by
+            // ~12px. The ConstrainedBox pins the content to at
+            // least the available height (so Center still centres
+            // it) while letting it grow — and the scroll view take
+            // over — when it no longer fits.
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                return SingleChildScrollView(
+                  child: ConstrainedBox(
+                    constraints:
+                        BoxConstraints(minHeight: constraints.maxHeight),
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
                     ClipOval(
                       child: BackdropFilter(
                         filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
@@ -572,9 +586,13 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                         color: VydraColors.textSecondary,
                       ),
                     ),
-                  ],
-                ),
-              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ],
@@ -834,6 +852,19 @@ class _EditorScreenState extends State<EditorScreen> {
   /// True while the preview shows the exported file instead of the
   /// source clip.
   bool _previewingExport = false;
+
+  /// Transport auto-hide state: while the preview is PLAYING the
+  /// transport pill fades out after [_controlsHideDelay] without
+  /// interaction; a tap on the video, a scrub, or pausing brings it
+  /// back. [_controlsWasPlaying] edge-detects play/pause transitions
+  /// in the controller listener so the timer is armed exactly once
+  /// per transition (position ticks must not keep re-arming it).
+  bool _controlsVisible = true;
+  bool _controlsWasPlaying = false;
+  bool _scrubbing = false;
+  Timer? _controlsHideTimer;
+  static const Duration _controlsHideDelay =
+      Duration(milliseconds: 2500);
   StreamSubscription<Map<Object?, Object?>>? _progressSub;
 
   @override
@@ -860,6 +891,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
   @override
   void dispose() {
+    _controlsHideTimer?.cancel();
     _progressSub?.cancel();
     _controller?.dispose();
     super.dispose();
@@ -903,6 +935,9 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     controller.addListener(() => _onPlaybackTick(controller));
+    // The project's persisted mute applies to every preview load,
+    // source and export alike.
+    await controller.setVolume(widget.project.muted ? 0.0 : 1.0);
     final VideoPlayerController? old = _controller;
     _controller = controller;
     await old?.dispose();
@@ -915,6 +950,12 @@ class _EditorScreenState extends State<EditorScreen> {
       _videoReady = true;
       _videoMissing = false;
       _previewingExport = isExport;
+      // A fresh player starts with the transport shown and no
+      // hide timer running.
+      _controlsVisible = true;
+      _controlsWasPlaying = false;
+      _scrubbing = false;
+      _controlsHideTimer?.cancel();
       if (!isExport) {
         _initTrimFromProject(controller.value.duration.inMilliseconds);
       }
@@ -965,14 +1006,14 @@ class _EditorScreenState extends State<EditorScreen> {
     _syncTrimFromSegments();
   }
 
-  /// Mirrors the single kept segment into the trim slider state.
-  /// In parts mode the sliders are not shown, so there is nothing
-  /// to mirror — the doubles simply keep their last values.
+  /// Mirrors the kept parts into the trim slider state. A single
+  /// part mirrors itself; in parts mode the sliders bind to the
+  /// OUTER edges of the whole edit — the first part's start and
+  /// the last part's end — so Trim keeps working after a split.
   void _syncTrimFromSegments() {
-    if (_segments.length == 1) {
-      _trimStartMs = _segments.first.startMs.toDouble();
-      _trimEndMs = _segments.first.endMs.toDouble();
-    }
+    if (_segments.isEmpty) return;
+    _trimStartMs = _segments.first.startMs.toDouble();
+    _trimEndMs = _segments.last.endMs.toDouble();
   }
 
   /// Index of the kept segment containing [positionMs], or null when
@@ -1007,7 +1048,25 @@ class _EditorScreenState extends State<EditorScreen> {
   /// again replays exactly what will be exported. (The single
   /// segment case is the old trim behaviour, generalised.)
   void _onPlaybackTick(VideoPlayerController controller) {
-    if (!mounted || _controller != controller || _previewingExport) return;
+    if (!mounted || _controller != controller) return;
+    // Transport auto-hide bookkeeping runs for BOTH previews
+    // (source and export): arm the hide timer on the play edge,
+    // cancel it and reshow the pill on the pause edge.
+    final bool playingNow = controller.value.isPlaying;
+    if (playingNow != _controlsWasPlaying) {
+      _controlsWasPlaying = playingNow;
+      if (playingNow) {
+        _scheduleControlsHide();
+      } else {
+        _controlsHideTimer?.cancel();
+        if (!_controlsVisible) {
+          setState(() {
+            _controlsVisible = true;
+          });
+        }
+      }
+    }
+    if (_previewingExport) return;
     if (_segments.isEmpty) return;
     final VideoPlayerValue value = controller.value;
     if (!value.isInitialized || !value.isPlaying) return;
@@ -1124,6 +1183,93 @@ class _EditorScreenState extends State<EditorScreen> {
     controller.play();
   }
 
+  /// Arms (or re-arms) the transport auto-hide timer. The timer
+  /// only lands while the preview is still playing and the user is
+  /// not scrubbing — both are re-checked when it fires.
+  void _scheduleControlsHide() {
+    _controlsHideTimer?.cancel();
+    if (_scrubbing) return;
+    _controlsHideTimer = Timer(_controlsHideDelay, () {
+      if (!mounted) return;
+      final VideoPlayerController? controller = _controller;
+      if (controller != null &&
+          controller.value.isPlaying &&
+          !_scrubbing &&
+          _controlsVisible) {
+        setState(() {
+          _controlsVisible = false;
+        });
+      }
+    });
+  }
+
+  /// Shows the transport pill and, while playing, restarts the
+  /// auto-hide countdown — every interaction with the pill routes
+  /// through here.
+  void _showControls() {
+    if (!_controlsVisible) {
+      setState(() {
+        _controlsVisible = true;
+      });
+    }
+    if (_controller?.value.isPlaying ?? false) {
+      _scheduleControlsHide();
+    } else {
+      _controlsHideTimer?.cancel();
+    }
+  }
+
+  /// A tap on the video itself NEVER toggles play/pause (that lives
+  /// on the pill's button) — it only shows or hides the transport:
+  /// hidden → show (and restart the countdown); visible + playing →
+  /// hide now; visible + paused → stays, so the play button is
+  /// never stranded.
+  void _onVideoTap() {
+    if (!_controlsVisible) {
+      _showControls();
+      return;
+    }
+    if (_controller?.value.isPlaying ?? false) {
+      _controlsHideTimer?.cancel();
+      setState(() {
+        _controlsVisible = false;
+      });
+    }
+  }
+
+  /// Scrubbing pins the transport visible: the hide timer is
+  /// cancelled while the slider is held and re-armed on release.
+  void _onScrubStart() {
+    _scrubbing = true;
+    _controlsHideTimer?.cancel();
+    if (!_controlsVisible) {
+      setState(() {
+        _controlsVisible = true;
+      });
+    }
+  }
+
+  void _onScrubEnd() {
+    _scrubbing = false;
+    if (_controller?.value.isPlaying ?? false) {
+      _scheduleControlsHide();
+    }
+  }
+
+  /// Mute toggle (transport pill): flips the project's persisted
+  /// muted flag, applies it to the live player immediately, and
+  /// saves. Exports read the same flag, so a muted project renders
+  /// a silent file.
+  void _toggleMute() {
+    final bool muted = !widget.project.muted;
+    setState(() {
+      widget.project.muted = muted;
+    });
+    _controller?.setVolume(muted ? 0.0 : 1.0);
+    widget.store.update(widget.project);
+    _showControls();
+  }
+
   // ------------------------------------------------------------------
   // Trim (Edit tab).
   // ------------------------------------------------------------------
@@ -1154,6 +1300,27 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _onTrimStartChanged(double value) {
+    if (_partsMode) {
+      // Outer trim: only the FIRST part's start moves, bounded by
+      // that part's own end minus the minimum part length — the
+      // part can narrow but never vanish or cross its neighbours.
+      final ClipSegment first = _segments.first;
+      final double upper = (first.endMs - _minSegmentMs).toDouble();
+      final double clamped =
+          value.clamp(0.0, upper < 0 ? 0.0 : upper).toDouble();
+      setState(() {
+        _trimStartMs = clamped;
+        _segments = <ClipSegment>[
+          ClipSegment(startMs: clamped.round(), endMs: first.endMs),
+          ..._segments.sublist(1),
+        ];
+      });
+      final VideoPlayerController? controller = _controller;
+      if (controller != null && !_previewingExport) {
+        controller.seekTo(Duration(milliseconds: clamped.round()));
+      }
+      return;
+    }
     final double end = _trimEndMs ?? _durationMs.toDouble();
     final double upper = end - _minTrimGapMs;
     final double clamped =
@@ -1176,6 +1343,23 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _onTrimEndChanged(double value) {
+    if (_partsMode) {
+      // Outer trim: only the LAST part's end moves, bounded below
+      // by that part's own start plus the minimum part length.
+      final ClipSegment last = _segments.last;
+      final double lower = (last.startMs + _minSegmentMs).toDouble();
+      final double upper = _durationMs.toDouble();
+      final double clamped =
+          lower >= upper ? upper : value.clamp(lower, upper).toDouble();
+      setState(() {
+        _trimEndMs = clamped;
+        _segments = <ClipSegment>[
+          ..._segments.sublist(0, _segments.length - 1),
+          ClipSegment(startMs: last.startMs, endMs: clamped.round()),
+        ];
+      });
+      return;
+    }
     final double start = _trimStartMs ?? 0;
     final double lower = start + _minTrimGapMs;
     final double upper = _durationMs.toDouble();
@@ -1218,6 +1402,22 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _persistTrim() => _persistSegments();
 
   void _resetTrim() {
+    if (_partsMode) {
+      // Reset in parts mode widens only the OUTER edges back to
+      // the full clip — the splits (and any deleted gaps between
+      // them) stay exactly as they are.
+      setState(() {
+        _segments = <ClipSegment>[
+          ClipSegment(startMs: 0, endMs: _segments.first.endMs),
+          ..._segments.sublist(1, _segments.length - 1),
+          ClipSegment(startMs: _segments.last.startMs, endMs: _durationMs),
+        ];
+        _syncTrimFromSegments();
+      });
+      _controller?.seekTo(Duration.zero);
+      _persistSegments();
+      return;
+    }
     setState(() {
       _trimStartMs = 0;
       _trimEndMs = _durationMs.toDouble();
@@ -1407,6 +1607,9 @@ class _EditorScreenState extends State<EditorScreen> {
                 )
                 .toList()
             : null,
+        // The project's mute reaches the rendered file too: a
+        // muted project exports with no audio track.
+        muteAudio: widget.project.muted,
       );
       _progressSub = _exporter.progressEvents.listen(
         (Map<Object?, Object?> event) {
@@ -1724,16 +1927,11 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _buildTrimCard() {
-    if (_partsMode) {
-      // Parts mode has its own editor (the timeline), so the trim
-      // card explains that instead of showing sliders that would
-      // fight it.
-      return _PartsModeCard(
-        partCount: _segments.length,
-        keptDuration: Duration(milliseconds: _keptDurationMs),
-        onResetParts: _resetParts,
-      );
-    }
+    // One trim card for every shape of edit: a single part binds
+    // the sliders to that part; parts mode binds them to the outer
+    // edges of the whole edit (see _onTrimStartChanged /
+    // _onTrimEndChanged) and adds one slim hint line instead of
+    // the old dead-end "Parts mode" lecture card.
     return _TrimCard(
       durationMs: _durationMs,
       startMs: _trimStartMs!,
@@ -1743,6 +1941,13 @@ class _EditorScreenState extends State<EditorScreen> {
       onEndChanged: _onTrimEndChanged,
       onChangeEnd: _persistTrim,
       onReset: _resetTrim,
+      note: _partsMode
+          ? 'Trimming the start and end of your whole edit — '
+              'tap a part on the timeline to delete it.'
+          : null,
+      exportedDuration: _partsMode
+          ? Duration(milliseconds: _keptDurationMs)
+          : null,
     );
   }
 
@@ -1926,12 +2131,20 @@ class _EditorScreenState extends State<EditorScreen> {
               // The lane specs: label chip, whether taps select
               // parts (V1 only), and the track itself. Future
               // lanes append one entry here.
-              final List<({String label, bool selectsParts, Widget track})>
-                  lanes =
-                  <({String label, bool selectsParts, Widget track})>[
+              final bool audioMuted =
+                  !_previewingExport && widget.project.muted;
+              final List<
+                      ({
+                        String label,
+                        bool selectsParts,
+                        bool muted,
+                        Widget track
+                      })> lanes =
+                  <({String label, bool selectsParts, bool muted, Widget track})>[
                 (
                   label: 'V1',
                   selectsParts: true,
+                  muted: false,
                   track: _buildVideoTrack(
                     laneWidth,
                     gaps,
@@ -1942,7 +2155,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 (
                   label: 'A1',
                   selectsParts: false,
-                  track: _buildAudioTrack(laneWidth, gaps),
+                  muted: audioMuted,
+                  track: _buildAudioTrack(laneWidth, gaps, muted: audioMuted),
                 ),
               ];
               return Stack(
@@ -1954,7 +2168,11 @@ class _EditorScreenState extends State<EditorScreen> {
                         if (i > 0) const SizedBox(height: 4),
                         Row(
                           children: <Widget>[
-                            _laneHeader(lanes[i].label, laneHeight),
+                            _laneHeader(
+                              lanes[i].label,
+                              laneHeight,
+                              muted: lanes[i].muted,
+                            ),
                             const SizedBox(width: headerGap),
                             Expanded(
                               child: GestureDetector(
@@ -2088,8 +2306,10 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// A lane's fixed header chip (V1, A1, …) in the timeline's
-  /// left column, aligned with its lane.
-  Widget _laneHeader(String label, double height) {
+  /// left column, aligned with its lane. A muted lane (A1, when
+  /// the project is muted) carries a tiny speaker-off mark next
+  /// to its label and a dimmer label colour.
+  Widget _laneHeader(String label, double height, {bool muted = false}) {
     return Container(
       width: 30,
       height: height,
@@ -2099,14 +2319,29 @@ class _EditorScreenState extends State<EditorScreen> {
         border: Border.all(color: VydraColors.border),
       ),
       child: Center(
-        child: Text(
-          label,
-          style: const TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.5,
-            color: VydraColors.textSecondary,
-          ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.5,
+                color: muted
+                    ? VydraColors.textTertiary
+                    : VydraColors.textSecondary,
+              ),
+            ),
+            if (muted) ...<Widget>[
+              const SizedBox(width: 2),
+              const Icon(
+                Icons.volume_off,
+                size: 9,
+                color: VydraColors.textTertiary,
+              ),
+            ],
+          ],
         ),
       ),
     );
@@ -2225,7 +2460,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// waveform is decorative styling only — bar heights are a
   /// deterministic hash of the bar index (the same shape on every
   /// build), NOT the clip's real audio levels.
-  Widget _buildAudioTrack(double width, List<List<double>> gaps) {
+  Widget _buildAudioTrack(
+    double width,
+    List<List<double>> gaps, {
+    bool muted = false,
+  }) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
     final int barCount = (width / 4).floor();
@@ -2252,7 +2491,12 @@ class _EditorScreenState extends State<EditorScreen> {
                     Container(
                       width: 2,
                       height: _waveBarHeight(i),
-                      color: const Color(0xFF7A7A80),
+                      // Muted projects draw the waveform dimmed —
+                      // the lane is decoration, but its state is
+                      // honest.
+                      color: muted
+                          ? const Color(0xFF45454B)
+                          : const Color(0xFF7A7A80),
                     ),
                 ],
               ),
@@ -2746,7 +2990,11 @@ class _EditorScreenState extends State<EditorScreen> {
             fit: StackFit.expand,
             children: <Widget>[
               GestureDetector(
-                onTap: _togglePlay,
+                // Tapping the picture only shows/hides the
+                // transport — play/pause lives on the pill's
+                // button, so a tap can never start or stop the
+                // clip by accident.
+                onTap: _onVideoTap,
                 child: VideoPlayer(controller),
               ),
               IgnorePointer(
@@ -2783,10 +3031,26 @@ class _EditorScreenState extends State<EditorScreen> {
                 left: 10,
                 right: 10,
                 bottom: 10,
-                child: _TransportBar(
-                  controller: controller,
-                  onTogglePlay: _togglePlay,
-                  onSeek: _previewingExport ? null : _seekWithSnap,
+                // Auto-hide: the pill fades out while playing
+                // (see _scheduleControlsHide) and stops taking
+                // touches while hidden, so the video tap beneath
+                // it can bring it back.
+                child: IgnorePointer(
+                  ignoring: !_controlsVisible,
+                  child: AnimatedOpacity(
+                    opacity: _controlsVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 250),
+                    child: _TransportBar(
+                      controller: controller,
+                      onTogglePlay: _togglePlay,
+                      onSeek: _previewingExport ? null : _seekWithSnap,
+                      muted: widget.project.muted,
+                      onToggleMute: _toggleMute,
+                      onInteraction: _showControls,
+                      onScrubStart: _onScrubStart,
+                      onScrubEnd: _onScrubEnd,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -2893,16 +3157,35 @@ class _TransportBar extends StatelessWidget {
   const _TransportBar({
     required this.controller,
     required this.onTogglePlay,
+    required this.muted,
+    required this.onToggleMute,
     this.onSeek,
+    this.onInteraction,
+    this.onScrubStart,
+    this.onScrubEnd,
   });
 
   final VideoPlayerController controller;
   final VoidCallback onTogglePlay;
 
+  /// Whether the project's audio is muted; the speaker button next
+  /// to play/pause reflects it and [onToggleMute] flips it.
+  final bool muted;
+  final VoidCallback onToggleMute;
+
   /// Optional seek override (the editor passes a snapping seek for
   /// the source preview so the slider cannot park inside a deleted
   /// part). Null seeks the controller directly.
   final ValueChanged<Duration>? onSeek;
+
+  /// Fired on any interaction with the pill (buttons, slider
+  /// movement) so the owner can restart its auto-hide countdown.
+  final VoidCallback? onInteraction;
+
+  /// Scrub lifecycle: the owner pins the pill visible between
+  /// these two.
+  final VoidCallback? onScrubStart;
+  final VoidCallback? onScrubEnd;
 
   @override
   Widget build(BuildContext context) {
@@ -2935,7 +3218,22 @@ class _TransportBar extends StatelessWidget {
                       value.isPlaying ? Icons.pause : Icons.play_arrow,
                       color: VydraColors.textPrimary,
                     ),
-                    onPressed: onTogglePlay,
+                    onPressed: () {
+                      onInteraction?.call();
+                      onTogglePlay();
+                    },
+                  ),
+                  IconButton(
+                    icon: Icon(
+                      muted ? Icons.volume_off : Icons.volume_up,
+                      size: 20,
+                      color: VydraColors.textPrimary,
+                    ),
+                    tooltip: muted ? 'Unmute' : 'Mute',
+                    onPressed: () {
+                      onInteraction?.call();
+                      onToggleMute();
+                    },
                   ),
                   Text(
                     _formatDuration(value.position),
@@ -2961,7 +3259,10 @@ class _TransportBar extends StatelessWidget {
                       child: Slider(
                         value: durationMs > 0 ? positionMs.toDouble() : 0,
                         max: durationMs > 0 ? durationMs.toDouble() : 1,
+                        onChangeStart: (_) => onScrubStart?.call(),
+                        onChangeEnd: (_) => onScrubEnd?.call(),
                         onChanged: (double v) {
+                          onInteraction?.call();
                           final Duration target =
                               Duration(milliseconds: v.round());
                           if (onSeek != null) {
@@ -2991,88 +3292,6 @@ class _TransportBar extends StatelessWidget {
   }
 }
 
-/// The card that replaces the trim sliders in parts mode: the clip
-/// is cut into several kept parts, and those are edited on the
-/// timeline (Split in the strip, tap a part to delete it) — two
-/// editors for the same ranges would fight, so the sliders step
-/// aside and this card explains where the editing lives.
-class _PartsModeCard extends StatelessWidget {
-  const _PartsModeCard({
-    required this.partCount,
-    required this.keptDuration,
-    required this.onResetParts,
-  });
-
-  final int partCount;
-  final Duration keptDuration;
-  final VoidCallback onResetParts;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[VydraColors.surface, VydraColors.surfaceRaised],
-        ),
-        borderRadius: VydraRadii.cardRadius,
-        border: Border.all(color: VydraColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: VydraColors.accentSoft,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: VydraColors.border),
-                ),
-                child: const Icon(
-                  Icons.call_split,
-                  size: 19,
-                  color: VydraColors.accent,
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Text(
-                'Parts mode',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: VydraColors.textPrimary,
-                ),
-              ),
-              const Spacer(),
-              TextButton(
-                onPressed: onResetParts,
-                child: const Text('Reset parts'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'This clip is cut into $partCount parts '
-            '(${_formatDuration(keptDuration)} kept). Use Split in '
-            'the tool strip to cut at the playhead, and tap a part '
-            'on the timeline to delete it.',
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textSecondary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// The Edit tab's trim card (M2 slice 2): start/end sliders bound to
 /// the source duration, with time labels and a reset. Dragging the
 /// start handle seeks the preview to the cut point; the range persists
@@ -3087,11 +3306,22 @@ class _TrimCard extends StatelessWidget {
     required this.onEndChanged,
     required this.onChangeEnd,
     required this.onReset,
+    this.note,
+    this.exportedDuration,
   });
 
   final int durationMs;
   final double startMs;
   final double endMs;
+
+  /// Optional slim hint line under the summary (parts mode uses it
+  /// to say the sliders trim the whole edit's outer edges).
+  final String? note;
+
+  /// Optional true exported length for the summary line — in parts
+  /// mode end−start would include the deleted gaps, so the caller
+  /// passes the kept-parts total instead.
+  final Duration? exportedDuration;
 
   /// False while the preview shows the exported file — the sliders
   /// describe the source, so they lock until the user switches back.
@@ -3175,14 +3405,26 @@ class _TrimCard extends StatelessWidget {
           ),
           const SizedBox(height: 2),
           Text(
-            isTrimmed
-                ? '${_formatDuration(end - start)} will be exported'
-                : 'Full clip — drag the handles to trim',
+            exportedDuration != null
+                ? '${_formatDuration(exportedDuration!)} will be exported'
+                : isTrimmed
+                    ? '${_formatDuration(end - start)} will be exported'
+                    : 'Full clip — drag the handles to trim',
             style: const TextStyle(
               fontSize: 12,
               color: VydraColors.textSecondary,
             ),
           ),
+          if (note != null) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              note!,
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+          ],
           if (!enabled) ...<Widget>[
             const SizedBox(height: 4),
             const Text(

@@ -41,6 +41,7 @@ class ExportConfig {
     this.trimStart,
     this.trimEnd,
     this.segments,
+    this.muteAudio = false,
   });
 
   final String inputPath;
@@ -77,6 +78,14 @@ class ExportConfig {
   /// with a typed `segments_not_supported` error.
   final List<ExportSegment>? segments;
 
+  /// When true, the output carries no audio track at all. Sent to
+  /// the native side as `muteAudio` only when true. Android (Media3)
+  /// applies it on both the single-item and the segmented path via
+  /// `EditedMediaItem.setRemoveAudio`; iOS simply skips building its
+  /// audio pipeline. Independent of [includeAudio] — either one
+  /// being off silences the export.
+  final bool muteAudio;
+
   int get frameRate => customFrameRate ?? profile.frameRate;
   int get videoBitrate => customVideoBitrate ?? profile.videoBitrate;
 
@@ -101,5 +110,6 @@ class ExportConfig {
     if (trimEnd != null) 'trimEndMs': trimEnd!.inMilliseconds,
     if (segments != null)
       'segments': segments!.map((s) => s.toMap()).toList(),
+    if (muteAudio) 'muteAudio': true,
   };
 }

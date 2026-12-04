@@ -218,7 +218,12 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
         let dynamicRange = stringValue(args["dynamicRange"]) ?? "sdr"
         let pixelDepth = stringValue(args["pixelDepth"]) ?? "eightBit"
         let preserveAlpha = boolValue(args["preserveAlpha"]) ?? false
-        let includeAudio = boolValue(args["includeAudio"]) ?? true
+        // muteAudio (sent only when true) silences the export the
+        // same way includeAudio=false does: the audio reader/writer
+        // pipeline below is simply never built, so the output file
+        // carries no audio track.
+        let includeAudio = (boolValue(args["includeAudio"]) ?? true) &&
+            !(boolValue(args["muteAudio"]) ?? false)
         let watermarkMap = args["watermark"] as? [String: Any]
         let metadata = args["metadata"] as? [String: Any] ?? [:]
 

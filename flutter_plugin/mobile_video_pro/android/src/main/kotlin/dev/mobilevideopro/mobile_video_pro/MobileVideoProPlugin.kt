@@ -204,6 +204,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val metadata = args["metadata"] as? Map<*, *> ?: emptyMap<Any, Any>()
         val trimStartMs = args.long("trimStartMs")
         val trimEndMs = args.long("trimEndMs")
+        val muteAudio = args.bool("muteAudio", false)
         val segmentsArg = args["segments"] as? List<*>
 
         if (inputPath.isNullOrBlank() || !File(inputPath).exists()) {
@@ -432,7 +433,11 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 mediaItemBuilder.setClippingConfiguration(clipping.build())
             }
             return EditedMediaItem.Builder(mediaItemBuilder.build())
-                .setRemoveAudio(!includeAudio)
+                // muteAudio silences exactly like includeAudio=false;
+                // this builder serves BOTH the single-item (trim)
+                // path and every item of the segments Composition,
+                // so both export shapes honour it.
+                .setRemoveAudio(!includeAudio || muteAudio)
                 .setFrameRate(frameRate)
                 .setEffects(Effects(emptyList(), listOf(presentation)))
                 .build()
