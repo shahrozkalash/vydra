@@ -3974,6 +3974,7 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     int positionMs = _controller!.value.position.inMilliseconds;
+    final EditClip clip = _clips[_currentClipIndex];
     // Beat snapping: with a grid and snapping on, the split
     // point snaps to a beat within 90 ms (snap_to_beat). The
     // position is on the effective clock; the grid is on the
@@ -3988,7 +3989,6 @@ class _EditorScreenState extends State<EditorScreen> {
           clip.startMs -
           _clipStartOffset(_currentClipIndex);
     }
-    final EditClip clip = _clips[_currentClipIndex];
     if (positionMs > clip.startMs + _minSegmentMs &&
         positionMs < clip.endMs - _minSegmentMs) {
       setState(() {
