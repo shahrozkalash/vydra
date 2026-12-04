@@ -5,15 +5,16 @@ import 'package:path_provider/path_provider.dart';
 
 /// A single Vydra project (M2 slice 1).
 ///
-/// Deliberately minimal: a name, a creation time, and the path of the one
-/// imported source video (null until the user imports a clip). The timeline
-/// model lands in later M2 slices; this is the persistence spine they will
-/// hang off.
+/// Deliberately minimal: a name, a creation time, a kind, and the path
+/// of the one imported source media file (null until the user imports).
+/// The timeline model lands in later M2 slices; this is the persistence
+/// spine they will hang off.
 class Project {
   Project({
     required this.id,
     required this.name,
     required this.createdAt,
+    this.kind = 'video',
     this.sourceVideoPath,
     this.trimStartMs,
     this.trimEndMs,
@@ -26,6 +27,8 @@ class Project {
       createdAt:
           DateTime.tryParse(json['createdAt'] as String? ?? '') ??
           DateTime.fromMillisecondsSinceEpoch(0),
+      // Projects saved before kinds existed load as video projects.
+      kind: json['kind'] as String? ?? 'video',
       sourceVideoPath: json['sourceVideoPath'] as String?,
       trimStartMs: (json['trimStartMs'] as num?)?.toInt(),
       trimEndMs: (json['trimEndMs'] as num?)?.toInt(),
@@ -36,7 +39,14 @@ class Project {
   String name;
   final DateTime createdAt;
 
-  /// Path of the imported source video on this device, or null.
+  /// Project kind: 'video' or 'photo'. Photo projects hold one still
+  /// image in [sourceVideoPath] and skip the video-only tools.
+  final String kind;
+
+  bool get isPhoto => kind == 'photo';
+
+  /// Path of the imported source media on this device (a video clip,
+  /// or a still image for photo projects), or null.
   String? sourceVideoPath;
 
   /// The persisted trim range (M2 slice 2), as millisecond offsets into
@@ -50,6 +60,7 @@ class Project {
       'id': id,
       'name': name,
       'createdAt': createdAt.toIso8601String(),
+      'kind': kind,
       'sourceVideoPath': sourceVideoPath,
       'trimStartMs': trimStartMs,
       'trimEndMs': trimEndMs,
@@ -108,13 +119,15 @@ class ProjectStore {
     await file.writeAsString(raw, flush: true);
   }
 
-  /// Creates, persists and returns a new project with [name].
-  Future<Project> create(String name) async {
+  /// Creates, persists and returns a new project with [name] and
+  /// [kind] ('video' unless the user chose a photo project).
+  Future<Project> create(String name, {String kind = 'video'}) async {
     final DateTime now = DateTime.now();
     final Project project = Project(
       id: '${now.microsecondsSinceEpoch}',
       name: name,
       createdAt: now,
+      kind: kind,
     );
     _projects.insert(0, project);
     await _save();
