@@ -853,18 +853,6 @@ class _EditorScreenState extends State<EditorScreen> {
   /// source clip.
   bool _previewingExport = false;
 
-  /// Transport auto-hide state: while the preview is PLAYING the
-  /// transport pill fades out after [_controlsHideDelay] without
-  /// interaction; a tap on the video, a scrub, or pausing brings it
-  /// back. [_controlsWasPlaying] edge-detects play/pause transitions
-  /// in the controller listener so the timer is armed exactly once
-  /// per transition (position ticks must not keep re-arming it).
-  bool _controlsVisible = true;
-  bool _controlsWasPlaying = false;
-  bool _scrubbing = false;
-  Timer? _controlsHideTimer;
-  static const Duration _controlsHideDelay =
-      Duration(milliseconds: 2500);
   StreamSubscription<Map<Object?, Object?>>? _progressSub;
 
   @override
@@ -891,7 +879,6 @@ class _EditorScreenState extends State<EditorScreen> {
 
   @override
   void dispose() {
-    _controlsHideTimer?.cancel();
     _progressSub?.cancel();
     _controller?.dispose();
     super.dispose();
@@ -950,12 +937,6 @@ class _EditorScreenState extends State<EditorScreen> {
       _videoReady = true;
       _videoMissing = false;
       _previewingExport = isExport;
-      // A fresh player starts with the transport shown and no
-      // hide timer running.
-      _controlsVisible = true;
-      _controlsWasPlaying = false;
-      _scrubbing = false;
-      _controlsHideTimer?.cancel();
       if (!isExport) {
         _initTrimFromProject(controller.value.duration.inMilliseconds);
       }
@@ -1049,23 +1030,6 @@ class _EditorScreenState extends State<EditorScreen> {
   /// segment case is the old trim behaviour, generalised.)
   void _onPlaybackTick(VideoPlayerController controller) {
     if (!mounted || _controller != controller) return;
-    // Transport auto-hide bookkeeping runs for BOTH previews
-    // (source and export): arm the hide timer on the play edge,
-    // cancel it and reshow the pill on the pause edge.
-    final bool playingNow = controller.value.isPlaying;
-    if (playingNow != _controlsWasPlaying) {
-      _controlsWasPlaying = playingNow;
-      if (playingNow) {
-        _scheduleControlsHide();
-      } else {
-        _controlsHideTimer?.cancel();
-        if (!_controlsVisible) {
-          setState(() {
-            _controlsVisible = true;
-          });
-        }
-      }
-    }
     if (_previewingExport) return;
     if (_segments.isEmpty) return;
     final VideoPlayerValue value = controller.value;
@@ -1183,83 +1147,11 @@ class _EditorScreenState extends State<EditorScreen> {
     controller.play();
   }
 
-  /// Arms (or re-arms) the transport auto-hide timer. The timer
-  /// only lands while the preview is still playing and the user is
-  /// not scrubbing — both are re-checked when it fires.
-  void _scheduleControlsHide() {
-    _controlsHideTimer?.cancel();
-    if (_scrubbing) return;
-    _controlsHideTimer = Timer(_controlsHideDelay, () {
-      if (!mounted) return;
-      final VideoPlayerController? controller = _controller;
-      if (controller != null &&
-          controller.value.isPlaying &&
-          !_scrubbing &&
-          _controlsVisible) {
-        setState(() {
-          _controlsVisible = false;
-        });
-      }
-    });
-  }
 
-  /// Shows the transport pill and, while playing, restarts the
-  /// auto-hide countdown — every interaction with the pill routes
-  /// through here.
-  void _showControls() {
-    if (!_controlsVisible) {
-      setState(() {
-        _controlsVisible = true;
-      });
-    }
-    if (_controller?.value.isPlaying ?? false) {
-      _scheduleControlsHide();
-    } else {
-      _controlsHideTimer?.cancel();
-    }
-  }
-
-  /// A tap on the video itself NEVER toggles play/pause (that lives
-  /// on the pill's button) — it only shows or hides the transport:
-  /// hidden → show (and restart the countdown); visible + playing →
-  /// hide now; visible + paused → stays, so the play button is
-  /// never stranded.
-  void _onVideoTap() {
-    if (!_controlsVisible) {
-      _showControls();
-      return;
-    }
-    if (_controller?.value.isPlaying ?? false) {
-      _controlsHideTimer?.cancel();
-      setState(() {
-        _controlsVisible = false;
-      });
-    }
-  }
-
-  /// Scrubbing pins the transport visible: the hide timer is
-  /// cancelled while the slider is held and re-armed on release.
-  void _onScrubStart() {
-    _scrubbing = true;
-    _controlsHideTimer?.cancel();
-    if (!_controlsVisible) {
-      setState(() {
-        _controlsVisible = true;
-      });
-    }
-  }
-
-  void _onScrubEnd() {
-    _scrubbing = false;
-    if (_controller?.value.isPlaying ?? false) {
-      _scheduleControlsHide();
-    }
-  }
-
-  /// Mute toggle (transport pill): flips the project's persisted
-  /// muted flag, applies it to the live player immediately, and
-  /// saves. Exports read the same flag, so a muted project renders
-  /// a silent file.
+  /// Mute toggle (timeline transport header): flips the project's
+  /// persisted muted flag, applies it to the live player
+  /// immediately, and saves. Exports read the same flag, so a
+  /// muted project renders a silent file.
   void _toggleMute() {
     final bool muted = !widget.project.muted;
     setState(() {
@@ -1267,7 +1159,6 @@ class _EditorScreenState extends State<EditorScreen> {
     });
     _controller?.setVolume(muted ? 0.0 : 1.0);
     widget.store.update(widget.project);
-    _showControls();
   }
 
   // ------------------------------------------------------------------
@@ -1297,6 +1188,26 @@ class _EditorScreenState extends State<EditorScreen> {
       total += segment.durationMs;
     }
     return total;
+  }
+
+  /// The playhead's position on the EDIT's clock: how much kept
+  /// material sits before [positionMs] — whole kept parts before
+  /// it, plus the part of the containing segment already played.
+  /// A playhead inside a deleted gap reads as the end of the last
+  /// kept part before the gap. Used by the transport header's
+  /// timecode in parts mode.
+  int _keptPositionMs(int positionMs) {
+    int keptMs = 0;
+    for (final ClipSegment segment in _segments) {
+      if (positionMs <= segment.startMs) break;
+      if (positionMs >= segment.endMs) {
+        keptMs += segment.durationMs;
+      } else {
+        keptMs += positionMs - segment.startMs;
+        break;
+      }
+    }
+    return keptMs;
   }
 
   void _onTrimStartChanged(double value) {
@@ -1975,16 +1886,6 @@ class _EditorScreenState extends State<EditorScreen> {
     controller.seekTo(Duration(milliseconds: targetMs));
   }
 
-  /// Transport-bar seeks on the source preview snap out of deleted
-  /// parts, exactly like timeline seeks.
-  void _seekWithSnap(Duration position) {
-    final VideoPlayerController? controller = _controller;
-    if (controller == null || !controller.value.isInitialized) return;
-    controller.seekTo(
-      Duration(milliseconds: _snapSeekTarget(position.inMilliseconds)),
-    );
-  }
-
   /// A tap (or drag start) on the timeline: selects the kept part
   /// under the finger — tapping a deleted gap clears the selection —
   /// then seeks like any other timeline tap.
@@ -2059,6 +1960,110 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The timeline block's transport header: one slim row directly
+  /// above the lanes, spanning the block's full width (over the
+  /// lane-header column too) — play/pause, the live timecode, and
+  /// the mute toggle on the right. Playback controls live WITH the
+  /// timeline because this is an editing tool, not a player:
+  /// nothing overlays the picture, and there is no seek slider
+  /// here — scrubbing happens on the lanes themselves.
+  ///
+  /// The timecode runs on the EDIT's clock: on the source preview
+  /// in parts mode the position is the kept time elapsed at the
+  /// playhead and the total is the kept (exported) duration, so
+  /// the pair always agrees; everywhere else it is the player's
+  /// own position and duration (the export preview's file IS the
+  /// edit, so its raw values are already edit time).
+  Widget _buildTransportHeader() {
+    final VideoPlayerController controller = _controller!;
+    return SizedBox(
+      height: 36,
+      child: ValueListenableBuilder<VideoPlayerValue>(
+        valueListenable: controller,
+        builder: (
+          BuildContext context,
+          VideoPlayerValue value,
+          Widget? child,
+        ) {
+          final bool editClock = !_previewingExport && _partsMode;
+          final int positionMs = editClock
+              ? _keptPositionMs(value.position.inMilliseconds)
+              : value.position.inMilliseconds;
+          final int totalMs = editClock
+              ? _keptDurationMs
+              : value.duration.inMilliseconds;
+          final bool muted = widget.project.muted;
+          return Row(
+            children: <Widget>[
+              IconButton(
+                icon: Icon(
+                  value.isPlaying ? Icons.pause : Icons.play_arrow,
+                  size: 20,
+                  color: VydraColors.textPrimary,
+                ),
+                tooltip: value.isPlaying ? 'Pause' : 'Play',
+                onPressed: _togglePlay,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(
+                  minWidth: 36,
+                  minHeight: 36,
+                ),
+                visualDensity: VisualDensity.compact,
+              ),
+              const SizedBox(width: 4),
+              Text.rich(
+                TextSpan(
+                  children: <TextSpan>[
+                    TextSpan(
+                      text: _formatDuration(
+                        Duration(milliseconds: positionMs),
+                      ),
+                    ),
+                    const TextSpan(
+                      text: ' / ',
+                      style: TextStyle(color: VydraColors.textSecondary),
+                    ),
+                    TextSpan(
+                      text: _formatDuration(
+                        Duration(milliseconds: totalMs),
+                      ),
+                      style: const TextStyle(
+                        color: VydraColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textPrimary,
+                  fontFeatures: <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                icon: Icon(
+                  muted ? Icons.volume_off : Icons.volume_up,
+                  size: 20,
+                  color: VydraColors.textPrimary,
+                ),
+                tooltip: muted ? 'Unmute' : 'Mute',
+                onPressed: _toggleMute,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(
+                  minWidth: 36,
+                  minHeight: 36,
+                ),
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   /// The multi-track timeline, pinned under the preview just
   /// above the tools strip: Premiere-style lanes on one shared
   /// time scale, with ONE playhead spanning every lane (knob on
@@ -2077,8 +2082,9 @@ class _EditorScreenState extends State<EditorScreen> {
   ///        only.
   /// While an export is being previewed both lanes show the
   /// exported file's full range, undimmed. The live position
-  /// readout lives on the transport bar, so the timeline carries
-  /// only the static end labels, aligned under the lanes. Lanes
+  /// readout lives in the transport header at the top of this
+  /// block, so the lanes carry only the static end labels,
+  /// aligned under them. Lanes
   /// are assembled from a small spec list so future lanes (text,
   /// overlays) slot in as extra rows.
   Widget _buildTimeline() {
@@ -2122,6 +2128,8 @@ class _EditorScreenState extends State<EditorScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
+          _buildTransportHeader(),
+          const SizedBox(height: 4),
           if (!_previewingExport && (selected != null || _partsMode))
             _buildSegmentActionRow(),
           LayoutBuilder(
@@ -2979,81 +2987,17 @@ class _EditorScreenState extends State<EditorScreen> {
     if (widget.project.isPhoto) return _buildPhotoPreviewContent();
     final VideoPlayerController? controller = _controller;
     if (_videoReady && controller != null) {
-      // The video keeps its own shape: an aspect-fit box centered in
-      // the stage, with the play overlay and the frosted transport
-      // bar riding on the VIDEO box — the bar hugs the picture's
-      // bottom edge, not the (possibly taller) stage's.
+      // The video keeps its own shape: an aspect-fit box centered
+      // in the stage. The picture itself stays CLEAN — no transport
+      // pill, no centre play badge: this is an editor, not a
+      // player, so the transport lives in the timeline block's
+      // header row. A tap on the picture toggles play/pause.
       return Center(
         child: AspectRatio(
           aspectRatio: _safeAspectRatio(controller),
-          child: Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              GestureDetector(
-                // Tapping the picture only shows/hides the
-                // transport — play/pause lives on the pill's
-                // button, so a tap can never start or stop the
-                // clip by accident.
-                onTap: _onVideoTap,
-                child: VideoPlayer(controller),
-              ),
-              IgnorePointer(
-                child: ValueListenableBuilder<VideoPlayerValue>(
-                  valueListenable: controller,
-                  builder: (
-                    BuildContext context,
-                    VideoPlayerValue value,
-                    Widget? child,
-                  ) {
-                    if (value.isPlaying) {
-                      return const SizedBox.shrink();
-                    }
-                    return Center(
-                      child: Container(
-                        width: 56,
-                        height: 56,
-                        decoration: BoxDecoration(
-                          color: VydraColors.surfaceFrosted,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: VydraColors.border),
-                        ),
-                        child: const Icon(
-                          Icons.play_arrow,
-                          size: 30,
-                          color: VydraColors.textPrimary,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              Positioned(
-                left: 10,
-                right: 10,
-                bottom: 10,
-                // Auto-hide: the pill fades out while playing
-                // (see _scheduleControlsHide) and stops taking
-                // touches while hidden, so the video tap beneath
-                // it can bring it back.
-                child: IgnorePointer(
-                  ignoring: !_controlsVisible,
-                  child: AnimatedOpacity(
-                    opacity: _controlsVisible ? 1 : 0,
-                    duration: const Duration(milliseconds: 250),
-                    child: _TransportBar(
-                      controller: controller,
-                      onTogglePlay: _togglePlay,
-                      onSeek: _previewingExport ? null : _seekWithSnap,
-                      muted: widget.project.muted,
-                      onToggleMute: _toggleMute,
-                      onInteraction: _showControls,
-                      onScrubStart: _onScrubStart,
-                      onScrubEnd: _onScrubEnd,
-                    ),
-                  ),
-                ),
-              ),
-            ],
+          child: GestureDetector(
+            onTap: _togglePlay,
+            child: VideoPlayer(controller),
           ),
         ),
       );
@@ -3148,147 +3092,6 @@ class _EditorScreenState extends State<EditorScreen> {
     final double ratio = controller.value.aspectRatio;
     if (ratio.isFinite && ratio > 0) return ratio;
     return 16 / 9;
-  }
-}
-
-/// Frosted transport bar floating over the preview bottom: play/pause,
-/// a seek slider, and current/total time labels.
-class _TransportBar extends StatelessWidget {
-  const _TransportBar({
-    required this.controller,
-    required this.onTogglePlay,
-    required this.muted,
-    required this.onToggleMute,
-    this.onSeek,
-    this.onInteraction,
-    this.onScrubStart,
-    this.onScrubEnd,
-  });
-
-  final VideoPlayerController controller;
-  final VoidCallback onTogglePlay;
-
-  /// Whether the project's audio is muted; the speaker button next
-  /// to play/pause reflects it and [onToggleMute] flips it.
-  final bool muted;
-  final VoidCallback onToggleMute;
-
-  /// Optional seek override (the editor passes a snapping seek for
-  /// the source preview so the slider cannot park inside a deleted
-  /// part). Null seeks the controller directly.
-  final ValueChanged<Duration>? onSeek;
-
-  /// Fired on any interaction with the pill (buttons, slider
-  /// movement) so the owner can restart its auto-hide countdown.
-  final VoidCallback? onInteraction;
-
-  /// Scrub lifecycle: the owner pins the pill visible between
-  /// these two.
-  final VoidCallback? onScrubStart;
-  final VoidCallback? onScrubEnd;
-
-  @override
-  Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-          decoration: BoxDecoration(
-            color: VydraColors.surfaceFrosted,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: VydraColors.border),
-          ),
-          child: ValueListenableBuilder<VideoPlayerValue>(
-            valueListenable: controller,
-            builder: (
-              BuildContext context,
-              VideoPlayerValue value,
-              Widget? child,
-            ) {
-              final int durationMs = value.duration.inMilliseconds;
-              final int positionMs = value.position.inMilliseconds
-                  .clamp(0, durationMs > 0 ? durationMs : 0)
-                  .toInt();
-              return Row(
-                children: <Widget>[
-                  IconButton(
-                    icon: Icon(
-                      value.isPlaying ? Icons.pause : Icons.play_arrow,
-                      color: VydraColors.textPrimary,
-                    ),
-                    onPressed: () {
-                      onInteraction?.call();
-                      onTogglePlay();
-                    },
-                  ),
-                  IconButton(
-                    icon: Icon(
-                      muted ? Icons.volume_off : Icons.volume_up,
-                      size: 20,
-                      color: VydraColors.textPrimary,
-                    ),
-                    tooltip: muted ? 'Unmute' : 'Mute',
-                    onPressed: () {
-                      onInteraction?.call();
-                      onToggleMute();
-                    },
-                  ),
-                  Text(
-                    _formatDuration(value.position),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: VydraColors.textSecondary,
-                    ),
-                  ),
-                  Expanded(
-                    child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        activeTrackColor: VydraColors.accent,
-                        inactiveTrackColor: const Color(0x3DFFFFFF),
-                        thumbColor: VydraColors.accent,
-                        trackHeight: 3,
-                        thumbShape: const RoundSliderThumbShape(
-                          enabledThumbRadius: 6,
-                        ),
-                        overlayShape: const RoundSliderOverlayShape(
-                          overlayRadius: 12,
-                        ),
-                      ),
-                      child: Slider(
-                        value: durationMs > 0 ? positionMs.toDouble() : 0,
-                        max: durationMs > 0 ? durationMs.toDouble() : 1,
-                        onChangeStart: (_) => onScrubStart?.call(),
-                        onChangeEnd: (_) => onScrubEnd?.call(),
-                        onChanged: (double v) {
-                          onInteraction?.call();
-                          final Duration target =
-                              Duration(milliseconds: v.round());
-                          if (onSeek != null) {
-                            onSeek!(target);
-                          } else {
-                            controller.seekTo(target);
-                          }
-                        },
-                      ),
-                    ),
-                  ),
-                  Text(
-                    _formatDuration(value.duration),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: VydraColors.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-              );
-            },
-          ),
-        ),
-      ),
-    );
   }
 }
 
