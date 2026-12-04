@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Typeface
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
@@ -15,12 +16,20 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import androidx.core.content.FileProvider
 import androidx.media3.common.Effect
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.TextOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -38,6 +47,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Android implementation backed by Media3 Transformer.
@@ -92,6 +103,90 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         override fun getSpeed(timeUs: Long): Float = speed
         override fun getNextSpeedChangeTimeUs(timeUs: Long): Long =
             androidx.media3.common.C.TIME_UNSET
+    }
+
+    /** One parsed text overlay: its window is on the EDIT (output)
+     *  clock; x/y are the text centre as frame fractions (y down);
+     *  sizeScale 1.0 ≈ 7% of the frame height. */
+    private data class TextSpec(
+        val text: String,
+        val startMs: Long,
+        val endMs: Long,
+        val x: Float,
+        val y: Float,
+        val sizeScale: Float,
+        val colorArgb: Int,
+        val bold: Boolean
+    )
+
+    /** The uniform shape every timeline form (trim, segments,
+     *  clips) is normalised into before items are built: one kept
+     *  range of one source at one rate. Bounds are nullable only
+     *  for the plain path's open-ended trim. */
+    private data class ItemSpec(
+        val sourcePath: String,
+        val sourceStartMs: Long?,
+        val sourceEndMs: Long?,
+        val speed: Double
+    )
+
+    /** Builds the Media3 [TextOverlay] for one text spec against
+     *  an output frame [frameHeight] px tall. The string carries
+     *  its styling as spans (colour, bold, absolute size in px —
+     *  the overlay rasterises at frame scale, so px map 1:1 onto
+     *  the output frame). Position: StaticOverlaySettings anchors
+     *  are normalised device coordinates (x right, y UP, centre
+     *  0,0, edges ±1); the spec's fractions (y DOWN) convert as
+     *  ndcX = 2x − 1, ndcY = 1 − 2y, and anchoring the overlay's
+     *  own centre (0,0) on that point centres the text there. */
+    private fun textOverlayFor(spec: TextSpec, frameHeight: Int): TextOverlay {
+        val spanned = SpannableString(spec.text)
+        val length = spec.text.length
+        if (length > 0) {
+            spanned.setSpan(
+                ForegroundColorSpan(spec.colorArgb),
+                0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            if (spec.bold) {
+                spanned.setSpan(
+                    StyleSpan(Typeface.BOLD),
+                    0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            val px = (spec.sizeScale * frameHeight * 0.07f)
+                .roundToInt()
+                .coerceIn(8, maxOf(frameHeight, 8))
+            spanned.setSpan(
+                AbsoluteSizeSpan(px),
+                0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        val settings = StaticOverlaySettings.Builder()
+            .setBackgroundFrameAnchor(spec.x * 2f - 1f, 1f - spec.y * 2f)
+            .setOverlayFrameAnchor(0f, 0f)
+            .build()
+        return TextOverlay.createStaticTextOverlay(spanned, settings)
+    }
+
+    /** A media file's duration in milliseconds via the metadata
+     *  retriever, or 0 when it cannot be read. Used to resolve an
+     *  open-ended item range when text timing needs a concrete
+     *  edit span. */
+    private fun probeDurationMs(path: String): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+        } catch (e: Exception) {
+            0L
+        } finally {
+            try {
+                retriever.release()
+            } catch (ignored: Exception) {
+            }
+        }
     }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -234,6 +329,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val muteAudio = args.bool("muteAudio", false)
         val segmentsArg = args["segments"] as? List<*>
         val clipsArg = args["clips"] as? List<*>
+        val textsArg = args["texts"] as? List<*>
 
         if (inputPath.isNullOrBlank() || !File(inputPath).exists()) {
             result.error("input_missing", "Input file does not exist: $inputPath", null)
@@ -485,6 +581,71 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             }
             clips = parsedClips
         }
+        // Text overlays: windows on the EDIT clock, composited by
+        // the effect pipeline (see the item builder below, which
+        // splits items at window boundaries). They compose with
+        // every timeline shape, so there is no exclusivity check
+        // against trim/segments/clips here.
+        var texts: List<TextSpec> = emptyList()
+        if (textsArg != null) {
+            val parsedTexts = mutableListOf<TextSpec>()
+            for (entry in textsArg) {
+                val map = entry as? Map<*, *>
+                val text = map?.str("text")
+                val startMs = map?.long("startMs")
+                val endMs = map?.long("endMs")
+                val x = (map?.get("x") as? Number)?.toDouble()
+                val y = (map?.get("y") as? Number)?.toDouble()
+                val sizeScale = (map?.get("sizeScale") as? Number)?.toDouble()
+                val colorArgb = (map?.get("colorArgb") as? Number)?.toInt()
+                val bold = map?.get("bold") as? Boolean ?: false
+                if (text.isNullOrBlank() || startMs == null || endMs == null ||
+                    x == null || y == null || sizeScale == null ||
+                    colorArgb == null
+                ) {
+                    result.error(
+                        "invalid_texts",
+                        "Every text overlay needs text, startMs, endMs, x, y, " +
+                            "sizeScale and colorArgb.",
+                        null
+                    )
+                    return
+                }
+                if (startMs < 0 || endMs <= startMs) {
+                    result.error(
+                        "invalid_texts",
+                        "A text overlay window must start at or after zero " +
+                            "and end after it starts.",
+                        null
+                    )
+                    return
+                }
+                if (x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0) {
+                    result.error(
+                        "invalid_texts",
+                        "Text overlay positions must be fractions between 0 and 1.",
+                        null
+                    )
+                    return
+                }
+                if (sizeScale <= 0.0) {
+                    result.error(
+                        "invalid_texts",
+                        "Text overlay size must be positive.",
+                        null
+                    )
+                    return
+                }
+                parsedTexts.add(
+                    TextSpec(
+                        text, startMs, endMs,
+                        x.toFloat(), y.toFloat(), sizeScale.toFloat(),
+                        colorArgb, bold
+                    )
+                )
+            }
+            texts = parsedTexts
+        }
 
         val videoMime = when (videoCodec) {
             "h264" -> MimeTypes.VIDEO_H264
@@ -538,7 +699,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             sourcePath: String,
             startMs: Long?,
             endMs: Long?,
-            speed: Double = 1.0
+            speed: Double = 1.0,
+            activeTexts: List<TextSpec> = emptyList()
         ): EditedMediaItem {
             val mediaItemBuilder = androidx.media3.common.MediaItem.Builder()
                 .setUri(Uri.fromFile(File(sourcePath)))
@@ -568,6 +730,22 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 audioProcessors.add(speedPair.first)
                 videoEffects.add(speedPair.second)
             }
+            // Text overlays ride LAST in the effect chain: they
+            // composite over the final, presented frame, so their
+            // pixel size and anchor math are in output-frame
+            // terms. An item only ever carries the texts whose
+            // windows cover its whole edit span (the caller splits
+            // items at window boundaries), because an
+            // OverlayEffect applies for the item's full duration —
+            // per-window timing inside one item is not expressible
+            // in the 1.5.1 effect API.
+            if (activeTexts.isNotEmpty()) {
+                videoEffects.add(
+                    OverlayEffect(
+                        activeTexts.map { textOverlayFor(it, height) }
+                    )
+                )
+            }
             return EditedMediaItem.Builder(mediaItemBuilder.build())
                 // muteAudio silences exactly like includeAudio=false;
                 // this builder serves BOTH the single-item (trim)
@@ -578,18 +756,106 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 .setEffects(Effects(audioProcessors, videoEffects))
                 .build()
         }
-        // A clips export builds one item per clip (each from its
-        // own source); a segmented export builds one per segment
-        // of the one input; a plain or trimmed export is the
-        // single-item case of the same shape.
-        val editedItems: List<EditedMediaItem> =
+        // Every timeline shape normalises to item specs: a clips
+        // export draws each spec from its own source; a segmented
+        // export's specs are ranges of the one input; a plain or
+        // trimmed export is the single-spec case.
+        val itemSpecs: List<ItemSpec> =
             clips?.map { spec ->
-                editedItemFor(spec.sourcePath, spec.startMs, spec.endMs, spec.speed)
+                ItemSpec(spec.sourcePath, spec.startMs, spec.endMs, spec.speed)
             }
                 ?: segments?.map { (startMs, endMs) ->
-                    editedItemFor(inputPath, startMs, endMs)
+                    ItemSpec(inputPath, startMs, endMs, 1.0)
                 }
-                ?: listOf(editedItemFor(inputPath, trimStartMs, trimEndMs))
+                ?: listOf(ItemSpec(inputPath, trimStartMs, trimEndMs, 1.0))
+        // Without text overlays each spec renders as one item,
+        // exactly as before. With overlays, an item can only
+        // carry a text for its WHOLE span (see editedItemFor), so
+        // each spec is SPLIT at every text boundary inside its
+        // edit span: edit spans come from the specs in order
+        // (source span / speed), boundaries map back into source
+        // time through the spec's rate, and each sub-item carries
+        // the texts whose windows cover it. Items are cheap; the
+        // concatenation is seamless.
+        val editedItems: List<EditedMediaItem> = if (texts.isEmpty()) {
+            itemSpecs.map { spec ->
+                editedItemFor(
+                    spec.sourcePath, spec.sourceStartMs, spec.sourceEndMs,
+                    spec.speed
+                )
+            }
+        } else {
+            // Splitting needs concrete ends: resolve the plain
+            // path's open end from the file itself, and refuse if
+            // even that fails (a guessed end would mistime every
+            // text after it).
+            val resolvedSpecs = itemSpecs.map { spec ->
+                if (spec.sourceEndMs != null) {
+                    spec
+                } else {
+                    val durationMs = probeDurationMs(spec.sourcePath)
+                    if (durationMs <= 0L) {
+                        result.error(
+                            "input_missing",
+                            "Could not read the duration of " +
+                                "${spec.sourcePath}, which text timing needs.",
+                            null
+                        )
+                        return
+                    }
+                    spec.copy(sourceEndMs = durationMs)
+                }
+            }
+            val built = mutableListOf<EditedMediaItem>()
+            var editCursorMs = 0L
+            for (spec in resolvedSpecs) {
+                val srcStartMs = spec.sourceStartMs ?: 0L
+                val srcEndMs = spec.sourceEndMs!!
+                val editSpanMs = ((srcEndMs - srcStartMs) / spec.speed)
+                    .roundToLong()
+                val editStartMs = editCursorMs
+                val editEndMs = editCursorMs + editSpanMs
+                val cuts = sortedSetOf(editStartMs, editEndMs)
+                for (text in texts) {
+                    if (text.startMs > editStartMs && text.startMs < editEndMs) {
+                        cuts.add(text.startMs)
+                    }
+                    if (text.endMs > editStartMs && text.endMs < editEndMs) {
+                        cuts.add(text.endMs)
+                    }
+                }
+                val points = cuts.toList()
+                for (i in 0 until points.size - 1) {
+                    val subStartMs = points[i]
+                    val subEndMs = points[i + 1]
+                    if (subEndMs <= subStartMs) continue
+                    val subSrcStartMs = srcStartMs +
+                        ((subStartMs - editStartMs) * spec.speed).roundToLong()
+                    val subSrcEndMs = srcStartMs +
+                        ((subEndMs - editStartMs) * spec.speed).roundToLong()
+                    if (subSrcEndMs <= subSrcStartMs) continue
+                    val active = texts.filter {
+                        it.startMs <= subStartMs && it.endMs >= subEndMs
+                    }
+                    built.add(
+                        editedItemFor(
+                            spec.sourcePath, subSrcStartMs, subSrcEndMs,
+                            spec.speed, active
+                        )
+                    )
+                }
+                editCursorMs = editEndMs
+            }
+            built
+        }
+        if (editedItems.isEmpty()) {
+            result.error(
+                "export_failed",
+                "The edit produced no renderable items.",
+                null
+            )
+            return
+        }
         val editedItem = editedItems.first()
 
         val encoderFactory = DefaultEncoderFactory.Builder(appContext)
@@ -666,11 +932,13 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         job.progressRunnable = poller
         mainHandler.post(poller)
 
-        if (segments != null || clips != null) {
+        if (segments != null || clips != null || editedItems.size > 1) {
             // Concatenation: Media3 renders the sequence's items back
             // to back into the single output file, so the kept parts
             // (or the timeline's clips) join seamlessly and anything
-            // outside them never renders.
+            // outside them never renders. (editedItems.size > 1 is
+            // the text-split plain export: several items from the
+            // one input, still a concatenation.)
             val compositionBuilder =
                 Composition.Builder(EditedMediaItemSequence(editedItems))
             if (wantsHdr) {

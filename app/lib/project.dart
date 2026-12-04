@@ -149,6 +149,88 @@ class OverlayClip {
   }
 }
 
+/// One text overlay on the edit: a string shown over the video
+/// while the EDIT clock is inside [startMs, endMs). [x] / [y] are
+/// the position of the text's CENTRE as fractions of the frame
+/// (0..1, y measured downward — the export maps them onto the
+/// overlay anchor space). [size] is a scale where 1.0 renders the
+/// text about 7% of the frame height tall; [colorArgb] is a
+/// Flutter-style ARGB int; [bold] toggles the bold face.
+class TextItem {
+  const TextItem({
+    required this.id,
+    required this.text,
+    required this.startMs,
+    required this.endMs,
+    required this.x,
+    required this.y,
+    required this.size,
+    required this.colorArgb,
+    required this.bold,
+  });
+
+  factory TextItem.fromJson(Map<String, dynamic> json) {
+    return TextItem(
+      id: json['id'] as String? ?? '',
+      text: json['text'] as String? ?? '',
+      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+      endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+      x: (json['x'] as num?)?.toDouble() ?? 0.5,
+      y: (json['y'] as num?)?.toDouble() ?? 0.5,
+      size: (json['size'] as num?)?.toDouble() ?? 1.0,
+      colorArgb: (json['colorArgb'] as num?)?.toInt() ?? 0xFFFFFFFF,
+      bold: json['bold'] as bool? ?? false,
+    );
+  }
+
+  final String id;
+  final String text;
+  final int startMs;
+  final int endMs;
+  final double x;
+  final double y;
+  final double size;
+  final int colorArgb;
+  final bool bold;
+
+  TextItem copyWith({
+    String? text,
+    int? startMs,
+    int? endMs,
+    double? x,
+    double? y,
+    double? size,
+    int? colorArgb,
+    bool? bold,
+  }) {
+    return TextItem(
+      id: id,
+      text: text ?? this.text,
+      startMs: startMs ?? this.startMs,
+      endMs: endMs ?? this.endMs,
+      x: x ?? this.x,
+      y: y ?? this.y,
+      size: size ?? this.size,
+      colorArgb: colorArgb ?? this.colorArgb,
+      bold: bold ?? this.bold,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'text': text,
+      'startMs': startMs,
+      'endMs': endMs,
+      'x': x,
+      'y': y,
+      'size': size,
+      'colorArgb': colorArgb,
+      'bold': bold,
+    };
+  }
+}
+
 /// A single Vydra project (M2 slice 1).
 ///
 /// Deliberately minimal at the spine: a name, a creation time, a
@@ -178,6 +260,7 @@ class Project {
     this.vTracks,
     this.aTracks,
     this.filmstripColor = false,
+    this.texts = const <TextItem>[],
   });
 
   /// Parses one saved track list (a list of clip lists) for the
@@ -281,6 +364,15 @@ class Project {
       // Projects saved before the filmstrip existed have no key:
       // they load with the metallic black-and-white panel.
       filmstripColor: json['filmstripColor'] as bool? ?? false,
+      // Projects saved before text overlays existed have no
+      // 'texts' key: no overlays.
+      texts: (json['texts'] as List<dynamic>?)
+              ?.map(
+                (dynamic e) =>
+                    TextItem.fromJson(e as Map<String, dynamic>),
+              )
+              .toList() ??
+          const <TextItem>[],
     );
   }
 
@@ -360,6 +452,11 @@ class Project {
   /// the editor; this choice persists per project.
   bool filmstripColor;
 
+  /// The text overlays on the edit, in the order they were
+  /// added (later ones paint over earlier ones where they
+  /// overlap). Windows are on the EDIT clock — see [TextItem].
+  List<TextItem> texts;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -389,6 +486,7 @@ class Project {
           )
           .toList(),
       'filmstripColor': filmstripColor,
+      'texts': texts.map((TextItem t) => t.toJson()).toList(),
     };
   }
 }

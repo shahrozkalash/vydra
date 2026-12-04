@@ -273,6 +273,18 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
             return
         }
 
+        // Text overlays are part of the ExportConfig contract and
+        // the Android build honours them (Media3 TextOverlay items
+        // split at window boundaries). This iOS pipeline has no
+        // overlay compositing yet, so refuse rather than silently
+        // export the video without its text.
+        if args["texts"] != nil {
+            fail("texts_not_supported",
+                 "Text overlays are not connected in the iOS build; " +
+                 "export without text overlays or use Android.")
+            return
+        }
+
         _ = stringValue(profile["id"]) // profile id: read per the contract
         let targetWidth = intValue(profile["width"]) ?? 0
         let targetHeight = intValue(profile["height"]) ?? 0

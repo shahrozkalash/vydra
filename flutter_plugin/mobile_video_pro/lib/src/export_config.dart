@@ -55,6 +55,49 @@ class ExportClip {
   };
 }
 
+/// One text overlay for the export: a string drawn over the
+/// video while the OUTPUT (edit) clock is inside [start, end).
+/// [x] / [y] place the text's centre as fractions of the frame
+/// (0..1, y downward); [sizeScale] is a multiplier where 1.0
+/// renders the text about 7% of the frame height tall;
+/// [colorArgb] is an ARGB colour int. Android (Media3) renders
+/// these with the effect pipeline's TextOverlay, splitting
+/// timeline items at window boundaries so each text appears
+/// exactly inside its window; the iOS build refuses them with a
+/// typed `texts_not_supported` error.
+class ExportText {
+  const ExportText({
+    required this.text,
+    required this.start,
+    required this.end,
+    required this.x,
+    required this.y,
+    required this.sizeScale,
+    required this.colorArgb,
+    required this.bold,
+  });
+
+  final String text;
+  final Duration start;
+  final Duration end;
+  final double x;
+  final double y;
+  final double sizeScale;
+  final int colorArgb;
+  final bool bold;
+
+  Map<String, Object?> toMap() => {
+    'text': text,
+    'startMs': start.inMilliseconds,
+    'endMs': end.inMilliseconds,
+    'x': x,
+    'y': y,
+    'sizeScale': sizeScale,
+    'colorArgb': colorArgb,
+    'bold': bold,
+  };
+}
+
 enum VideoCodec { h264, hevc, proRes, vp9, av1, hevcWithAlpha }
 enum AudioCodec { aac, pcm, opus }
 enum DynamicRange { sdr, hdr10, hlg }
@@ -80,6 +123,7 @@ class ExportConfig {
     this.segments,
     this.muteAudio = false,
     this.clips,
+    this.texts,
   });
 
   final String inputPath;
@@ -137,6 +181,13 @@ class ExportConfig {
   /// error, the same posture it takes for [segments].
   final List<ExportClip>? clips;
 
+  /// Text overlays to burn into the rendered file, timed on the
+  /// output (edit) clock. Composes with every timeline shape
+  /// (trim, segments, clips): the native side splits items at
+  /// the windows' boundaries so each text is present exactly
+  /// inside its window. Null or empty means no overlays.
+  final List<ExportText>? texts;
+
   int get frameRate => customFrameRate ?? profile.frameRate;
   int get videoBitrate => customVideoBitrate ?? profile.videoBitrate;
 
@@ -163,5 +214,6 @@ class ExportConfig {
       'segments': segments!.map((s) => s.toMap()).toList(),
     if (muteAudio) 'muteAudio': true,
     if (clips != null) 'clips': clips!.map((c) => c.toMap()).toList(),
+    if (texts != null) 'texts': texts!.map((t) => t.toMap()).toList(),
   };
 }

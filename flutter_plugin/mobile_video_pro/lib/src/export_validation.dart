@@ -135,5 +135,29 @@ List<ExportIssue> validateExportConfig(ExportConfig c) {
       }
     }
   }
+  final List<ExportText>? texts = c.texts;
+  if (texts != null) {
+    for (final ExportText text in texts) {
+      if (text.text.isEmpty) {
+        error('invalid_texts', 'Text overlays must not be empty strings.');
+      }
+      if (text.start < Duration.zero || text.end <= text.start) {
+        error(
+          'invalid_texts',
+          'A text overlay window must start at or after zero and end after it starts.',
+        );
+      }
+      if (text.x.isNaN || text.y.isNaN ||
+          text.x < 0 || text.x > 1 || text.y < 0 || text.y > 1) {
+        error(
+          'invalid_texts',
+          'Text overlay positions must be fractions between 0 and 1.',
+        );
+      }
+      if (text.sizeScale.isNaN || text.sizeScale <= 0) {
+        error('invalid_texts', 'Text overlay size must be positive.');
+      }
+    }
+  }
   return out;
 }

@@ -709,6 +709,61 @@ class _NameProjectDialogState extends State<_NameProjectDialog> {
   }
 }
 
+/// Content prompt for a text overlay: returns the entered text,
+/// or null when cancelled. Blank input is returned as-is; the
+/// caller decides what blank means (add: ignore; edit: delete).
+class _TextContentDialog extends StatefulWidget {
+  const _TextContentDialog({required this.title, this.initial = ''});
+
+  final String title;
+  final String initial;
+
+  @override
+  State<_TextContentDialog> createState() => _TextContentDialogState();
+}
+
+class _TextContentDialogState extends State<_TextContentDialog> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    Navigator.of(context).pop(_controller.text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _submit(),
+        decoration: const InputDecoration(
+          labelText: 'Text',
+          hintText: 'What should it say?',
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        SilverFilledButton(
+          onPressed: _submit,
+          child: const Text('Done'),
+        ),
+      ],
+    );
+  }
+}
+
 /// One saved project on the home screen: gradient card, name, date, and
 /// a delete affordance (the card also long-presses to delete).
 class _ProjectCard extends StatelessWidget {
@@ -850,6 +905,20 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Whether the speed panel is expanded above the Edit tools
   /// dock (the Speed tile's rate chips for one V1 clip).
   bool _speedOpen = false;
+
+  /// Whether the text panel is expanded above the Edit tools
+  /// dock (add / edit controls for the text overlays).
+  bool _textOpen = false;
+
+  /// The project's text overlays, mirrored from the project on
+  /// load and persisted back on every change. Windows are on the
+  /// EDIT clock; the stage draws the ones containing the
+  /// playhead, and the export burns them into the file.
+  List<TextItem> _texts = <TextItem>[];
+
+  /// The text overlay selected on the stage (or just added), by
+  /// id — the text panel edits this one. Null when none.
+  String? _selectedTextId;
 
   /// The rates the Speed panel offers, slowest to fastest.
   static const List<double> _speedRates = <double>[
@@ -1328,6 +1397,8 @@ class _EditorScreenState extends State<EditorScreen> {
     _aTracks = (widget.project.aTracks ?? const <List<OverlayClip>>[])
         .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
         .toList();
+    _texts = List<TextItem>.of(widget.project.texts);
+    _selectedTextId = null;
     _resetTrackPlayers();
     if (!usedSavedClips && clips.isNotEmpty) {
       // The project was just migrated (or its saved clips were
@@ -2041,6 +2112,23 @@ class _EditorScreenState extends State<EditorScreen> {
     ];
   }
 
+  /// Persists the text overlays on the project.
+  Future<void> _persistTexts() async {
+    widget.project.texts = List<TextItem>.of(_texts);
+    await widget.store.update(widget.project);
+  }
+
+  /// The selected text overlay, or null when the selection is
+  /// empty or stale.
+  TextItem? get _selectedText {
+    final String? id = _selectedTextId;
+    if (id == null) return null;
+    for (final TextItem item in _texts) {
+      if (item.id == id) return item;
+    }
+    return null;
+  }
+
   /// Persists the extra tracks (every track's clip list). The
   /// legacy single-track fields are kept as mirrors of the FIRST
   /// track of each kind, so a project opened by an older build
@@ -2357,9 +2445,34 @@ class _EditorScreenState extends State<EditorScreen> {
           _sourceSizes[firstClip.sourcePath] ?? active.value.size;
       final int? firstSourceDuration =
           _sourceDurationOf(firstClip.sourcePath);
+      // The text overlays for the export, clamped to the edit's
+      // span (a text can outlive the edit after clips shrink);
+      // windows that end up empty drop out. Any text at all
+      // forces the clips route — the plain single-item path
+      // carries no overlays.
+      final int editDuration = _editDurationMs;
+      final List<ExportText> exportTexts = <ExportText>[
+        for (final TextItem item in _texts)
+          if (item.endMs > 0 && item.startMs < editDuration)
+            ExportText(
+              text: item.text,
+              start: Duration(
+                milliseconds: item.startMs.clamp(0, editDuration).toInt(),
+              ),
+              end: Duration(
+                milliseconds: item.endMs.clamp(0, editDuration).toInt(),
+              ),
+              x: item.x,
+              y: item.y,
+              sizeScale: item.size,
+              colorArgb: item.colorArgb,
+              bold: item.bold,
+            ),
+      ].where((ExportText t) => t.end > t.start).toList();
       final bool untouchedSingle = _clips.length == 1 &&
           firstClip.startMs == 0 &&
           firstClip.speed == 1.0 &&
+          exportTexts.isEmpty &&
           firstSourceDuration != null &&
           firstClip.endMs >= firstSourceDuration;
       final ExportConfig config = ExportConfig(
@@ -2378,6 +2491,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   ),
                 )
                 .toList(),
+        texts: exportTexts.isEmpty ? null : exportTexts,
         // The project's mute reaches the rendered file too: a
         // muted project exports with no audio track.
         muteAudio: widget.project.muted,
@@ -2558,6 +2672,11 @@ class _EditorScreenState extends State<EditorScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: _buildSpeedCard(),
                 ),
+              if (_tab == 0 && _textOpen && _canTrim)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: _buildTextCard(),
+                ),
               if (_showTimeline) _buildTimeline(),
             ],
           ),
@@ -2689,7 +2808,10 @@ class _EditorScreenState extends State<EditorScreen> {
     setState(() {
       _trimOpen = !_trimOpen;
       // One panel at a time above the strip.
-      if (_trimOpen) _speedOpen = false;
+      if (_trimOpen) {
+        _speedOpen = false;
+        _textOpen = false;
+      }
     });
     if (_trimOpen && !_previewingExport && _clips.isNotEmpty) {
       // Show the clip the sliders will edit: the selected clip if
@@ -2770,7 +2892,10 @@ class _EditorScreenState extends State<EditorScreen> {
     setState(() {
       _speedOpen = !_speedOpen;
       // One panel at a time above the strip.
-      if (_speedOpen) _trimOpen = false;
+      if (_speedOpen) {
+        _trimOpen = false;
+        _textOpen = false;
+      }
     });
   }
 
@@ -2894,6 +3019,412 @@ class _EditorScreenState extends State<EditorScreen> {
               color: VydraColors.textTertiary,
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  void _toggleTextPanel() {
+    if (!_canTrim) {
+      _showSnack(context, 'Import a video first');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _textOpen = !_textOpen;
+      // One panel at a time above the strip.
+      if (_textOpen) {
+        _trimOpen = false;
+        _speedOpen = false;
+      }
+    });
+  }
+
+  /// Adds a text overlay at the playhead: the content dialog
+  /// first, then the text lands centred on the stage with a 3s
+  /// window from the playhead (or the edit's tail, when less
+  /// than 3s remains), selected and with the panel open so its
+  /// size, colour and window can be adjusted right away.
+  Future<void> _addText() async {
+    final String? content = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) =>
+          const _TextContentDialog(title: 'Add text'),
+    );
+    if (content == null || content.trim().isEmpty || !mounted) return;
+    final int editDuration = _editDurationMs;
+    if (editDuration <= 0) return;
+    final VideoPlayerController? controller = _controller;
+    int startMs = 0;
+    if (controller != null &&
+        controller.value.isInitialized &&
+        !_previewingExport) {
+      startMs = _editPositionMs(controller.value.position.inMilliseconds);
+    }
+    int endMs = startMs + 3000;
+    if (endMs > editDuration) {
+      endMs = editDuration;
+      startMs = (editDuration - 3000).clamp(0, editDuration).toInt();
+    }
+    if (endMs - startMs < 250) {
+      // A very short edit: the text spans what there is.
+      startMs = 0;
+      endMs = editDuration;
+    }
+    final TextItem item = TextItem(
+      id: '${DateTime.now().microsecondsSinceEpoch}',
+      text: content.trim(),
+      startMs: startMs,
+      endMs: endMs,
+      x: 0.5,
+      y: 0.5,
+      size: 1.0,
+      colorArgb: 0xFFFFFFFF,
+      bold: false,
+    );
+    setState(() {
+      _texts = <TextItem>[..._texts, item];
+      _selectedTextId = item.id;
+      _textOpen = true;
+    });
+    await _persistTexts();
+  }
+
+  /// Replaces the text overlay [id] with [update]'s result and
+  /// persists. Continuous gestures (the stage drag) pass
+  /// [persist] false and persist once at the end, so a drag does
+  /// not rewrite the store on every move event.
+  void _updateText(
+    String id,
+    TextItem Function(TextItem) update, {
+    bool persist = true,
+  }) {
+    setState(() {
+      _texts = <TextItem>[
+        for (final TextItem item in _texts)
+          item.id == id ? update(item) : item,
+      ];
+    });
+    if (persist) _persistTexts();
+  }
+
+  void _deleteSelectedText() {
+    final TextItem? selected = _selectedText;
+    if (selected == null) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _texts = _texts
+          .where((TextItem item) => item.id != selected.id)
+          .toList();
+      _selectedTextId = null;
+    });
+    _persistTexts();
+  }
+
+  Future<void> _editSelectedTextContent() async {
+    final TextItem? selected = _selectedText;
+    if (selected == null) return;
+    final String? content = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => _TextContentDialog(
+        title: 'Edit text',
+        initial: selected.text,
+      ),
+    );
+    if (content == null || !mounted) return;
+    final String trimmed = content.trim();
+    if (trimmed.isEmpty) {
+      _deleteSelectedText();
+      return;
+    }
+    _updateText(selected.id, (TextItem item) => item.copyWith(text: trimmed));
+  }
+
+  /// The swatches the text panel offers: white, black, silver,
+  /// and a few caption-friendly colours.
+  static const List<int> _textColors = <int>[
+    0xFFFFFFFF,
+    0xFF000000,
+    0xFFC0C0C0,
+    0xFFFFD60A,
+    0xFFFF453A,
+    0xFF32D74B,
+    0xFF64D2FF,
+    0xFFFF9F0A,
+  ];
+
+  /// The Text panel: Add button, and — when a text is selected —
+  /// its content, size, colour, bold, window and delete controls.
+  /// Position is edited on the stage itself (drag the text).
+  Widget _buildTextCard() {
+    final TextItem? selected = _selectedText;
+    final int editDuration = _editDurationMs;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        gradient: VydraColors.surfaceSheen,
+        borderRadius: VydraRadii.cardRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.text_fields,
+                size: 18,
+                color: VydraColors.silver,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Text',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _addText,
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('Add text'),
+              ),
+            ],
+          ),
+          if (selected == null)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'Add a text, then tap it on the video to edit it. '
+                'Drag it to move it.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            )
+          else ...<Widget>[
+            const SizedBox(height: 4),
+            InkWell(
+              onTap: _editSelectedTextContent,
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '“${selected.text}”',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          color: VydraColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                    const Icon(
+                      Icons.edit_outlined,
+                      size: 16,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Row(
+              children: <Widget>[
+                const SizedBox(
+                  width: 52,
+                  child: Text(
+                    'Size',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Slider(
+                    value: selected.size.clamp(0.5, 2.5).toDouble(),
+                    min: 0.5,
+                    max: 2.5,
+                    onChanged: (double value) => _updateText(
+                      selected.id,
+                      (TextItem item) => item.copyWith(size: value),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: <Widget>[
+                const SizedBox(
+                  width: 52,
+                  child: Text(
+                    'Colour',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ),
+                for (final int colorValue in _textColors)
+                  GestureDetector(
+                    onTap: () => _updateText(
+                      selected.id,
+                      (TextItem item) => item.copyWith(colorArgb: colorValue),
+                    ),
+                    child: Container(
+                      width: 24,
+                      height: 24,
+                      margin: const EdgeInsets.only(right: 6),
+                      decoration: BoxDecoration(
+                        color: Color(colorValue),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: selected.colorArgb == colorValue
+                              ? VydraColors.silver
+                              : VydraColors.border,
+                          width: selected.colorArgb == colorValue ? 2 : 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                const Spacer(),
+                GestureDetector(
+                  onTap: () => _updateText(
+                    selected.id,
+                    (TextItem item) => item.copyWith(bold: !item.bold),
+                  ),
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: selected.bold
+                          ? VydraColors.glassSelected
+                          : VydraColors.surfaceFrosted,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: VydraColors.border),
+                    ),
+                    child: const Icon(
+                      Icons.format_bold,
+                      size: 18,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: <Widget>[
+                const SizedBox(
+                  width: 52,
+                  child: Text(
+                    'From',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Slider(
+                    value: selected.startMs
+                        .clamp(0, editDuration)
+                        .toDouble(),
+                    min: 0,
+                    max: editDuration <= 0 ? 1 : editDuration.toDouble(),
+                    onChanged: (double value) {
+                      final int start = value.round();
+                      _updateText(
+                        selected.id,
+                        (TextItem item) => item.copyWith(
+                          startMs: start
+                              .clamp(
+                                0,
+                                item.endMs - 250 < 0
+                                    ? 0
+                                    : item.endMs - 250,
+                              )
+                              .toInt(),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                Text(
+                  _formatDuration(
+                    Duration(milliseconds: selected.startMs),
+                  ),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: <Widget>[
+                const SizedBox(
+                  width: 52,
+                  child: Text(
+                    'To',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Slider(
+                    value: selected.endMs.clamp(0, editDuration).toDouble(),
+                    min: 0,
+                    max: editDuration <= 0 ? 1 : editDuration.toDouble(),
+                    onChanged: (double value) {
+                      final int end = value.round();
+                      _updateText(
+                        selected.id,
+                        (TextItem item) => item.copyWith(
+                          endMs: end
+                              .clamp(
+                                item.startMs + 250 > editDuration
+                                    ? editDuration
+                                    : item.startMs + 250,
+                                editDuration,
+                              )
+                              .toInt(),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                Text(
+                  _formatDuration(
+                    Duration(milliseconds: selected.endMs),
+                  ),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: _deleteSelectedText,
+                icon: const Icon(Icons.delete_outline, size: 16),
+                label: const Text('Delete text'),
+                style: TextButton.styleFrom(
+                  foregroundColor: VydraColors.error,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -4360,6 +4891,17 @@ class _EditorScreenState extends State<EditorScreen> {
                 selected: _speedOpen,
                 onTap: _toggleSpeedPanel,
               )
+          else if (tool.name == 'Text Editor')
+            // The real Text tool (video projects only): its
+            // panel expands above the strip; the texts themselves
+            // are placed and dragged on the stage.
+            if (!widget.project.isPhoto)
+              _DockTile(
+                icon: Icons.text_fields,
+                label: 'Text',
+                selected: _textOpen,
+                onTap: _toggleTextPanel,
+              )
           else
             _toolTile(tool),
       ];
@@ -4811,6 +5353,120 @@ class _EditorScreenState extends State<EditorScreen> {
                       }
                       return Positioned.fill(
                         child: Stack(children: insets),
+                      );
+                    },
+                  ),
+                  // The text overlays, over the picture (and over
+                  // the PiP insets): the ones whose window holds
+                  // the playhead, centred at their (x, y) frame
+                  // fractions — the same centre anchor the export
+                  // uses. Tapping one selects it and opens its
+                  // panel; dragging moves it. While an export is
+                  // previewed the texts are IN the file already,
+                  // so the layer hides rather than doubling them.
+                  ValueListenableBuilder<VideoPlayerValue>(
+                    valueListenable: controller,
+                    builder: (
+                      BuildContext context,
+                      VideoPlayerValue value,
+                      Widget? child,
+                    ) {
+                      if (_previewingExport || _texts.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      final int editMs = _editPositionMs(
+                        value.position.inMilliseconds,
+                      );
+                      final List<TextItem> visible = _texts
+                          .where(
+                            (TextItem t) =>
+                                editMs >= t.startMs && editMs < t.endMs,
+                          )
+                          .toList();
+                      if (visible.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      return Positioned.fill(
+                        child: Stack(
+                          children: <Widget>[
+                            for (final TextItem item in visible)
+                              Positioned.fill(
+                                child: Align(
+                                  alignment: Alignment(
+                                    item.x * 2 - 1,
+                                    item.y * 2 - 1,
+                                  ),
+                                  child: GestureDetector(
+                                    onTap: () {
+                                      setState(() {
+                                        _selectedTextId = item.id;
+                                        _textOpen = true;
+                                        _trimOpen = false;
+                                        _speedOpen = false;
+                                      });
+                                    },
+                                    onPanUpdate: (
+                                      DragUpdateDetails details,
+                                    ) {
+                                      _updateText(
+                                        item.id,
+                                        (TextItem t) => t.copyWith(
+                                          x: (t.x +
+                                                  details.delta.dx /
+                                                      constraints.maxWidth)
+                                              .clamp(0.0, 1.0)
+                                              .toDouble(),
+                                          y: (t.y +
+                                                  details.delta.dy /
+                                                      constraints.maxHeight)
+                                              .clamp(0.0, 1.0)
+                                              .toDouble(),
+                                        ),
+                                        persist: false,
+                                      );
+                                    },
+                                    onPanEnd: (_) => _persistTexts(),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        border: Border.all(
+                                          color:
+                                              _selectedTextId == item.id
+                                                  ? VydraColors.silver
+                                                  : Colors.transparent,
+                                          width: 1,
+                                        ),
+                                        borderRadius:
+                                            BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        item.text,
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          fontSize: item.size *
+                                              constraints.maxHeight *
+                                              0.07,
+                                          color: Color(item.colorArgb),
+                                          fontWeight: item.bold
+                                              ? FontWeight.bold
+                                              : FontWeight.normal,
+                                          shadows: const <Shadow>[
+                                            Shadow(
+                                              color: Color(0x8A000000),
+                                              blurRadius: 4,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       );
                     },
                   ),
