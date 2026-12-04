@@ -3583,11 +3583,14 @@ class _EditorScreenState extends State<EditorScreen> {
                   borderRadius: BorderRadius.circular(24),
                   border: Border.all(color: VydraColors.border),
                 ),
-                // Height fit, worst case tile: 34 icon + 4 gap +
-                // two-line label (2 x 9.5 x 1.1 = 20.9) + 6 tile
-                // padding = 64.9, inside 84 - 16 ListView padding
-                // = 68 — ~3px of slack, so the compact strip keeps
-                // the old strip's no-clipped-labels guarantee.
+                // Height fit, worst case tile: 28 icon + 3 gap +
+                // two-line label (2 x 9 x 1.1 = 19.8) + 4 tile
+                // padding = 54.8, inside 68 - 10 ListView padding
+                // = 58 — ~3px of slack, so the strip keeps its
+                // no-clipped-labels guarantee while reading
+                // clearly smaller than the ~79px tab bar beneath
+                // it (visual hierarchy: the strip is the child
+                // panel, the tab bar the mother panel).
                 //
                 // The tab swap animates INSIDE the strip only: a
                 // short fade between the two tile rows. Three
@@ -3605,7 +3608,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 // offset 0, every time. Nothing outside the strip
                 // animates on a tab change (see the body builder).
                 child: SizedBox(
-                  height: 84,
+                  height: 68,
                   child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 180),
                     switchInCurve: Curves.easeOut,
@@ -3634,7 +3637,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       key: ValueKey<int>(_tab),
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 8),
+                          horizontal: 7, vertical: 5),
                       children: _stripTiles(),
                     ),
                   ),
@@ -4661,7 +4664,7 @@ class _ExportCard extends StatelessWidget {
 }
 
 /// One compact tile in the tools strip: icon in a soft square over
-/// a small label, ~56px wide, in a horizontally scrolling row. The
+/// a small label, ~50px wide, in a horizontally scrolling row. The
 /// selected tile (Trim, while its sliders are expanded) takes the
 /// accent — the design system's "active tool" moment. Premium tools
 /// wear a tiny silver "Pass" tag on the icon square's corner.
@@ -4683,18 +4686,18 @@ class _DockTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Widget iconBox = Container(
-      width: 34,
-      height: 34,
+      width: 28,
+      height: 28,
       decoration: BoxDecoration(
         color: selected || premium
             ? VydraColors.accentSoft
             : VydraColors.surfaceFrosted,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(9),
         border: Border.all(color: VydraColors.border),
       ),
       child: Icon(
         icon,
-        size: 17,
+        size: 14,
         color: selected
             ? VydraColors.accent
             : premium
@@ -4706,8 +4709,8 @@ class _DockTile extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        width: 56,
-        padding: const EdgeInsets.symmetric(vertical: 3),
+        width: 50,
+        padding: const EdgeInsets.symmetric(vertical: 2),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -4743,14 +4746,14 @@ class _DockTile extends StatelessWidget {
               )
             else
               iconBox,
-            const SizedBox(height: 4),
+            const SizedBox(height: 3),
             Text(
               label,
               maxLines: 2,
               textAlign: TextAlign.center,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 9.5,
+                fontSize: 9,
                 height: 1.1,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                 color: selected
