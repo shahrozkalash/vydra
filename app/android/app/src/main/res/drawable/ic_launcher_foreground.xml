@@ -1,20 +1,85 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Launcher foreground: the full "Vydra" wordmark, drawn as monoline
-     stroke letterforms (vector drawables have no text element) in flat
-     chrome-silver — stroke gradients are not reliably applied by
-     VectorDrawable, so the brief's flat-silver fallback is used.
-     Baseline y=64, cap top y=44, x-height y=52, descender to ~73;
-     ink spans x 24-82.5, inside the adaptive-icon safe zone. -->
+<!-- Launcher foreground: the full "Vydra" wordmark as BOLD FILLED
+     letterforms (Liberation Sans Bold outlines, extracted with fontTools
+     by icon_source/make_icon.py) filled with a vertical chrome gradient
+     (light #F5F5F7 at top to #7A7A80 at bottom) on the glossy black
+     #0A0A0A background. Ink spans x 21.6-86.4,
+     y 43.1-64.9 of the 108 viewport: inside the
+     adaptive-icon safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#D9D9DE"
-        android:strokeWidth="4.2"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M24,44 L29.5,64 L35,44 M37.5,52 L42.8,61 M47.5,52 L42.8,61 L41.2,69.5 Q40.6,73.6 37.6,72.8 M61,44 L61,64 M61,53.2 C58.5,51.2 54.5,51.2 52.6,54.2 C50.8,57 50.8,59.5 52.6,61.8 C54.5,64.3 58.5,64.3 61,62.2 M63.5,52 L63.5,64 M63.5,58 C64,53 67.5,51.5 70.5,52.3 M82.5,52 L82.5,64 M82.2,54.8 C80.2,51.8 75,51.8 73.9,56.8 C73,61.8 76.8,64.6 79.8,63.8 C81,63.4 82,62.6 82.4,61.6"/>
+    <path android:pathData="M30.9 60H27.5L21.6 44H25.1L28.4 54.3Q28.7 55.3 29.3 57.3L29.5 56.3L30.1 54.3L33.4 44H36.8Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="43.1"
+                android:endX="54"
+                android:endY="64.9">
+              <item android:offset="0.0" android:color="#F5F5F7"/>
+              <item android:offset="0.5" android:color="#C7C7CC"/>
+              <item android:offset="1.0" android:color="#7A7A80"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M40.2 64.9Q39.1 64.9 38.2 64.7V62.4Q38.8 62.5 39.3 62.5Q40 62.5 40.4 62.3Q40.9 62.1 41.2 61.6Q41.6 61.1 42 59.9L37.2 47.7H40.6L42.5 53.5Q42.9 54.7 43.6 57.3L43.9 56.2L44.7 53.5L46.5 47.7H49.8L45 60.7Q44 63 42.9 64Q41.9 64.9 40.2 64.9Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="43.1"
+                android:endX="54"
+                android:endY="64.9">
+              <item android:offset="0.0" android:color="#F5F5F7"/>
+              <item android:offset="0.5" android:color="#C7C7CC"/>
+              <item android:offset="1.0" android:color="#7A7A80"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M59.6 60Q59.5 59.9 59.5 59.2Q59.4 58.5 59.4 58H59.4Q58.3 60.3 55.4 60.3Q53.3 60.3 52.1 58.6Q50.9 56.9 50.9 53.9Q50.9 50.8 52.2 49.1Q53.4 47.5 55.7 47.5Q57 47.5 57.9 48Q58.9 48.6 59.4 49.7H59.4L59.4 47.6V43.1H62.6V57.3Q62.6 58.5 62.7 60ZM59.4 53.8Q59.4 51.8 58.8 50.7Q58.1 49.7 56.8 49.7Q55.5 49.7 54.9 50.7Q54.3 51.7 54.3 53.9Q54.3 58.1 56.8 58.1Q58 58.1 58.7 57Q59.4 55.9 59.4 53.8Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="43.1"
+                android:endX="54"
+                android:endY="64.9">
+              <item android:offset="0.0" android:color="#F5F5F7"/>
+              <item android:offset="0.5" android:color="#C7C7CC"/>
+              <item android:offset="1.0" android:color="#7A7A80"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M65.8 60V50.6Q65.8 49.6 65.8 48.9Q65.8 48.2 65.7 47.7H68.8Q68.8 47.9 68.9 49Q68.9 50 68.9 50.3H69Q69.5 49 69.8 48.5Q70.2 48 70.7 47.7Q71.2 47.5 71.9 47.5Q72.6 47.5 72.9 47.6V50.3Q72.2 50.1 71.6 50.1Q70.4 50.1 69.7 51.1Q69 52.1 69 54V60Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="43.1"
+                android:endX="54"
+                android:endY="64.9">
+              <item android:offset="0.0" android:color="#F5F5F7"/>
+              <item android:offset="0.5" android:color="#C7C7CC"/>
+              <item android:offset="1.0" android:color="#7A7A80"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M77.8 60.3Q76 60.3 75 59.3Q74 58.3 74 56.5Q74 54.6 75.2 53.6Q76.5 52.6 78.8 52.6L81.5 52.6V51.9Q81.5 50.7 81.1 50.1Q80.6 49.6 79.7 49.6Q78.8 49.6 78.4 50Q78 50.4 77.9 51.3L74.5 51.1Q74.8 49.3 76.2 48.4Q77.5 47.5 79.8 47.5Q82.2 47.5 83.4 48.6Q84.7 49.8 84.7 51.9V56.4Q84.7 57.4 84.9 57.8Q85.1 58.2 85.7 58.2Q86.1 58.2 86.4 58.1V59.9Q86.1 59.9 85.9 60Q85.7 60.1 85.4 60.1Q85.2 60.1 84.9 60.1Q84.7 60.2 84.4 60.2Q83.1 60.2 82.6 59.6Q82 59 81.9 57.8H81.8Q80.5 60.3 77.8 60.3ZM81.5 54.3 79.8 54.3Q78.7 54.4 78.3 54.6Q77.8 54.8 77.5 55.2Q77.3 55.6 77.3 56.3Q77.3 57.2 77.7 57.6Q78.1 58 78.8 58Q79.5 58 80.2 57.6Q80.8 57.2 81.1 56.5Q81.5 55.8 81.5 55Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="43.1"
+                android:endX="54"
+                android:endY="64.9">
+              <item android:offset="0.0" android:color="#F5F5F7"/>
+              <item android:offset="0.5" android:color="#C7C7CC"/>
+              <item android:offset="1.0" android:color="#7A7A80"/>
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>
