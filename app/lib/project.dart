@@ -38,6 +38,8 @@ class EditClip {
     required this.startMs,
     required this.endMs,
     this.speed = 1.0,
+    this.reversedPath,
+    this.reversedNoAudio = false,
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -48,6 +50,10 @@ class EditClip {
       // Projects saved before per-clip speed existed have no
       // 'speed' key: they load at normal speed.
       speed: (json['speed'] as num?)?.toDouble() ?? 1.0,
+      // Projects saved before reverse existed have no
+      // 'reversedPath' key: the clip plays forward.
+      reversedPath: json['reversedPath'] as String?,
+      reversedNoAudio: json['reversedNoAudio'] as bool? ?? false,
     );
   }
 
@@ -62,6 +68,47 @@ class EditClip {
   /// mapping, splits, export) must use [editDurationMs], never
   /// [durationMs].
   final double speed;
+
+  /// The pre-rendered REVERSED file for this clip's span, when
+  /// the user reversed the clip: a derived MP4 (native
+  /// `reverseClip` pass) holding exactly [startMs, endMs) of the
+  /// source played backwards. While set, the clip's EFFECTIVE
+  /// source is this file and its effective range is the file's
+  /// own [0, durationMs) — see [effectiveSourcePath],
+  /// [effectiveStartMs], [effectiveEndMs]. The original
+  /// [sourcePath] / [startMs] / [endMs] stay the clip's identity:
+  /// trimming the clip clears this (the derived file no longer
+  /// matches the range), and un-reversing just clears it too.
+  final String? reversedPath;
+
+  /// True when [reversedPath] carries NO audio: the source span
+  /// had no audio track, or its audio could not be reversed and
+  /// the native pass fell back to a video-only file (reported by
+  /// the pass, never hidden). The Speed & Reverse panel says so
+  /// while the clip is reversed.
+  final bool reversedNoAudio;
+
+  bool get isReversed => reversedPath != null;
+
+  /// The file the preview and the export must actually read:
+  /// the derived reversed file while reversed, else the source.
+  String get effectiveSourcePath => reversedPath ?? sourcePath;
+
+  /// The clip's in-point on its EFFECTIVE source's clock: 0 for
+  /// a reversed clip (the derived file starts at the span), else
+  /// [startMs].
+  int get effectiveStartMs => isReversed ? 0 : startMs;
+
+  /// The clip's out-point on its EFFECTIVE source's clock: the
+  /// span length for a reversed clip (the derived file is exactly
+  /// the span long), else [endMs].
+  int get effectiveEndMs => isReversed ? durationMs : endMs;
+
+  /// Maps a position on the clip's ORIGINAL source clock to the
+  /// effective source's clock (identity unless reversed).
+  int toEffectiveMs(int originalMs) => isReversed
+      ? (originalMs - startMs).clamp(0, durationMs).toInt()
+      : originalMs;
 
   /// The clip's span on its own source clock.
   int get durationMs => endMs - startMs;
@@ -79,12 +126,20 @@ class EditClip {
     int? startMs,
     int? endMs,
     double? speed,
+    String? reversedPath,
+    bool? reversedNoAudio,
+    bool clearReversedPath = false,
   }) {
     return EditClip(
       sourcePath: sourcePath ?? this.sourcePath,
       startMs: startMs ?? this.startMs,
       endMs: endMs ?? this.endMs,
       speed: speed ?? this.speed,
+      reversedPath:
+          clearReversedPath ? null : (reversedPath ?? this.reversedPath),
+      reversedNoAudio: clearReversedPath
+          ? false
+          : (reversedNoAudio ?? this.reversedNoAudio),
     );
   }
 
@@ -97,6 +152,11 @@ class EditClip {
       // files stay byte-stable and the key's absence keeps its
       // "pre-speed project" meaning.
       if (speed != 1.0) 'speed': speed,
+      // The reverse keys follow the same rule: written only
+      // while the clip is reversed.
+      if (reversedPath != null) 'reversedPath': reversedPath,
+      if (reversedPath != null && reversedNoAudio)
+        'reversedNoAudio': true,
     };
   }
 }
@@ -107,7 +167,9 @@ class EditClip {
 /// edit's clock; it plays the source range starting at [sourceInMs]
 /// for [durationMs]. Unlike V1 clips these tracks may have gaps
 /// (and overlaps are the user's business — later clips win the
-/// preview, and neither track is exported yet; see the editor).
+/// preview). Both kinds export: audio tracks mix in through the
+/// Media3 composition, overlay videos through the native
+/// composite pass after the main export (see the editor).
 class OverlayClip {
   const OverlayClip({
     required this.sourcePath,

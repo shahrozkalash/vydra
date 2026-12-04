@@ -32,8 +32,10 @@ void main() {
 /// played back to back across controller swaps and exported as one
 /// joined file — plus repeatable extra tracks (overlay video tracks
 /// V2, V3, …, previewed as picture-in-picture, and extra audio tracks
-/// A2, A3, …), which preview live but are
-/// not exported yet. Projects come in two kinds —
+/// A2, A3, …), which all export: audio tracks through the Media3
+/// composition, overlay videos through the native composite pass.
+/// Per-clip speed and reverse (a native pre-render) round out the
+/// Edit tab. Projects come in two kinds —
 /// video, and photo (a single still: import and framed display for now;
 /// photo tools land later). The remaining tools stay placeholders
 /// for later M2 slices, M3 and M4.
@@ -1071,6 +1073,13 @@ class _EditorScreenState extends State<EditorScreen> {
   int? _exportedSizeBytes;
   String? _exportError;
 
+  /// Reverse render state (Speed & Reverse panel): true while
+  /// the native reverse pass renders the panel's target clip,
+  /// with the last progress fraction it reported.
+  bool _reversing = false;
+  double? _reverseProgress;
+  StreamSubscription<Map<Object?, Object?>>? _reverseSub;
+
   /// True while the preview shows the exported file instead of the
   /// source clip.
   bool _previewingExport = false;
@@ -1166,9 +1175,17 @@ class _EditorScreenState extends State<EditorScreen> {
     if (clips != null) {
       final List<EditClip> healedClips = <EditClip>[];
       for (final EditClip clip in clips) {
-        healedClips.add(
-          clip.copyWith(sourcePath: await heal(clip.sourcePath)),
-        );
+        EditClip healedClip =
+            clip.copyWith(sourcePath: await heal(clip.sourcePath));
+        final String? reversed = clip.reversedPath;
+        if (reversed != null) {
+          // The derived reversed file is born in the app cache,
+          // which Android may purge: copy it into the media
+          // directory too, so a reversed clip survives cleanups.
+          healedClip =
+              healedClip.copyWith(reversedPath: await heal(reversed));
+        }
+        healedClips.add(healedClip);
       }
       project.clips = healedClips;
     }
@@ -1228,6 +1245,7 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   void dispose() {
     _progressSub?.cancel();
+    _reverseSub?.cancel();
     _controller?.dispose();
     for (final _TrackPlayer player in <_TrackPlayer>[
       ..._vPlayers,
@@ -1308,6 +1326,13 @@ class _EditorScreenState extends State<EditorScreen> {
       final double rate = _clips.first.speed;
       await controller.setPlaybackSpeed(rate > 0 ? rate : 1.0);
     }
+    if (!isExport && _clips.isNotEmpty && _clips.first.isReversed) {
+      // The controller above holds the ORIGINAL source; a
+      // reversed first clip must show its derived file instead,
+      // so swap to the clip load (which reads the effective
+      // source).
+      await _loadClipAt(0, _clips.first.startMs);
+    }
   }
 
   /// Loads the preview player for `_clips[index]`, positioned at
@@ -1324,7 +1349,11 @@ class _EditorScreenState extends State<EditorScreen> {
     if (index < 0 || index >= _clips.length || _swappingClip) return;
     _swappingClip = true;
     final EditClip clip = _clips[index];
-    final File file = File(clip.sourcePath);
+    // The file read is the clip's EFFECTIVE source (the derived
+    // reversed file while reversed); [sourcePositionMs] is on
+    // the clip's ORIGINAL source clock and is converted to the
+    // effective clock at the seek below.
+    final File file = File(clip.effectiveSourcePath);
     if (!await file.exists()) {
       _swappingClip = false;
       if (!mounted) return;
@@ -1356,13 +1385,20 @@ class _EditorScreenState extends State<EditorScreen> {
     // export's Media3 speed processor pitch-corrects instead;
     // timing is identical either way).
     await controller.setPlaybackSpeed(clip.speed > 0 ? clip.speed : 1.0);
-    _sourceDurations[clip.sourcePath] =
+    // Durations and sizes are recorded under the EFFECTIVE path:
+    // a reversed clip's controller measures the derived file
+    // (span-long, possibly downscaled), which must not pollute
+    // the original source's probed values that trim clamping
+    // reads.
+    _sourceDurations[clip.effectiveSourcePath] =
         controller.value.duration.inMilliseconds;
-    _sourceSizes[clip.sourcePath] = controller.value.size;
-    await controller.seekTo(Duration(milliseconds: sourcePositionMs));
+    _sourceSizes[clip.effectiveSourcePath] = controller.value.size;
+    await controller.seekTo(
+      Duration(milliseconds: clip.toEffectiveMs(sourcePositionMs)),
+    );
     final VideoPlayerController? old = _controller;
     _controller = controller;
-    _loadedSourcePath = clip.sourcePath;
+    _loadedSourcePath = clip.effectiveSourcePath;
     _currentClipIndex = index;
     await old?.dispose();
     _swappingClip = false;
@@ -1583,7 +1619,10 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final EditClip clip = _clips[_currentClipIndex];
     final double rate = clip.speed > 0 ? clip.speed : 1.0;
-    final int intoClip = ((sourcePositionMs - clip.startMs) / rate)
+    // [sourcePositionMs] is the controller's position, which runs
+    // on the EFFECTIVE source's clock (0-based for a reversed
+    // clip's derived file).
+    final int intoClip = ((sourcePositionMs - clip.effectiveStartMs) / rate)
         .round()
         .clamp(0, clip.editDurationMs)
         .toInt();
@@ -1620,10 +1659,16 @@ class _EditorScreenState extends State<EditorScreen> {
     if (!value.isInitialized) return;
     _syncOverlayPlayers();
     if (!value.isPlaying) return;
+    // The controller's position runs on the EFFECTIVE source's
+    // clock, so the bounds are the effective in/out points (for
+    // a reversed clip: 0 and the span length).
     final int positionMs = value.position.inMilliseconds;
     final EditClip clip = _clips[_currentClipIndex];
-    if (positionMs >= clip.startMs && positionMs < clip.endMs) return;
-    if (positionMs >= clip.endMs) {
+    if (positionMs >= clip.effectiveStartMs &&
+        positionMs < clip.effectiveEndMs) {
+      return;
+    }
+    if (positionMs >= clip.effectiveEndMs) {
       if (_currentClipIndex < _clips.length - 1) {
         final int next = _currentClipIndex + 1;
         _loadClipAt(next, _clips[next].startMs, playAfter: true);
@@ -1631,7 +1676,9 @@ class _EditorScreenState extends State<EditorScreen> {
         controller.pause();
         _syncOverlayPlayers();
         if (_currentClipIndex == 0) {
-          controller.seekTo(Duration(milliseconds: clip.startMs));
+          controller.seekTo(
+            Duration(milliseconds: clip.effectiveStartMs),
+          );
         } else {
           _loadClipAt(0, _clips[0].startMs);
         }
@@ -1640,7 +1687,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     // Parked before the current clip's in-point (a fresh load or a
     // trim drag can leave it there): nudge into the kept range.
-    controller.seekTo(Duration(milliseconds: clip.startMs));
+    controller.seekTo(Duration(milliseconds: clip.effectiveStartMs));
   }
 
   // ------------------------------------------------------------------
@@ -2104,15 +2151,19 @@ class _EditorScreenState extends State<EditorScreen> {
     // restarts the whole edit from the first clip.
     if (!_previewingExport && _clips.isNotEmpty) {
       final EditClip clip = _clips[_currentClipIndex];
+      // The controller's clock is the EFFECTIVE source's clock.
       final int positionMs = controller.value.position.inMilliseconds;
-      if (positionMs < clip.startMs || positionMs >= clip.endMs) {
+      if (positionMs < clip.effectiveStartMs ||
+          positionMs >= clip.effectiveEndMs) {
         final bool atEditEnd = _currentClipIndex == _clips.length - 1 &&
-            positionMs >= clip.endMs;
+            positionMs >= clip.effectiveEndMs;
         if (atEditEnd) {
           _loadClipAt(0, _clips[0].startMs, playAfter: true);
           return;
         }
-        controller.seekTo(Duration(milliseconds: clip.startMs));
+        controller.seekTo(
+          Duration(milliseconds: clip.effectiveStartMs),
+        );
       }
       controller.play();
       _syncOverlayPlayers();
@@ -2162,6 +2213,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_clips.length != 1) return false;
     final EditClip only = _clips.first;
     if (only.startMs > 0) return true;
+    if (only.isReversed) return true;
     final int? sourceDuration = _sourceDurationOf(only.sourcePath);
     return sourceDuration != null && only.endMs < sourceDuration;
   }
@@ -2175,6 +2227,10 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_clips.isEmpty) return;
     final int targetIndex = _validSelectedClip ?? 0;
     final EditClip target = _clips[targetIndex];
+    // Trimming a REVERSED clip un-reverses it: the derived file
+    // spans the old range exactly, so any range change clears
+    // the reverse (the clip can be re-reversed afterwards).
+    final bool wasReversed = target.isReversed;
     final double upper = (target.endMs - _minSegmentMs).toDouble();
     final double clamped =
         value.clamp(0.0, upper < 0 ? 0.0 : upper).toDouble();
@@ -2182,14 +2238,23 @@ class _EditorScreenState extends State<EditorScreen> {
       _clips = <EditClip>[
         for (int i = 0; i < _clips.length; i++)
           i == targetIndex
-              ? target.copyWith(startMs: clamped.round())
+              ? target.copyWith(
+                  startMs: clamped.round(),
+                  clearReversedPath: true,
+                )
               : _clips[i],
       ];
     });
     // The preview follows the start handle when the edited clip
-    // is the one on screen, so the cut point is visible.
+    // is the one on screen, so the cut point is visible. A clip
+    // that was reversed reloads from its original source (the
+    // controller still holds the derived file).
     if (targetIndex == _currentClipIndex && !_previewingExport) {
-      _controller?.seekTo(Duration(milliseconds: clamped.round()));
+      if (wasReversed) {
+        _loadClipAt(targetIndex, clamped.round());
+      } else {
+        _controller?.seekTo(Duration(milliseconds: clamped.round()));
+      }
     }
   }
 
@@ -2201,6 +2266,9 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_clips.isEmpty) return;
     final int targetIndex = _validSelectedClip ?? _clips.length - 1;
     final EditClip target = _clips[targetIndex];
+    // Same rule as the start handle: a range change clears a
+    // reverse (see _onTrimStartChanged).
+    final bool wasReversed = target.isReversed;
     final double lower = (target.startMs + _minSegmentMs).toDouble();
     final int? sourceDuration = _sourceDurationOf(target.sourcePath);
     final double upper =
@@ -2211,10 +2279,18 @@ class _EditorScreenState extends State<EditorScreen> {
       _clips = <EditClip>[
         for (int i = 0; i < _clips.length; i++)
           i == targetIndex
-              ? target.copyWith(endMs: clamped.round())
+              ? target.copyWith(
+                  endMs: clamped.round(),
+                  clearReversedPath: true,
+                )
               : _clips[i],
       ];
     });
+    if (wasReversed &&
+        targetIndex == _currentClipIndex &&
+        !_previewingExport) {
+      _loadClipAt(targetIndex, target.startMs);
+    }
   }
 
   /// The selected V1 clip's index when the selection is still
@@ -2325,7 +2401,14 @@ class _EditorScreenState extends State<EditorScreen> {
       ];
     });
     if (selected == _currentClipIndex) {
-      _controller?.seekTo(Duration.zero);
+      if (clip.isReversed) {
+        // Reset un-reverses (the fresh clip above carries no
+        // reversedPath): reload the original source, since the
+        // controller still holds the derived file.
+        await _loadClipAt(selected, 0);
+      } else {
+        _controller?.seekTo(Duration.zero);
+      }
     }
     await _persistClips();
   }
@@ -2351,6 +2434,17 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     if (_clips.isEmpty) return;
+    if (_clips[_currentClipIndex].isReversed) {
+      // A reversed clip's halves would each need their own
+      // derived file; rather than fake the split, refuse it
+      // honestly — un-reversing restores splitting.
+      _showSnack(
+        context,
+        'Un-reverse the clip to split it — a reversed clip '
+        'cannot be split',
+      );
+      return;
+    }
     final int positionMs = _controller!.value.position.inMilliseconds;
     final EditClip clip = _clips[_currentClipIndex];
     if (positionMs > clip.startMs + _minSegmentMs &&
@@ -2494,6 +2588,11 @@ class _EditorScreenState extends State<EditorScreen> {
         _selectedClip = null;
         _selectedOverlay = null;
       });
+      // Persist BEFORE any reload: _loadVideo rebuilds the clip
+      // list from the project, so the reset form must already be
+      // the saved form (this also drops a reversed first clip's
+      // derived file from the model before the source reloads).
+      await _persistClips();
       if (needsReload) {
         await _loadVideo(source);
       } else {
@@ -2501,6 +2600,9 @@ class _EditorScreenState extends State<EditorScreen> {
         _controller?.seekTo(Duration.zero);
       }
     } else {
+      final bool currentWasReversed =
+          _currentClipIndex < _clips.length &&
+              _clips[_currentClipIndex].isReversed;
       setState(() {
         _clips = _clips
             .map(
@@ -2515,6 +2617,14 @@ class _EditorScreenState extends State<EditorScreen> {
         _selectedClip = null;
         _selectedOverlay = null;
       });
+      if (currentWasReversed) {
+        // The widened clips carry no reverse: reload the current
+        // clip from its original source.
+        await _loadClipAt(
+          _currentClipIndex,
+          _clips[_currentClipIndex].startMs,
+        );
+      }
     }
     await _persistClips();
   }
@@ -2556,12 +2666,16 @@ class _EditorScreenState extends State<EditorScreen> {
   /// documents/exports/<projectId>.mp4.
   ///
   /// Routing is consistent: an untouched single clip (one clip,
-  /// full source range) is a plain export with no edit keys, which
-  /// every platform honours; ANY real edit goes out as a clips
-  /// export (one clipped item per clip, each from its own source,
-  /// concatenated). The extra tracks (overlay video and
-  /// extra audio) are NOT part of the export yet — the Export
-  /// card says so whenever any of them holds clips.
+  /// full source range, not reversed) is a plain export with no
+  /// edit keys, which every platform honours; ANY real edit goes
+  /// out as a clips export (one clipped item per clip, each from
+  /// its own EFFECTIVE source — a reversed clip contributes its
+  /// derived file — concatenated). Extra audio tracks mix into
+  /// the same Media3 composition. When overlay VIDEO tracks hold
+  /// clips (Android), the Media3 export renders to an intermediate
+  /// file and the native composite pass draws the overlays into
+  /// the final file — the two passes share the one progress bar
+  /// (export 0–70%, composite 70–100%).
   Future<void> _exportTrimmed() async {
     final String? sourcePath = widget.project.sourceVideoPath;
     final VideoPlayerController? controller = _controller;
@@ -2580,17 +2694,25 @@ class _EditorScreenState extends State<EditorScreen> {
       _exportProgress = null;
       _exportError = null;
     });
+    // The pass-1 intermediate (overlay exports only), declared
+    // out here so the finally block can always clean it up.
+    String? intermediatePath;
     try {
       final Directory docs = await getApplicationDocumentsDirectory();
       final Directory outDir = Directory('${docs.path}/exports');
       await outDir.create(recursive: true);
-      final String outputPath = '${outDir.path}/${widget.project.id}.mp4';
+      final String finalOutputPath =
+          '${outDir.path}/${widget.project.id}.mp4';
       // The frame comes from the FIRST clip: the profile matches
       // its size (probed when it was added or loaded), and the
       // engine scales any later, differently-sized clips to fit.
+      // A reversed first clip exports its derived file, so the
+      // derived file's size wins when known.
       final EditClip firstClip = _clips.first;
       final Size profileSize =
-          _sourceSizes[firstClip.sourcePath] ?? active.value.size;
+          _sourceSizes[firstClip.effectiveSourcePath] ??
+              _sourceSizes[firstClip.sourcePath] ??
+              active.value.size;
       final int? firstSourceDuration =
           _sourceDurationOf(firstClip.sourcePath);
       // The text overlays for the export, clamped to the edit's
@@ -2650,8 +2772,33 @@ class _EditorScreenState extends State<EditorScreen> {
               ],
             ),
       ];
+      // The overlay VIDEO entries for the composite pass: every
+      // V-track entry that starts inside the edit, lowest track
+      // first (the composite draws in list order, so the highest
+      // track ends up on top — the preview's stacking). Android
+      // only: on iOS the pass does not exist and overlays stay
+      // preview-only, as the Export card says there.
+      final List<({OverlayClip entry, int track})> overlayEntries =
+          <({OverlayClip entry, int track})>[];
+      if (Platform.isAndroid) {
+        for (int t = 0; t < _vTracks.length; t++) {
+          for (final OverlayClip e in _vTracks[t]) {
+            if (e.startOffsetMs < editDuration) {
+              overlayEntries.add((entry: e, track: t));
+            }
+          }
+        }
+      }
+      final bool compositeNeeded = overlayEntries.isNotEmpty;
+      // With overlays, pass 1 renders the intermediate; the
+      // composite pass writes the final path.
+      final String outputPath = compositeNeeded
+          ? '${outDir.path}/${widget.project.id}.base.mp4'
+          : finalOutputPath;
+      if (compositeNeeded) intermediatePath = outputPath;
       final bool untouchedSingle = _clips.length == 1 &&
           firstClip.startMs == 0 &&
+          firstClip.reversedPath == null &&
           firstClip.speed == 1.0 &&
           exportTexts.isEmpty &&
           exportAudioTracks.isEmpty &&
@@ -2664,7 +2811,7 @@ class _EditorScreenState extends State<EditorScreen> {
       final ({int width, int height})? presetFrame =
           _presetFrames[widget.project.exportPreset];
       final ExportConfig config = ExportConfig(
-        inputPath: firstClip.sourcePath,
+        inputPath: firstClip.effectiveSourcePath,
         outputPath: outputPath,
         profile: _profileForSource(
           presetFrame == null
@@ -2681,9 +2828,12 @@ class _EditorScreenState extends State<EditorScreen> {
             : _clips
                 .map<ExportClip>(
                   (EditClip c) => ExportClip(
-                    sourcePath: c.sourcePath,
-                    start: Duration(milliseconds: c.startMs),
-                    end: Duration(milliseconds: c.endMs),
+                    // The EFFECTIVE source and range: a reversed
+                    // clip exports its derived file, whose own
+                    // clock is the span, 0-based.
+                    sourcePath: c.effectiveSourcePath,
+                    start: Duration(milliseconds: c.effectiveStartMs),
+                    end: Duration(milliseconds: c.effectiveEndMs),
                     speed: c.speed,
                   ),
                 )
@@ -2694,26 +2844,96 @@ class _EditorScreenState extends State<EditorScreen> {
         // muted project exports with no audio track.
         muteAudio: widget.project.muted,
       );
+      // The composite pass's overlay specs, in the FINAL file's
+      // pixels, mirroring the preview's geometry exactly: each
+      // inset is 35% of the frame width, its height follows the
+      // overlay's own aspect, and it sits in the bottom-right
+      // corner stepped 10px + 12px per track index from the
+      // corner — the same numbers _buildPreviewContent uses.
+      final List<CompositeOverlay> compositeSpecs =
+          <CompositeOverlay>[];
+      if (compositeNeeded) {
+        final int baseW = presetFrame?.width ?? config.profile.width;
+        final int baseH = presetFrame?.height ?? config.profile.height;
+        for (final ({OverlayClip entry, int track}) item
+            in overlayEntries) {
+          Size? size = _sourceSizes[item.entry.sourcePath];
+          if (size == null) {
+            final ({int durationMs, Size size})? probe =
+                await _probeFile(item.entry.sourcePath);
+            size = probe?.size;
+          }
+          final double aspect =
+              (size != null && size.height > 0)
+                  ? size.width / size.height
+                  : 16 / 9;
+          final double w = baseW * 0.35;
+          final double h = w / aspect;
+          final double margin = 10.0 + item.track * 12;
+          final int clampedDuration =
+              item.entry.startOffsetMs + item.entry.durationMs >
+                      editDuration
+                  ? editDuration - item.entry.startOffsetMs
+                  : item.entry.durationMs;
+          compositeSpecs.add(
+            CompositeOverlay(
+              sourcePath: item.entry.sourcePath,
+              startOffset:
+                  Duration(milliseconds: item.entry.startOffsetMs),
+              duration: Duration(milliseconds: clampedDuration),
+              sourceIn: Duration(milliseconds: item.entry.sourceInMs),
+              x: baseW - w - margin,
+              y: baseH - h - margin,
+              width: w,
+              height: h,
+            ),
+          );
+        }
+      }
       _progressSub = _exporter.progressEvents.listen(
         (Map<Object?, Object?> event) {
           final Object? progress = event['progress'];
-          if (progress is num && mounted) {
-            setState(() {
-              _exportProgress = progress.toDouble();
-            });
-          }
+          if (progress is! num || !mounted) return;
+          final double p = progress.toDouble();
+          setState(() {
+            // One bar for both passes when overlays composite:
+            // the Media3 export (its events carry no phase) fills
+            // 0–70%, the composite pass (phase 'composite') fills
+            // 70–100%.
+            if (event['phase'] == 'composite') {
+              _exportProgress = 0.7 + 0.3 * p;
+            } else if (compositeNeeded) {
+              _exportProgress = 0.7 * p;
+            } else {
+              _exportProgress = p;
+            }
+          });
         },
         onError: (Object _) {},
       );
       final ExportResult result = await _exporter.export(config);
-      final File outFile = File(result.outputPath);
+      String exportedPath = result.outputPath;
+      if (compositeNeeded) {
+        // Pass 2: the native composite draws the overlay videos
+        // into the final file; the base's audio (already mixed
+        // by pass 1) is copied through untouched.
+        await MobileVideoNative.compositeOverlays(
+          basePath: result.outputPath,
+          outputPath: finalOutputPath,
+          overlays: compositeSpecs,
+          operationId:
+              'cmp-${DateTime.now().microsecondsSinceEpoch}',
+        );
+        exportedPath = finalOutputPath;
+      }
+      final File outFile = File(exportedPath);
       int sizeBytes = 0;
       if (await outFile.exists()) {
         sizeBytes = await outFile.length();
       }
       if (!mounted) return;
       setState(() {
-        _exportedPath = result.outputPath;
+        _exportedPath = exportedPath;
         _exportedSizeBytes = sizeBytes;
         _exportError = null;
       });
@@ -2738,6 +2958,15 @@ class _EditorScreenState extends State<EditorScreen> {
         });
       }
     } finally {
+      // The pass-1 intermediate never outlives the export: on
+      // success the composite consumed it, on failure it is not
+      // the promised output.
+      final String? intermediate = intermediatePath;
+      if (intermediate != null) {
+        try {
+          await File(intermediate).delete();
+        } catch (_) {}
+      }
       await _progressSub?.cancel();
       _progressSub = null;
       if (mounted) {
@@ -3119,7 +3348,11 @@ class _EditorScreenState extends State<EditorScreen> {
       final EditClip clip = _clips[target];
       _probeSourceDuration(clip.sourcePath);
       if (target == _currentClipIndex) {
-        _controller?.seekTo(Duration(milliseconds: clip.startMs));
+        // The live controller runs on the effective clock (a
+        // reversed clip's derived file is 0-based).
+        _controller?.seekTo(
+          Duration(milliseconds: clip.toEffectiveMs(clip.startMs)),
+        );
       } else {
         _loadClipAt(target, clip.startMs);
       }
@@ -3218,6 +3451,131 @@ class _EditorScreenState extends State<EditorScreen> {
     await _persistClips();
   }
 
+  /// The Speed & Reverse panel's Reverse toggle (Android only —
+  /// the tile's panel does not offer it on iOS, where the native
+  /// pass refuses with `reverse_not_supported`).
+  ///
+  /// Reversing runs the native pre-render pass for the target
+  /// clip's exact span and stores the derived file on the clip
+  /// ([EditClip.reversedPath]); from then on the clip's effective
+  /// source IS that file, so preview, filmstrip and export all
+  /// read it like any other clip, with speed still applying on
+  /// top. Un-reversing just clears the reference (the derived
+  /// file stays in the cache, so re-reversing is instant). The
+  /// pass caps spans at 60 seconds — over that, the toggle
+  /// explains instead of rendering.
+  Future<void> _toggleReverse() async {
+    if (_reversing) return;
+    final int target = _speedTargetIndex;
+    if (target < 0 || target >= _clips.length) return;
+    final EditClip clip = _clips[target];
+    if (clip.isReversed) {
+      HapticFeedback.selectionClick();
+      setState(() {
+        _clips = <EditClip>[
+          for (int i = 0; i < _clips.length; i++)
+            i == target
+                ? _clips[i].copyWith(clearReversedPath: true)
+                : _clips[i],
+        ];
+      });
+      await _persistClips();
+      if (target == _currentClipIndex && !_previewingExport) {
+        await _loadClipAt(target, clip.startMs);
+      }
+      if (mounted) _showSnack(context, 'Reverse removed');
+      return;
+    }
+    if (clip.durationMs > 60000) {
+      _showSnack(
+        context,
+        'Reverse works on up to 1 minute of video — this clip is '
+        '${_formatDuration(Duration(milliseconds: clip.durationMs))} '
+        'long. Trim it first.',
+      );
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final String operationId =
+        'rev-${DateTime.now().microsecondsSinceEpoch}';
+    setState(() {
+      _reversing = true;
+      _reverseProgress = null;
+    });
+    _reverseSub = _exporter.progressEvents.listen(
+      (Map<Object?, Object?> event) {
+        if (event['phase'] != 'reverse' ||
+            event['jobId'] != operationId) {
+          return;
+        }
+        final Object? progress = event['progress'];
+        if (progress is num && mounted) {
+          setState(() {
+            _reverseProgress = progress.toDouble();
+          });
+        }
+      },
+      onError: (Object _) {},
+    );
+    try {
+      final ReverseResult result = await MobileVideoNative.reverseClip(
+        sourcePath: clip.sourcePath,
+        startMs: clip.startMs,
+        endMs: clip.endMs,
+        operationId: operationId,
+      );
+      if (!mounted) return;
+      if (result.path.isEmpty) {
+        _showSnack(context, 'Reverse failed — no file was produced');
+        return;
+      }
+      setState(() {
+        _clips = <EditClip>[
+          for (int i = 0; i < _clips.length; i++)
+            i == target
+                ? _clips[i].copyWith(
+                    reversedPath: result.path,
+                    reversedNoAudio: !result.audioReversed,
+                  )
+                : _clips[i],
+        ];
+      });
+      await _persistClips();
+      if (target == _currentClipIndex && !_previewingExport) {
+        await _loadClipAt(target, clip.startMs);
+      }
+      if (mounted) {
+        _showSnack(
+          context,
+          result.audioReversed
+              ? 'Clip reversed'
+              : 'Clip reversed — its sound could not be reversed, '
+                  'so the reversed clip is silent',
+        );
+      }
+    } on PlatformException catch (err) {
+      if (mounted) {
+        _showSnack(
+          context,
+          'Reverse failed: ${err.message ?? err.code}',
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        _showSnack(context, 'Reverse failed: $err');
+      }
+    } finally {
+      await _reverseSub?.cancel();
+      _reverseSub = null;
+      if (mounted) {
+        setState(() {
+          _reversing = false;
+          _reverseProgress = null;
+        });
+      }
+    }
+  }
+
   static String _speedLabel(double rate) {
     if (rate == rate.roundToDouble()) return '${rate.toInt()}×';
     return '$rate×';
@@ -3251,7 +3609,7 @@ class _EditorScreenState extends State<EditorScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Speed · clip ${target + 1} of ${_clips.length}',
+                  'Speed & Reverse · clip ${target + 1} of ${_clips.length}',
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -3308,6 +3666,104 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
             ],
           ),
+          // Reverse (Android only): renders the clip backwards
+          // through the native pass. On iOS the section is not
+          // offered at all — the pass refuses there.
+          if (Platform.isAndroid) ...<Widget>[
+            const SizedBox(height: 12),
+            Row(
+              children: <Widget>[
+                const Icon(
+                  Icons.swap_horiz,
+                  size: 18,
+                  color: VydraColors.silver,
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Reverse',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                ),
+                GestureDetector(
+                  onTap: _reversing ? null : _toggleReverse,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: clip.isReversed
+                          ? VydraColors.glassSelected
+                          : VydraColors.surfaceFrosted,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: clip.isReversed
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                      ),
+                    ),
+                    child: Text(
+                      _reversing
+                          ? 'Reversing…'
+                          : clip.isReversed
+                              ? 'Reversed'
+                              : 'Reverse clip',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: clip.isReversed
+                            ? VydraColors.silver
+                            : VydraColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_reversing) ...<Widget>[
+              const SizedBox(height: 10),
+              LinearProgressIndicator(
+                value: _reverseProgress,
+                color: VydraColors.silver,
+                backgroundColor: VydraColors.surfaceFrosted,
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Rendering the clip backwards…',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ],
+            if (clip.isReversed && clip.reversedNoAudio) ...<Widget>[
+              const SizedBox(height: 8),
+              const Text(
+                'This reversed clip is silent — its sound could '
+                'not be reversed.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ],
+            if (!clip.isReversed && !_reversing) ...<Widget>[
+              const SizedBox(height: 8),
+              const Text(
+                'Renders the clip backwards (up to 1 minute). '
+                'Trimming the clip afterwards removes the reverse.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ],
+          ],
           const SizedBox(height: 8),
           const Text(
             'Slower stretches the clip on the timeline, faster '
@@ -3756,7 +4212,12 @@ class _EditorScreenState extends State<EditorScreen> {
     final int sourceMs = clip.startMs +
         ((clamped - _clipStartOffset(index)) * rate).round();
     if (index == _currentClipIndex) {
-      controller.seekTo(Duration(milliseconds: sourceMs));
+      // [sourceMs] is on the ORIGINAL clock; the live controller
+      // runs on the effective clock (a reversed clip's derived
+      // file is 0-based).
+      controller.seekTo(
+        Duration(milliseconds: clip.toEffectiveMs(sourceMs)),
+      );
       _syncOverlayPlayers();
     } else {
       _loadClipAt(
@@ -4641,7 +5102,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// one frame per frame-width, the frame width following the
   /// clip source's aspect at the filmstrip lane's height.
   int _filmstripFrameCount(EditClip clip, double blockWidth) {
-    final Size? size = _sourceSizes[clip.sourcePath];
+    final Size? size = _sourceSizes[clip.effectiveSourcePath];
     double aspect = (size != null && size.height > 0)
         ? size.width / size.height
         : (_controller?.value.aspectRatio ?? (16 / 9));
@@ -4651,9 +5112,13 @@ class _EditorScreenState extends State<EditorScreen> {
     return (blockWidth / cellWidth).ceil().clamp(1, 40).toInt();
   }
 
-  /// The in-memory cache key for one clip's frame batch.
+  /// The in-memory cache key for one clip's frame batch. The
+  /// EFFECTIVE source keys it: a reversed clip's frames come
+  /// from its derived file (and read in reverse order, as they
+  /// should).
   String _filmstripKey(EditClip clip, int count) =>
-      '${clip.sourcePath}|${clip.startMs}|${clip.endMs}|$count';
+      '${clip.effectiveSourcePath}|${clip.effectiveStartMs}|'
+      '${clip.effectiveEndMs}|$count';
 
   /// Kicks off the frame batch for [clip] at [count] frames
   /// unless it is cached or already in flight. Completion lands
@@ -4672,12 +5137,12 @@ class _EditorScreenState extends State<EditorScreen> {
     _filmstripLoading.add(key);
     final List<int> timestamps = <int>[
       for (int i = 0; i < count; i++)
-        (clip.startMs + (i + 0.5) * clip.durationMs / count)
+        (clip.effectiveStartMs + (i + 0.5) * clip.durationMs / count)
             .round()
-            .clamp(clip.startMs, clip.endMs - 1),
+            .clamp(clip.effectiveStartMs, clip.effectiveEndMs - 1),
     ];
     MobileVideoFrames.extractFrames(
-      clip.sourcePath,
+      clip.effectiveSourcePath,
       timestamps,
       heightPx: _filmstripFrameHeightPx,
     ).then((List<String?> paths) {
@@ -4877,6 +5342,39 @@ class _EditorScreenState extends State<EditorScreen> {
                           width: 1.5,
                         ),
                         borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                  ),
+                // A reversed clip wears a small REV badge at its
+                // block's top-right corner.
+                if (_clips[i].isReversed)
+                  Positioned(
+                    left: (xFor(
+                              (_clipStartOffset(i) +
+                                      _clips[i].editDurationMs) /
+                                  totalMs,
+                            ) -
+                            34)
+                        .clamp(0.0, width)
+                        .toDouble(),
+                    top: 4,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xD9161616),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: VydraColors.silver),
+                      ),
+                      child: const Text(
+                        'REV',
+                        style: TextStyle(
+                          fontSize: 8,
+                          fontWeight: FontWeight.w700,
+                          color: VydraColors.silver,
+                        ),
                       ),
                     ),
                   ),
@@ -5190,7 +5688,7 @@ class _EditorScreenState extends State<EditorScreen> {
             if (!widget.project.isPhoto)
               _DockTile(
                 icon: Icons.speed,
-                label: 'Speed',
+                label: 'Speed & Reverse',
                 selected: _speedOpen,
                 onTap: _toggleSpeedPanel,
               )
@@ -5249,23 +5747,26 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     // Honesty about the extra tracks: extra AUDIO tracks are
     // mixed into the export (one gap-led sequence per track in
-    // the Composition); overlay VIDEO tracks still preview
-    // only — Media3 1.5.1's Composition offers no verifiable
-    // timed picture-in-picture path (its video handling
-    // composites sequences by track selection, not by timed
-    // overlay placement) — and the card must not imply
-    // otherwise.
+    // the Composition), and overlay VIDEO tracks are composited
+    // into the export by the native pass (Android) — its one
+    // honest cost is that the composite renders in SDR, which
+    // the note states. On iOS the pass does not exist, so
+    // overlays stay preview-only there and the note says so.
     final bool hasVideoOverlayClips =
         _vTracks.any((List<OverlayClip> track) => track.isNotEmpty);
     final bool hasAudioTrackClips =
         _aTracks.any((List<OverlayClip> track) => track.isNotEmpty);
     final String? extraNote = !hasVideoOverlayClips
         ? null
-        : hasAudioTrackClips
-            ? 'Extra audio tracks are included in the export; '
-                'overlay video tracks are preview-only'
-            : 'Overlay video tracks are preview-only — not '
-                'included in export yet';
+        : !Platform.isAndroid
+            ? 'Overlay video tracks are preview-only in the iOS '
+                'build — not included in export yet'
+            : hasAudioTrackClips
+                ? 'Extra audio tracks and overlay videos are '
+                    'included in the export (overlays composited '
+                    'in SDR)'
+                : 'Overlay videos are included in the export '
+                    '(composited in SDR)';
     return _ExportCard(
       photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
