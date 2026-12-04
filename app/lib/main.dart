@@ -9,6 +9,7 @@ import 'package:mobile_video_pro/mobile_video_pro.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
+import 'grade_lut.dart';
 import 'project.dart';
 import 'theme.dart';
 
@@ -922,6 +923,49 @@ class _EditorScreenState extends State<EditorScreen> {
   /// id — the text panel edits this one. Null when none.
   String? _selectedTextId;
 
+  /// The project's colour grade, mirrored from the project on
+  /// load and persisted back on every change (M3, Color & Image
+  /// tab). All-neutral means no grade anywhere: no LUT in the
+  /// export, no graded still on the stage.
+  GradeSettings _grade = const GradeSettings();
+
+  /// Whether the Adjust panel (the grade sliders) is expanded
+  /// above the Color & Image tools dock.
+  bool _gradeOpen = false;
+
+  /// The graded still currently laid over the stage while the
+  /// Color tab is active: the playhead frame (or the photo
+  /// itself) run through the grade LUT natively. Null while no
+  /// still is ready for the current playhead + grade.
+  String? _gradedStillPath;
+
+  /// The identity the graded still was produced for
+  /// (source | position | grade signature); a refresh only
+  /// replaces the still when its own key is still current.
+  String? _gradedStillKey;
+
+  /// Throttle for graded-still refreshes: slider drags and
+  /// playback ticks schedule through here, and a refresh runs at
+  /// most once per timer window (~150 ms).
+  Timer? _gradeStillTimer;
+
+  /// True while a graded-still refresh is in flight, so ticks
+  /// don't pile native calls up behind it.
+  bool _gradeStillBusy = false;
+
+  /// True while Auto Grade is analysing the playhead frame.
+  bool _autoGrading = false;
+
+  /// Graded filmstrip thumbnails: source frame path + grade
+  /// signature → graded copy path, filled in batches through
+  /// the same native LUT call as the stage still.
+  final Map<String, String> _gradedFramePaths = <String, String>{};
+
+  /// Frame paths whose graded copies are currently being made,
+  /// keyed like [_gradedFramePaths], so a rebuild doesn't
+  /// re-ask for the same batch.
+  final Set<String> _gradedFrameLoading = <String>{};
+
   /// The rates the Speed panel offers, slowest to fastest.
   static const List<double> _speedRates = <double>[
     0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0,
@@ -1246,6 +1290,7 @@ class _EditorScreenState extends State<EditorScreen> {
   void dispose() {
     _progressSub?.cancel();
     _reverseSub?.cancel();
+    _gradeStillTimer?.cancel();
     _controller?.dispose();
     for (final _TrackPlayer player in <_TrackPlayer>[
       ..._vPlayers,
@@ -1571,6 +1616,9 @@ class _EditorScreenState extends State<EditorScreen> {
         .toList();
     _texts = List<TextItem>.of(widget.project.texts);
     _selectedTextId = null;
+    _grade = widget.project.grade;
+    _gradedStillPath = null;
+    _gradedStillKey = null;
     _resetTrackPlayers();
     if (!usedSavedClips && clips.isNotEmpty) {
       // The project was just migrated (or its saved clips were
@@ -1653,6 +1701,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// nothing changed).
   void _onPlaybackTick(VideoPlayerController controller) {
     if (!mounted || _controller != controller) return;
+    // On the Color tab the stage shows the graded still at the
+    // playhead; playback/seek ticks keep it following (the
+    // refresh itself is throttled inside the scheduler).
+    if (_tab == 1) _scheduleGradedStill();
     if (_previewingExport) return;
     if (_clips.isEmpty || _swappingClip) return;
     final VideoPlayerValue value = controller.value;
@@ -2342,6 +2394,256 @@ class _EditorScreenState extends State<EditorScreen> {
     await widget.store.update(widget.project);
   }
 
+  /// Persists the colour grade on the project.
+  Future<void> _persistGrade() async {
+    widget.project.grade = _grade;
+    await widget.store.update(widget.project);
+  }
+
+  /// Applies one slider change to the grade: the state updates
+  /// live (and the graded still re-renders, throttled); the
+  /// caller persists on slider release, like the trim sliders.
+  void _setGrade(GradeSettings next) {
+    setState(() {
+      _grade = next;
+    });
+    _scheduleGradedStill();
+  }
+
+  /// Master reset (the strip's Reset tile and the panel's own):
+  /// every parameter back to neutral, persisted at once.
+  void _resetGrade() {
+    if (_grade.isNeutral) return;
+    setState(() {
+      _grade = const GradeSettings();
+    });
+    _persistGrade();
+    _scheduleGradedStill();
+  }
+
+  /// The Adjust tile: opens/closes the grade slider panel.
+  /// Needs media to grade — the panel is a project property,
+  /// but with nothing imported there is nothing to preview.
+  void _toggleGradePanel() {
+    if (widget.project.sourceVideoPath == null || _videoMissing) {
+      _showSnack(context, 'Import media first');
+      return;
+    }
+    setState(() {
+      _gradeOpen = !_gradeOpen;
+    });
+    if (_gradeOpen) _scheduleGradedStill();
+  }
+
+  /// Auto Grade: analyse the frame at the playhead natively and
+  /// apply the heuristic's suggestion as the new grade — a
+  /// starting point the sliders can then refine, and Reset
+  /// undoes in one tap. Android only: the still pipeline (and
+  /// the graded export) lives in the Android build for now.
+  Future<void> _applyAutoGrade() async {
+    if (_autoGrading) return;
+    if (!Platform.isAndroid) {
+      _showSnack(context, 'Auto Grade is not available in the iOS build yet');
+      return;
+    }
+    final String? stillPath = await _currentStillSourcePath();
+    if (!mounted) return;
+    if (stillPath == null) {
+      _showSnack(context, 'Import media first');
+      return;
+    }
+    setState(() {
+      _autoGrading = true;
+    });
+    try {
+      final FrameAnalysis? analysis =
+          await MobileVideoGrade.analyzeImage(stillPath);
+      if (!mounted) return;
+      if (analysis == null) {
+        _showSnack(context, 'Auto Grade could not read this frame');
+        return;
+      }
+      setState(() {
+        _grade = autoGradeFromAnalysis(analysis);
+        _gradeOpen = true;
+      });
+      await _persistGrade();
+      _scheduleGradedStill();
+      if (mounted) {
+        _showSnack(context, 'Auto grade applied — Reset undoes it');
+      }
+    } on PlatformException {
+      if (mounted) {
+        _showSnack(context, 'Auto Grade is not available on this build');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _autoGrading = false;
+        });
+      }
+    }
+  }
+
+  /// The still the grade preview works on right now: for a
+  /// photo project the photo itself (it IS the still); for a
+  /// video, a freshly extracted frame at the playhead. Returns
+  /// the frame's path, or null when there is nothing to grade.
+  Future<String?> _currentStillSourcePath() async {
+    final String? source = widget.project.sourceVideoPath;
+    if (widget.project.isPhoto) {
+      return (source != null && !_videoMissing) ? source : null;
+    }
+    final VideoPlayerController? controller = _controller;
+    if (controller == null ||
+        !controller.value.isInitialized ||
+        _previewingExport ||
+        _clips.isEmpty ||
+        _currentClipIndex >= _clips.length) {
+      return null;
+    }
+    final EditClip clip = _clips[_currentClipIndex];
+    if (clip.effectiveEndMs <= clip.effectiveStartMs) return null;
+    final int tsMs = controller.value.position.inMilliseconds.clamp(
+      clip.effectiveStartMs,
+      clip.effectiveEndMs - 1,
+    );
+    try {
+      final List<String?> frames = await MobileVideoFrames.extractFrames(
+        clip.effectiveSourcePath,
+        <int>[tsMs],
+        heightPx: 720,
+      );
+      return frames.isEmpty ? null : frames.first;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// The identity of the still the stage should show graded:
+  /// source + playhead + grade signature for video, source +
+  /// signature for a photo. Null when no graded still applies
+  /// (no grade, wrong tab, no media).
+  String? _gradedStillKeyFor(String sourcePath) {
+    if (widget.project.isPhoto) {
+      return 'photo|$sourcePath|${_grade.signature}';
+    }
+    final VideoPlayerController? controller = _controller;
+    if (controller == null || !controller.value.isInitialized) {
+      return null;
+    }
+    final int tsMs = controller.value.position.inMilliseconds;
+    return 'video|$sourcePath|$tsMs|${_grade.signature}';
+  }
+
+  /// Schedules a graded-still refresh, throttled: the first
+  /// call arms a ~150 ms timer; calls inside the window are
+  /// coalesced, so a slider drag or a scrub refreshes shortly
+  /// after it settles instead of on every tick.
+  void _scheduleGradedStill() {
+    if (_tab != 1 || _grade.isNeutral) {
+      if (_gradedStillPath != null && mounted) {
+        setState(() {
+          _gradedStillPath = null;
+          _gradedStillKey = null;
+        });
+      }
+      return;
+    }
+    if (_gradeStillTimer != null) return;
+    _gradeStillTimer = Timer(const Duration(milliseconds: 150), () {
+      _gradeStillTimer = null;
+      _refreshGradedStill();
+    });
+  }
+
+  /// Produces the graded still for the current playhead + grade
+  /// through the native LUT call and lays it over the stage.
+  /// Results that land after the playhead or grade moved on are
+  /// discarded by key.
+  Future<void> _refreshGradedStill() async {
+    if (!mounted || _tab != 1 || _grade.isNeutral || _gradeStillBusy) {
+      return;
+    }
+    final VideoPlayerController? controller = _controller;
+    if (!widget.project.isPhoto &&
+        controller != null &&
+        controller.value.isPlaying) {
+      // A still cannot chase a moving playhead; it lands when
+      // playback pauses (the pause tick re-schedules it).
+      return;
+    }
+    _gradeStillBusy = true;
+    try {
+      final String? sourcePath = await _currentStillSourcePath();
+      if (!mounted || sourcePath == null) return;
+      final String? key = _gradedStillKeyFor(sourcePath);
+      if (key == null || key == _gradedStillKey) return;
+      final List<String?> graded = await MobileVideoGrade.applyLutToImages(
+        imagePaths: <String>[sourcePath],
+        lutCube: buildGradeLut(_grade),
+        lutSize: kGradeLutSize,
+      );
+      if (!mounted) return;
+      final String? path = graded.isEmpty ? null : graded.first;
+      // The playhead or grade may have moved while the native
+      // call ran; only keep the still if it is still the one
+      // the stage needs (recompute the key from live state).
+      final String? currentKey = _gradedStillKeyFor(sourcePath);
+      if (path != null && currentKey == key) {
+        setState(() {
+          _gradedStillPath = path;
+          _gradedStillKey = key;
+        });
+      } else if (currentKey != key) {
+        _scheduleGradedStill();
+      }
+    } on PlatformException {
+      // No grade pipeline on this build (iOS): the stage simply
+      // keeps showing the live video.
+    } finally {
+      _gradeStillBusy = false;
+    }
+  }
+
+  /// Grades the already-extracted filmstrip frames in one batch
+  /// through the same native LUT call as the stage still, so
+  /// the thumbnails show the grade too. Keyed by frame path +
+  /// grade signature; a grade change re-grades under the new
+  /// key and the cells fall back to the raw frame meanwhile.
+  void _ensureGradedFilmstripFrames(List<String?> frames) {
+    if (_grade.isNeutral || !Platform.isAndroid) return;
+    final String signature = _grade.signature;
+    final List<String> pending = <String>[];
+    for (final String? path in frames) {
+      if (path == null) continue;
+      final String key = '$path|$signature';
+      if (!_gradedFramePaths.containsKey(key) &&
+          !_gradedFrameLoading.contains(key)) {
+        _gradedFrameLoading.add(key);
+        pending.add(path);
+      }
+    }
+    if (pending.isEmpty) return;
+    MobileVideoGrade.applyLutToImages(
+      imagePaths: pending,
+      lutCube: buildGradeLut(_grade),
+      lutSize: kGradeLutSize,
+    ).then((List<String?> graded) {
+      for (int i = 0; i < pending.length; i++) {
+        final String key = '${pending[i]}|$signature';
+        _gradedFrameLoading.remove(key);
+        final String? path = i < graded.length ? graded[i] : null;
+        if (path != null) _gradedFramePaths[key] = path;
+      }
+      if (mounted) setState(() {});
+    }).catchError((Object _) {
+      for (final String path in pending) {
+        _gradedFrameLoading.remove('$path|$signature');
+      }
+    });
+  }
+
   /// The selected text overlay, or null when the selection is
   /// empty or stale.
   TextItem? get _selectedText {
@@ -2810,6 +3112,16 @@ class _EditorScreenState extends State<EditorScreen> {
       // and so the bitrate — matched to the TARGET frame.
       final ({int width, int height})? presetFrame =
           _presetFrames[widget.project.exportPreset];
+      // The colour grade (M3): a non-neutral grade becomes a
+      // 3D LUT that the engine applies to the whole V1
+      // composition in the Media3 pass — every clip, ahead of
+      // the text overlays and of the overlay composite pass,
+      // composing with speed, presets and the extra tracks
+      // (every timeline shape funnels through the same item
+      // builder natively). Neutral sends nothing, so ungraded
+      // exports are exactly what they were before.
+      final List<int>? gradeLut =
+          _grade.isNeutral ? null : buildGradeLut(_grade);
       final ExportConfig config = ExportConfig(
         inputPath: firstClip.effectiveSourcePath,
         outputPath: outputPath,
@@ -2840,6 +3152,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 .toList(),
         texts: exportTexts.isEmpty ? null : exportTexts,
         audioTracks: exportAudioTracks.isEmpty ? null : exportAudioTracks,
+        lutCube: gradeLut,
+        lutSize: gradeLut == null ? null : kGradeLutSize,
         // The project's mute reaches the rendered file too: a
         // muted project exports with no audio track.
         muteAudio: widget.project.muted,
@@ -3158,6 +3472,11 @@ class _EditorScreenState extends State<EditorScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: _buildTextCard(),
             ),
+          if (_tab == 1 && _gradeOpen)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _buildGradeCard(),
+            ),
           if (_showTimeline) _buildTimeline(),
         ],
       ),
@@ -3204,6 +3523,11 @@ class _EditorScreenState extends State<EditorScreen> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: _buildTextCard(),
+                ),
+              if (_tab == 1 && _gradeOpen)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: _buildGradeCard(),
                 ),
               if (_showTimeline) _buildTimeline(),
             ],
@@ -3318,6 +3642,15 @@ class _EditorScreenState extends State<EditorScreen> {
     setState(() {
       _tab = index;
     });
+    if (index == 1) {
+      // Entering the Color tab: bring the graded still up for
+      // the current playhead, and grade any filmstrip frames
+      // already extracted so the thumbnails match too.
+      _scheduleGradedStill();
+      for (final List<String?> frames in _filmstripFrames.values) {
+        _ensureGradedFilmstripFrames(frames);
+      }
+    }
   }
 
   bool get _canTrim =>
@@ -4185,6 +4518,170 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The Color & Image tab's Adjust panel (M3): the twelve
+  /// grade sliders in two groups — Light and Color — each
+  /// −100..+100 with 0 neutral. Moving a slider re-grades the
+  /// stage still live (throttled); releasing it persists.
+  /// Long-pressing a slider's label resets just that parameter;
+  /// the header's Reset clears the whole grade. The sliders
+  /// drive a 3D LUT: the same values render the preview still
+  /// and the export.
+  Widget _buildGradeCard() {
+    _GradeSliderRow slider(
+      String label,
+      int value,
+      GradeSettings Function(GradeSettings g, int v) apply,
+    ) {
+      return _GradeSliderRow(
+        label: label,
+        value: value,
+        onChanged: (double v) => _setGrade(apply(_grade, v.round())),
+        onChangeEnd: () => _persistGrade(),
+        onReset: () {
+          _setGrade(apply(_grade, 0));
+          _persistGrade();
+        },
+      );
+    }
+
+    Widget groupLabel(String text) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10, bottom: 2),
+        child: Text(
+          text,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[VydraColors.surface, VydraColors.surfaceRaised],
+        ),
+        borderRadius: VydraRadii.cardRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.palette_outlined,
+                size: 18,
+                color: VydraColors.silver,
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                'Adjust',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: _grade.isNeutral ? null : _resetGrade,
+                child: const Text('Reset'),
+              ),
+            ],
+          ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 296),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  groupLabel('Light'),
+                  slider(
+                    'Exposure',
+                    _grade.exposure,
+                    (GradeSettings g, int v) => g.copyWith(exposure: v),
+                  ),
+                  slider(
+                    'Contrast',
+                    _grade.contrast,
+                    (GradeSettings g, int v) => g.copyWith(contrast: v),
+                  ),
+                  slider(
+                    'Highlights',
+                    _grade.highlights,
+                    (GradeSettings g, int v) => g.copyWith(highlights: v),
+                  ),
+                  slider(
+                    'Shadows',
+                    _grade.shadows,
+                    (GradeSettings g, int v) => g.copyWith(shadows: v),
+                  ),
+                  slider(
+                    'Whites',
+                    _grade.whites,
+                    (GradeSettings g, int v) => g.copyWith(whites: v),
+                  ),
+                  slider(
+                    'Blacks',
+                    _grade.blacks,
+                    (GradeSettings g, int v) => g.copyWith(blacks: v),
+                  ),
+                  slider(
+                    'Brilliance',
+                    _grade.brilliance,
+                    (GradeSettings g, int v) => g.copyWith(brilliance: v),
+                  ),
+                  slider(
+                    'Fade',
+                    _grade.fade,
+                    (GradeSettings g, int v) => g.copyWith(fade: v),
+                  ),
+                  groupLabel('Color'),
+                  slider(
+                    'Saturation',
+                    _grade.saturation,
+                    (GradeSettings g, int v) => g.copyWith(saturation: v),
+                  ),
+                  slider(
+                    'Vibrance',
+                    _grade.vibrance,
+                    (GradeSettings g, int v) => g.copyWith(vibrance: v),
+                  ),
+                  slider(
+                    'Temperature',
+                    _grade.temperature,
+                    (GradeSettings g, int v) => g.copyWith(temperature: v),
+                  ),
+                  slider(
+                    'Tint',
+                    _grade.tint,
+                    (GradeSettings g, int v) => g.copyWith(tint: v),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Preview shows the grade on the frame at the playhead; '
+            'export renders it into the video.',
+            style: TextStyle(
+              fontSize: 11,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Whether the timeline bar shows: Edit tab, a video project
   /// with an imported clip whose player is initialized.
   bool get _showTimeline =>
@@ -4294,9 +4791,9 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The timeline's action row, shown while anything is selected
   /// or the edit holds several clips: the selection's description
-  /// with Delete clip / Cancel, plus Reset whenever anything is
-  /// cut away. The selection may be a V1 clip or an extra-track
-  /// entry —
+  /// with the delete (dustbin) button / Cancel, plus Reset
+  /// whenever anything is cut away. The selection may be a V1
+  /// clip or an extra-track entry —
   /// the row serves whichever is live.
   Widget _buildSegmentActionRow() {
     final int? selected = _validSelectedClip;
@@ -4350,13 +4847,8 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
           if (overlayClip != null) ...<Widget>[
-            TextButton(
-              onPressed: _deleteSelectedOverlay,
-              style: TextButton.styleFrom(
-                foregroundColor: VydraColors.error,
-              ),
-              child: const Text('Delete clip'),
-            ),
+            _DeleteIconButton(onPressed: _deleteSelectedOverlay),
+            const SizedBox(width: 4),
             TextButton(
               onPressed: () {
                 setState(() {
@@ -4366,13 +4858,8 @@ class _EditorScreenState extends State<EditorScreen> {
               child: const Text('Cancel'),
             ),
           ] else if (clip != null) ...<Widget>[
-            TextButton(
-              onPressed: _deleteSelectedClip,
-              style: TextButton.styleFrom(
-                foregroundColor: VydraColors.error,
-              ),
-              child: const Text('Delete clip'),
-            ),
+            _DeleteIconButton(onPressed: _deleteSelectedClip),
+            const SizedBox(width: 4),
             TextButton(
               onPressed: () {
                 setState(() {
@@ -4641,7 +5128,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _showSnack(
         context,
         'Delete its clips first — tap a clip on the lane, then '
-        'Delete clip',
+        'the dustbin button',
       );
       return;
     }
@@ -5168,6 +5655,10 @@ class _EditorScreenState extends State<EditorScreen> {
     _ensureFilmstripFrames(clip, count);
     final List<String?>? frames =
         _filmstripFrames[_filmstripKey(clip, count)];
+    // With a grade set, the thumbnails grade too — one batch
+    // through the same native LUT call as the stage still;
+    // cells fall back to the raw frame until their copy lands.
+    if (frames != null) _ensureGradedFilmstripFrames(frames);
     final bool metallic = !widget.project.filmstripColor;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -5186,8 +5677,15 @@ class _EditorScreenState extends State<EditorScreen> {
   /// run through the metallic matrix while the project is in
   /// metallic mode, plain in colour mode.
   Widget _filmstripCell(String path, bool metallic) {
+    // The graded copy of this frame when one exists for the
+    // current grade; the raw frame otherwise. The metallic
+    // chrome treatment below is the filmstrip's own display
+    // style and layers over whichever frame shows.
+    final String effectivePath = _grade.isNeutral
+        ? path
+        : (_gradedFramePaths['$path|${_grade.signature}'] ?? path);
     final Widget image = Image.file(
-      File(path),
+      File(effectivePath),
       fit: BoxFit.cover,
       gaplessPlayback: true,
     );
@@ -5711,6 +6209,36 @@ class _EditorScreenState extends State<EditorScreen> {
             _toolTile(tool),
       ];
     }
+    if (_tab == 1) {
+      // The Color & Image tab (M3): the grade tools are real —
+      // Adjust opens the slider panel, Auto Grade analyses the
+      // playhead frame, Reset clears the grade. They take the
+      // place of the 'Color Studio' placeholder; the tab's
+      // other tools (clarity, optics, …) stay placeholders
+      // until their phases land.
+      return <Widget>[
+        for (final EditorTool tool in kEditorTabs[1].tools)
+          if (tool.name == 'Color Studio') ...<Widget>[
+            _DockTile(
+              icon: Icons.tune,
+              label: 'Adjust',
+              selected: _gradeOpen,
+              onTap: _toggleGradePanel,
+            ),
+            _DockTile(
+              icon: Icons.auto_fix_high,
+              label: 'Auto Grade',
+              onTap: _autoGrading ? null : _applyAutoGrade,
+            ),
+            _DockTile(
+              icon: Icons.restart_alt,
+              label: 'Reset',
+              onTap: _grade.isNeutral ? null : _resetGrade,
+            ),
+          ] else
+            _toolTile(tool),
+      ];
+    }
     return <Widget>[
       for (final EditorTool tool in kEditorTabs[_tab].tools)
         _toolTile(tool),
@@ -5775,6 +6303,7 @@ class _EditorScreenState extends State<EditorScreen> {
       photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
       rangeLabel: rangeLabel,
+      gradeNote: _grade.isNeutral ? null : 'Color grade applied',
       presetId: _presetFrames.containsKey(widget.project.exportPreset)
           ? widget.project.exportPreset
           : 'source',
@@ -5991,9 +6520,15 @@ class _EditorScreenState extends State<EditorScreen> {
   /// missing states mirror the video ones.
   Widget _buildPhotoPreviewContent() {
     final String? path = widget.project.sourceVideoPath;
-    if (path != null && !_videoMissing) {
+    // On the Color tab with a grade set, the photo itself is
+    // the graded still: show its natively graded copy (the same
+    // LUT route as the video preview).
+    final String? displayPath = (_tab == 1 && !_grade.isNeutral)
+        ? (_gradedStillPath ?? path)
+        : path;
+    if (displayPath != null && !_videoMissing) {
       return Image.file(
-        File(path),
+        File(displayPath),
         fit: BoxFit.contain,
         width: double.infinity,
         height: double.infinity,
@@ -6127,6 +6662,36 @@ class _EditorScreenState extends State<EditorScreen> {
                       child: VideoPlayer(controller),
                     ),
                   ),
+                  // The colour grade's preview (M3): while the
+                  // Color tab is active with a non-neutral grade,
+                  // the stage shows the graded STILL at the
+                  // playhead over the live video — the playhead
+                  // frame run through the same LUT the export
+                  // uses, produced natively. It is a still, not
+                  // a filter over the texture, so what it shows
+                  // is exactly what the render will produce;
+                  // scrubbing and slider moves refresh it
+                  // (throttled). The PiP insets and text layer
+                  // stay above it, ungraded, as they are separate
+                  // elements composited over the graded picture.
+                  if (_tab == 1 &&
+                      !_grade.isNeutral &&
+                      !_previewingExport &&
+                      _gradedStillPath != null)
+                    Positioned.fill(
+                      child: Image.file(
+                        File(_gradedStillPath!),
+                        fit: BoxFit.fill,
+                        gaplessPlayback: true,
+                        errorBuilder: (
+                          BuildContext context,
+                          Object error,
+                          StackTrace? stackTrace,
+                        ) {
+                          return const SizedBox.shrink();
+                        },
+                      ),
+                    ),
                   ValueListenableBuilder<VideoPlayerValue>(
                     valueListenable: controller,
                     builder: (
@@ -6559,6 +7124,119 @@ class _TrimCard extends StatelessWidget {
   }
 }
 
+/// The small dustbin button in the timeline's action row: a
+/// 32px rounded square with a subtle red tint, so the
+/// destructive meaning stays clear without a word of chrome.
+/// The words live in the tooltip ('Delete clip') — and in the
+/// tap handler, which is exactly the one the old text button
+/// called.
+class _DeleteIconButton extends StatelessWidget {
+  const _DeleteIconButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: 'Delete clip',
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: const Color(0x29FF6B6B),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: const Color(0x4DFF6B6B)),
+          ),
+          child: const Icon(
+            Icons.delete_outline,
+            size: 17,
+            color: VydraColors.error,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One labelled grade slider row (M3 Adjust panel): the
+/// parameter name, a −100..+100 slider in the trim rows'
+/// chrome styling, and the signed value. Long-pressing the
+/// label resets just this parameter to neutral.
+class _GradeSliderRow extends StatelessWidget {
+  const _GradeSliderRow({
+    required this.label,
+    required this.value,
+    required this.onChanged,
+    required this.onChangeEnd,
+    required this.onReset,
+  });
+
+  final String label;
+  final int value;
+  final ValueChanged<double> onChanged;
+  final VoidCallback onChangeEnd;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: <Widget>[
+        SizedBox(
+          width: 84,
+          child: GestureDetector(
+            onLongPress: onReset,
+            behavior: HitTestBehavior.opaque,
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              activeTrackColor: VydraColors.accent,
+              inactiveTrackColor: const Color(0x3DFFFFFF),
+              thumbColor: VydraColors.accent,
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(
+                enabledThumbRadius: 7,
+              ),
+              overlayShape: const RoundSliderOverlayShape(
+                overlayRadius: 14,
+              ),
+            ),
+            child: Slider(
+              value: value.toDouble(),
+              min: -100,
+              max: 100,
+              onChanged: onChanged,
+              onChangeEnd: (_) => onChangeEnd(),
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 36,
+          child: Text(
+            value > 0 ? '+$value' : '$value',
+            textAlign: TextAlign.right,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// One labelled trim slider row: "Start", the slider, and its time.
 class _TrimSliderRow extends StatelessWidget {
   const _TrimSliderRow({
@@ -6652,6 +7330,7 @@ class _ExportCard extends StatelessWidget {
     required this.onExport,
     required this.onTogglePreview,
     this.extraNote,
+    this.gradeNote,
   });
 
   /// True for photo projects: the card explains that photo export
@@ -6669,6 +7348,11 @@ class _ExportCard extends StatelessWidget {
   /// Optional honesty line under the range summary — used to say
   /// which extra tracks are NOT rendered into the export yet.
   final String? extraNote;
+
+  /// 'Color grade applied' while the project carries a
+  /// non-neutral grade (M3) — the export renders the grade's
+  /// LUT into the file; null when there is no grade.
+  final String? gradeNote;
   final bool exporting;
   final double? progress;
   final String? exportedPath;
@@ -6739,6 +7423,16 @@ class _ExportCard extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               extraNote!,
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+          ],
+          if (gradeNote != null && hasVideo && !photoProject) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              gradeNote!,
               style: const TextStyle(
                 fontSize: 12,
                 color: VydraColors.textTertiary,
