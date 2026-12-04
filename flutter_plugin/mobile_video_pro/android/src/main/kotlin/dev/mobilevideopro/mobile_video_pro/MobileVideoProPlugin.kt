@@ -89,12 +89,14 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
     private val jobs = mutableMapOf<String, ExportJob>()
 
     /** One parsed clips-export entry: a kept range of its own
-     *  source file plus the playback rate to apply to it. */
+     *  source file plus the playback rate to apply to it and its
+     *  per-part mute (that item renders with its audio removed). */
     private data class ClipSpec(
         val sourcePath: String,
         val startMs: Long,
         val endMs: Long,
-        val speed: Double
+        val speed: Double,
+        val muted: Boolean
     )
 
     /** A [SpeedProvider] holding one constant rate for a whole
@@ -125,12 +127,14 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
     /** The uniform shape every timeline form (trim, segments,
      *  clips) is normalised into before items are built: one kept
      *  range of one source at one rate. Bounds are nullable only
-     *  for the plain path's open-ended trim. */
+     *  for the plain path's open-ended trim. [muted] is the
+     *  per-part mute — only clips entries can carry it. */
     private data class ItemSpec(
         val sourcePath: String,
         val sourceStartMs: Long?,
         val sourceEndMs: Long?,
-        val speed: Double
+        val speed: Double,
+        val muted: Boolean = false
     )
 
     /** One parsed extra-audio-track entry: the source range
@@ -615,6 +619,11 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 // in sync; the accepted band matches the Dart
                 // validator's.
                 val speed = (map?.get("speed") as? Number)?.toDouble() ?: 1.0
+                // Per-part mute (absent = the clip keeps its
+                // sound): this clip's item is built with its
+                // audio removed; the rest of the composition is
+                // unaffected.
+                val muted = map?.get("muted") as? Boolean ?: false
                 if (clipPath.isNullOrBlank() || startMs == null || endMs == null) {
                     result.error(
                         "invalid_clips",
@@ -655,7 +664,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     )
                     return
                 }
-                parsedClips.add(ClipSpec(clipPath, startMs, endMs, speed))
+                parsedClips.add(ClipSpec(clipPath, startMs, endMs, speed, muted))
             }
             clips = parsedClips
         }
@@ -856,7 +865,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             startMs: Long?,
             endMs: Long?,
             speed: Double = 1.0,
-            activeTexts: List<TextSpec> = emptyList()
+            activeTexts: List<TextSpec> = emptyList(),
+            removeAudio: Boolean = false
         ): EditedMediaItem {
             val mediaItemBuilder = androidx.media3.common.MediaItem.Builder()
                 .setUri(Uri.fromFile(File(sourcePath)))
@@ -916,8 +926,9 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 // muteAudio silences exactly like includeAudio=false;
                 // this builder serves BOTH the single-item (trim)
                 // path and every item of the segments Composition,
-                // so both export shapes honour it.
-                .setRemoveAudio(!includeAudio || muteAudio)
+                // so both export shapes honour it. [removeAudio] is
+                // the per-part mute: it silences THIS item only.
+                .setRemoveAudio(!includeAudio || muteAudio || removeAudio)
                 .setFrameRate(frameRate)
                 .setEffects(Effects(audioProcessors, videoEffects))
                 .build()
@@ -928,7 +939,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         // trimmed export is the single-spec case.
         val itemSpecs: List<ItemSpec> =
             clips?.map { spec ->
-                ItemSpec(spec.sourcePath, spec.startMs, spec.endMs, spec.speed)
+                ItemSpec(
+                    spec.sourcePath, spec.startMs, spec.endMs,
+                    spec.speed, spec.muted
+                )
             }
                 ?: segments?.map { (startMs, endMs) ->
                     ItemSpec(inputPath, startMs, endMs, 1.0)
@@ -947,7 +961,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             itemSpecs.map { spec ->
                 editedItemFor(
                     spec.sourcePath, spec.sourceStartMs, spec.sourceEndMs,
-                    spec.speed
+                    spec.speed, removeAudio = spec.muted
                 )
             }
         } else {
@@ -1006,7 +1020,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     built.add(
                         editedItemFor(
                             spec.sourcePath, subSrcStartMs, subSrcEndMs,
-                            spec.speed, active
+                            spec.speed, active, removeAudio = spec.muted
                         )
                     )
                 }

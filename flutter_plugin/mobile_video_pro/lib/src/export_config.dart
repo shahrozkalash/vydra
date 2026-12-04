@@ -31,6 +31,7 @@ class ExportClip {
     required this.start,
     required this.end,
     this.speed = 1.0,
+    this.muted = false,
   });
 
   final String sourcePath;
@@ -47,11 +48,18 @@ class ExportClip {
   /// speed included.
   final double speed;
 
+  /// Per-part mute: this clip's item is built with its audio
+  /// removed, while the rest of the composition keeps its sound.
+  /// Composes with the config-wide `muteAudio` (either silences).
+  /// Sent as `muted` only when true.
+  final bool muted;
+
   Map<String, Object?> toMap() => {
     'sourcePath': sourcePath,
     'startMs': start.inMilliseconds,
     'endMs': end.inMilliseconds,
     if (speed != 1.0) 'speed': speed,
+    if (muted) 'muted': true,
   };
 }
 

@@ -1284,12 +1284,7 @@ class _EditorScreenState extends State<EditorScreen> {
         out.add(
           healed == entry.sourcePath
               ? entry
-              : OverlayClip(
-                  sourcePath: healed,
-                  startOffsetMs: entry.startOffsetMs,
-                  durationMs: entry.durationMs,
-                  sourceInMs: entry.sourceInMs,
-                ),
+              : entry.copyWith(sourcePath: healed),
         );
       }
       return out;
@@ -1407,6 +1402,12 @@ class _EditorScreenState extends State<EditorScreen> {
         _initClipsFromProject(controller.value.duration.inMilliseconds);
       }
     });
+    if (!isExport) {
+      // The load above set the volume from the project flag
+      // alone; the first clip's per-part mute counts too — the
+      // playhead starts inside it.
+      _applyMainVolume();
+    }
     if (!isExport && _clips.isNotEmpty) {
       // The first clip's rate applies from the very first frame
       // (export previews always play at normal speed).
@@ -1465,7 +1466,13 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     controller.addListener(() => _onPlaybackTick(controller));
-    await controller.setVolume(widget.project.muted ? 0.0 : 1.0);
+    // The incoming clip's own sound: the project's A1 mute
+    // silences it, and so does the clip's per-part mute — the
+    // playhead is entering THIS clip, so its flag is the one
+    // that counts.
+    await controller.setVolume(
+      (widget.project.muted || clip.muted) ? 0.0 : 1.0,
+    );
     // The clip's own playback rate: the preview plays the source
     // at the clip's speed, exactly as the export will render it
     // (the player's rate also shifts the audio's pitch — the
@@ -1839,7 +1846,15 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     if (player.activeIndex != active) {
       if (!player.loading) {
-        _loadTrackClip(player, entries[active], active, muted: muted);
+        // The load's volume input composes the TRACK mute (the
+        // [muted] parameter) with the ENTRY's own per-part mute:
+        // either one silences the entry's window.
+        _loadTrackClip(
+          player,
+          entries[active],
+          active,
+          muted: muted || entries[active].muted,
+        );
       }
       return;
     }
@@ -1903,7 +1918,9 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     // V2's picture is the point of the overlay, so its own audio
-    // stays silent in the preview (muted: true); A2 IS audio.
+    // stays silent in the preview (muted: true); an audio track
+    // plays unless its track mute or the entry's per-part mute
+    // silences it (the caller composes the two into [muted]).
     await controller.setVolume(muted ? 0.0 : 1.0);
     final VideoPlayerController? main = _controller;
     if (main != null && main.value.isInitialized && !_previewingExport) {
@@ -2296,7 +2313,7 @@ class _EditorScreenState extends State<EditorScreen> {
     setState(() {
       widget.project.muted = muted;
     });
-    _controller?.setVolume(muted ? 0.0 : 1.0);
+    _applyMainVolume();
     widget.store.update(widget.project);
   }
 
@@ -2325,6 +2342,97 @@ class _EditorScreenState extends State<EditorScreen> {
     widget.store.update(widget.project);
   }
 
+  /// The main preview player's effective volume: A1's track
+  /// mute (the project flag) silences everything; otherwise the
+  /// CURRENT clip's per-part mute silences just its own span —
+  /// the playhead entering a muted part drops the sound, and
+  /// leaving it brings the sound back. The export preview plays
+  /// the rendered file (the mutes are already baked into it),
+  /// so no part mute applies there.
+  double get _effectiveMainVolume {
+    if (widget.project.muted) return 0.0;
+    if (_previewingExport) return 1.0;
+    if (_currentClipIndex >= 0 &&
+        _currentClipIndex < _clips.length &&
+        _clips[_currentClipIndex].muted) {
+      return 0.0;
+    }
+    return 1.0;
+  }
+
+  /// Applies [_effectiveMainVolume] to the live main player.
+  /// Called wherever its inputs change: a source load (the
+  /// playhead starts in a part), either A1/part mute toggle, a
+  /// history restore. Clip loads apply it themselves (see
+  /// [_loadClipAt], which knows the incoming clip).
+  void _applyMainVolume() {
+    _controller?.setVolume(_effectiveMainVolume);
+  }
+
+  /// Per-part mute for the SELECTED V1 clip (the action row's
+  /// speaker button): flips just that clip's flag — the rest of
+  /// the track keeps playing, and A1's track mute still
+  /// overrides everything. Persisted through [_persistClips],
+  /// so it lands in the undo history like every other clip
+  /// edit.
+  void _toggleSelectedClipMuted() {
+    final int? index = _validSelectedClip;
+    if (index == null) return;
+    final EditClip clip = _clips[index];
+    setState(() {
+      _clips = <EditClip>[
+        for (int i = 0; i < _clips.length; i++)
+          i == index ? clip.copyWith(muted: !clip.muted) : _clips[i],
+      ];
+    });
+    // The playhead may be inside the toggled clip: its sound
+    // changes right away.
+    if (index == _currentClipIndex) _applyMainVolume();
+    _persistClips();
+  }
+
+  /// Per-part mute for the SELECTED extra-audio entry (the
+  /// action row's speaker button — audio entries only; overlay
+  /// video carries no sound to mute): flips just that entry's
+  /// flag. The track keeps playing outside the entry's window,
+  /// and the track's own mute still overrides the whole track.
+  /// Persisted through [_persistOverlays] (undo history).
+  void _toggleSelectedOverlayMuted() {
+    final ({bool video, int track, int index})? selection =
+        _selectedOverlay;
+    if (selection == null || selection.video) return;
+    if (selection.track < 0 || selection.track >= _aTracks.length) {
+      return;
+    }
+    final List<OverlayClip> entries = _aTracks[selection.track];
+    if (selection.index < 0 || selection.index >= entries.length) {
+      return;
+    }
+    final OverlayClip entry = entries[selection.index];
+    final bool nowMuted = !entry.muted;
+    setState(() {
+      _aTracks = <List<OverlayClip>>[
+        for (int t = 0; t < _aTracks.length; t++)
+          t == selection.track
+              ? <OverlayClip>[
+                  for (int i = 0; i < entries.length; i++)
+                    i == selection.index
+                        ? entry.copyWith(muted: nowMuted)
+                        : entries[i],
+                ]
+              : _aTracks[t],
+      ];
+    });
+    // If this entry is the one its track's player is holding,
+    // its sound changes right away (the track mute still wins).
+    if (selection.track < _aPlayers.length &&
+        _aPlayers[selection.track].activeIndex == selection.index) {
+      _aPlayers[selection.track].controller?.setVolume(
+            (_aTrackMutedAt(selection.track) || nowMuted) ? 0.0 : 1.0,
+          );
+    }
+    _persistOverlays();
+  }
 
   // ------------------------------------------------------------------
   // Trim (Edit tab).
@@ -2632,7 +2740,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _initClipsFromProject(durationMs);
         if (_clips.isNotEmpty) {
           await _loadClipAt(0, _clips.first.startMs);
-          _controller?.setVolume(p.muted ? 0.0 : 1.0);
+          _applyMainVolume();
           if (oldEditMs > 0) {
             _seekToEditMs(oldEditMs.clamp(0, _editDurationMs).toInt());
           }
@@ -2944,8 +3052,10 @@ class _EditorScreenState extends State<EditorScreen> {
                   startMs: 0,
                   endMs: duration,
                   // Reset widens the RANGE; the clip's speed is a
-                  // separate control (the Speed panel's 1x chip).
+                  // separate control (the Speed panel's 1x chip),
+                  // and so is its per-part mute.
                   speed: clip.speed,
+                  muted: clip.muted,
                 )
               : _clips[i],
       ];
@@ -3007,14 +3117,17 @@ class _EditorScreenState extends State<EditorScreen> {
             startMs: clip.startMs,
             endMs: positionMs,
             // Both halves keep the clip's rate: a split divides
-            // the source range, not the speed.
+            // the source range, not the speed. They keep its
+            // per-part mute too — both halves are the same part.
             speed: clip.speed,
+            muted: clip.muted,
           ),
           EditClip(
             sourcePath: clip.sourcePath,
             startMs: positionMs,
             endMs: clip.endMs,
             speed: clip.speed,
+            muted: clip.muted,
           ),
           ..._clips.sublist(_currentClipIndex + 1),
         ];
@@ -3132,7 +3245,9 @@ class _EditorScreenState extends State<EditorScreen> {
             // The range resets; the speed is kept from the first
             // clip (a merge into one clip cannot keep several
             // rates — the Speed panel's 1x chip resets it fully).
+            // The per-part mute follows the same compromise.
             speed: _clips.first.speed,
+            muted: _clips.first.muted,
           ),
         ];
         _selectedClip = null;
@@ -3161,6 +3276,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 startMs: 0,
                 endMs: _sourceDurationOf(c.sourcePath) ?? c.endMs,
                 speed: c.speed,
+                muted: c.muted,
               ),
             )
             .toList();
@@ -3296,19 +3412,24 @@ class _EditorScreenState extends State<EditorScreen> {
       // that end up empty are not sent — and neither is a MUTED
       // track: its own mute (see _toggleTrackMute) leaves it out
       // of the composition entirely, so it contributes nothing.
-      // Any audio track at all forces the clips route — the
-      // plain single-item path is a one-sequence export.
+      // A muted ENTRY is skipped the same way (per-part mute):
+      // the sequence builder places the remaining entries by
+      // their absolute offsets, so the gap where the muted
+      // entry sat keeps its timing. Any audio track at all
+      // forces the clips route — the plain single-item path is
+      // a one-sequence export.
       final List<ExportAudioTrack> exportAudioTracks =
           <ExportAudioTrack>[
         for (int t = 0; t < _aTracks.length; t++)
           if (!_aTrackMutedAt(t) &&
               _aTracks[t].any(
-                (OverlayClip e) => e.startOffsetMs < editDuration,
+                (OverlayClip e) =>
+                    !e.muted && e.startOffsetMs < editDuration,
               ))
             ExportAudioTrack(
               clips: <ExportAudioClip>[
                 for (final OverlayClip e in _aTracks[t])
-                  if (e.startOffsetMs < editDuration)
+                  if (!e.muted && e.startOffsetMs < editDuration)
                     ExportAudioClip(
                       sourcePath: e.sourcePath,
                       startOffset:
@@ -3353,6 +3474,10 @@ class _EditorScreenState extends State<EditorScreen> {
           firstClip.startMs == 0 &&
           firstClip.reversedPath == null &&
           firstClip.speed == 1.0 &&
+          // A per-part muted single clip must take the clips
+          // route: only there does its item get the audio
+          // removed — the plain path knows only the global mute.
+          !firstClip.muted &&
           exportTexts.isEmpty &&
           exportAudioTracks.isEmpty &&
           firstSourceDuration != null &&
@@ -3398,6 +3523,9 @@ class _EditorScreenState extends State<EditorScreen> {
                     start: Duration(milliseconds: c.effectiveStartMs),
                     end: Duration(milliseconds: c.effectiveEndMs),
                     speed: c.speed,
+                    // Per-part mute: the engine builds this
+                    // clip's item with its audio removed.
+                    muted: c.muted,
                   ),
                 )
                 .toList(),
@@ -5110,7 +5238,9 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The timeline's action row, shown while anything is selected
   /// or the edit holds several clips: the selection's description
-  /// with the delete (dustbin) button and the undo/redo pair,
+  /// with the delete (dustbin) button, a per-part speaker toggle
+  /// (a V1 clip, or an extra-AUDIO entry — overlay video has no
+  /// sound to mute, so it gets none), and the undo/redo pair,
   /// plus Reset whenever anything is cut away. (There is no
   /// Cancel button: tapping the selected clip again — or empty
   /// timeline space — deselects.) The selection may be a V1
@@ -5170,6 +5300,17 @@ class _EditorScreenState extends State<EditorScreen> {
           if (overlayClip != null) ...<Widget>[
             _DeleteIconButton(onPressed: _deleteSelectedOverlay),
             const SizedBox(width: 4),
+            if (!overlay!.video) ...<Widget>[
+              _HistoryButton(
+                icon: overlayClip.muted
+                    ? Icons.volume_off
+                    : Icons.volume_up,
+                tooltip:
+                    overlayClip.muted ? 'Unmute part' : 'Mute part',
+                onPressed: _toggleSelectedOverlayMuted,
+              ),
+              const SizedBox(width: 4),
+            ],
             _HistoryButton(
               icon: Icons.undo,
               tooltip: 'Undo',
@@ -5183,6 +5324,12 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ] else if (clip != null) ...<Widget>[
             _DeleteIconButton(onPressed: _deleteSelectedClip),
+            const SizedBox(width: 4),
+            _HistoryButton(
+              icon: clip.muted ? Icons.volume_off : Icons.volume_up,
+              tooltip: clip.muted ? 'Unmute part' : 'Mute part',
+              onPressed: _toggleSelectedClipMuted,
+            ),
             const SizedBox(width: 4),
             _HistoryButton(
               icon: Icons.undo,
@@ -6289,7 +6436,9 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The A1 audio lane's track: the V1 clips' own audio, linked
   /// to V1 — same clips, same joins (marked with a darker line at
-  /// every clip boundary).
+  /// every clip boundary). A muted CLIP's span is shaded with a
+  /// speaker-off glyph (per-part mute); [muted] here is A1's
+  /// track-level mute, which dims every bar.
   ///
   /// HONESTY NOTE: the plugin exposes no audio samples, so this
   /// waveform is decorative styling only — bar heights are a
@@ -6336,6 +6485,39 @@ class _EditorScreenState extends State<EditorScreen> {
                 ],
               ),
             ),
+            // Per-part mute: a muted clip's span on A1 draws
+            // dimmed under a translucent shade, with a tiny
+            // speaker-off glyph at its start. (The track-level
+            // mute above dims the WHOLE lane's bars instead;
+            // the two states stay distinguishable.)
+            if (!_previewingExport && totalMs > 0)
+              for (int i = 0; i < _clips.length; i++)
+                if (_clips[i].muted) ...<Widget>[
+                  Positioned(
+                    left: xFor(_clipStartOffset(i) / totalMs),
+                    width: xFor(
+                          (_clipStartOffset(i) +
+                                  _clips[i].editDurationMs) /
+                              totalMs,
+                        ) -
+                        xFor(_clipStartOffset(i) / totalMs),
+                    top: 0,
+                    bottom: 0,
+                    child: Container(color: const Color(0xB3101010)),
+                  ),
+                  Positioned(
+                    left: xFor(_clipStartOffset(i) / totalMs) + 2,
+                    top: 0,
+                    bottom: 0,
+                    child: const Center(
+                      child: Icon(
+                        Icons.volume_off,
+                        size: 9,
+                        color: VydraColors.textTertiary,
+                      ),
+                    ),
+                  ),
+                ],
             // A darker line on every clip join, matching V1's
             // dividers.
             if (!_previewingExport && totalMs > 0)

@@ -40,6 +40,7 @@ class EditClip {
     this.speed = 1.0,
     this.reversedPath,
     this.reversedNoAudio = false,
+    this.muted = false,
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -54,6 +55,9 @@ class EditClip {
       // 'reversedPath' key: the clip plays forward.
       reversedPath: json['reversedPath'] as String?,
       reversedNoAudio: json['reversedNoAudio'] as bool? ?? false,
+      // Projects saved before per-part mute existed have no
+      // 'muted' key: the clip plays with sound.
+      muted: json['muted'] as bool? ?? false,
     );
   }
 
@@ -87,6 +91,13 @@ class EditClip {
   /// the pass, never hidden). The Speed & Reverse panel says so
   /// while the clip is reversed.
   final bool reversedNoAudio;
+
+  /// Per-part mute: true silences THIS clip only — the preview
+  /// drops the main player's volume while the playhead is inside
+  /// it, and the export builds its item with the audio removed.
+  /// A1's track mute (the project's own flag) still overrides
+  /// the whole track; the two compose — either one silences.
+  final bool muted;
 
   bool get isReversed => reversedPath != null;
 
@@ -128,6 +139,7 @@ class EditClip {
     double? speed,
     String? reversedPath,
     bool? reversedNoAudio,
+    bool? muted,
     bool clearReversedPath = false,
   }) {
     return EditClip(
@@ -140,6 +152,7 @@ class EditClip {
       reversedNoAudio: clearReversedPath
           ? false
           : (reversedNoAudio ?? this.reversedNoAudio),
+      muted: muted ?? this.muted,
     );
   }
 
@@ -157,6 +170,9 @@ class EditClip {
       if (reversedPath != null) 'reversedPath': reversedPath,
       if (reversedPath != null && reversedNoAudio)
         'reversedNoAudio': true,
+      // Per-part mute follows the same rule: written only while
+      // the clip is muted.
+      if (muted) 'muted': true,
     };
   }
 }
@@ -176,6 +192,7 @@ class OverlayClip {
     required this.startOffsetMs,
     required this.durationMs,
     required this.sourceInMs,
+    this.muted = false,
   });
 
   factory OverlayClip.fromJson(Map<String, dynamic> json) {
@@ -184,6 +201,9 @@ class OverlayClip {
       startOffsetMs: (json['startOffsetMs'] as num?)?.toInt() ?? 0,
       durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
       sourceInMs: (json['sourceInMs'] as num?)?.toInt() ?? 0,
+      // Projects saved before per-part mute existed have no
+      // 'muted' key: the entry plays with sound.
+      muted: json['muted'] as bool? ?? false,
     );
   }
 
@@ -198,8 +218,33 @@ class OverlayClip {
   /// Where playback starts inside the source file.
   final int sourceInMs;
 
+  /// Per-part mute: true silences THIS entry only — an extra
+  /// AUDIO track's entry is silent in the preview during its
+  /// window and skipped in the export (the surrounding gaps
+  /// keep its timing). The track's own mute still overrides the
+  /// whole track; the two compose — either one silences. On a
+  /// VIDEO track the flag is carried but ignored: overlay video
+  /// carries no audio in the preview or in exports.
+  final bool muted;
+
   /// Where the clip ends on the edit timeline (exclusive).
   int get endOffsetMs => startOffsetMs + durationMs;
+
+  OverlayClip copyWith({
+    String? sourcePath,
+    int? startOffsetMs,
+    int? durationMs,
+    int? sourceInMs,
+    bool? muted,
+  }) {
+    return OverlayClip(
+      sourcePath: sourcePath ?? this.sourcePath,
+      startOffsetMs: startOffsetMs ?? this.startOffsetMs,
+      durationMs: durationMs ?? this.durationMs,
+      sourceInMs: sourceInMs ?? this.sourceInMs,
+      muted: muted ?? this.muted,
+    );
+  }
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -207,6 +252,8 @@ class OverlayClip {
       'startOffsetMs': startOffsetMs,
       'durationMs': durationMs,
       'sourceInMs': sourceInMs,
+      // Written only while the entry is muted, like EditClip's.
+      if (muted) 'muted': true,
     };
   }
 }
