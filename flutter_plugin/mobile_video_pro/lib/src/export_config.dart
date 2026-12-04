@@ -2,6 +2,22 @@ import 'export_profiles.dart';
 import 'branding.dart';
 import 'export_validation.dart';
 
+/// One kept segment of the source for a segmented (multi-part)
+/// export: the half-open range [start, end) as offsets into the
+/// source. A segmented export renders each segment of the same input
+/// and concatenates them into one output file, in list order.
+class ExportSegment {
+  const ExportSegment({required this.start, required this.end});
+
+  final Duration start;
+  final Duration end;
+
+  Map<String, Object?> toMap() => {
+    'startMs': start.inMilliseconds,
+    'endMs': end.inMilliseconds,
+  };
+}
+
 enum VideoCodec { h264, hevc, proRes, vp9, av1, hevcWithAlpha }
 enum AudioCodec { aac, pcm, opus }
 enum DynamicRange { sdr, hdr10, hlg }
@@ -24,6 +40,7 @@ class ExportConfig {
     this.metadata = const {},
     this.trimStart,
     this.trimEnd,
+    this.segments,
   });
 
   final String inputPath;
@@ -50,6 +67,16 @@ class ExportConfig {
   final Duration? trimStart;
   final Duration? trimEnd;
 
+  /// Kept segments of the source for a multi-part export, in order.
+  /// When set (and non-empty), the native side renders one clipped
+  /// item per segment from the same input and concatenates them into
+  /// the single output file; anything between segments is left out.
+  /// Mutually exclusive with [trimStart]/[trimEnd] — a one-segment
+  /// export is just a trim and should use those instead. Android
+  /// (Media3) honours it; the iOS build refuses segmented exports
+  /// with a typed `segments_not_supported` error.
+  final List<ExportSegment>? segments;
+
   int get frameRate => customFrameRate ?? profile.frameRate;
   int get videoBitrate => customVideoBitrate ?? profile.videoBitrate;
 
@@ -72,5 +99,7 @@ class ExportConfig {
     'metadata': metadata,
     if (trimStart != null) 'trimStartMs': trimStart!.inMilliseconds,
     if (trimEnd != null) 'trimEndMs': trimEnd!.inMilliseconds,
+    if (segments != null)
+      'segments': segments!.map((s) => s.toMap()).toList(),
   };
 }
