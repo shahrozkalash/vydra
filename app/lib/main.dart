@@ -1464,7 +1464,16 @@ class _EditorScreenState extends State<EditorScreen> {
             colors: <Color>[Color(0xFF0A0A0A), VydraColors.background],
           ),
         ),
+        // bottom: false is load-bearing: the system bottom inset
+        // must NOT lift the body column, or the tools strip's
+        // painted surface stops that far short of the screen's
+        // bottom edge and its nav-bar clearance shows as a dead
+        // band above the tab bar. With extendBody the column runs
+        // to the true bottom edge, the strip container is the last
+        // painted child, and its clearance hides behind the
+        // frosted navigation bar.
         child: SafeArea(
+          bottom: false,
           child: Column(
             children: <Widget>[
               Expanded(
@@ -1733,19 +1742,28 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The timeline bar: one track spanning the whole source clip,
-  /// pinned under the preview just above the tools strip. The
-  /// plugin's timeline API is a data model (OTIO/EDL export) with
-  /// no frame extraction, so the track is styled rather than a
-  /// filmstrip: tick marks, the clip's start/end times, a playhead
-  /// that follows playback, and the cut model drawn on it — kept
-  /// parts bright, deleted parts dimmed with an ✕, silver markers
-  /// on every part boundary, and the selected part outlined. Tap
-  /// selects the part under the finger (and seeks); drag seeks.
-  /// While an export is being previewed the track shows the
+  /// The multi-track timeline, pinned under the preview just
+  /// above the tools strip: Premiere-style lanes on one shared
+  /// time scale, with ONE playhead spanning every lane (knob on
+  /// top, line through all lanes):
+  ///   V1 — the video lane. The plugin's timeline API is a data
+  ///        model (OTIO/EDL export) with no frame extraction, so
+  ///        the track is styled rather than a filmstrip: tick
+  ///        marks, kept parts bright, deleted parts dimmed with
+  ///        an ✕, silver markers on every part boundary, and the
+  ///        selected part outlined. Tap selects the part under
+  ///        the finger (and seeks); drag seeks.
+  ///   A1 — the audio lane for the SAME clip, linked to V1: same
+  ///        kept parts, same deleted gaps dimmed the same way,
+  ///        drawn as a waveform (see _buildAudioTrack's honesty
+  ///        note). Tap/drag seeks; part selection lives on V1
+  ///        only.
+  /// While an export is being previewed both lanes show the
   /// exported file's full range, undimmed. The live position
   /// readout lives on the transport bar, so the timeline carries
-  /// only the static end labels.
+  /// only the static end labels, aligned under the lanes. Lanes
+  /// are assembled from a small spec list so future lanes (text,
+  /// overlays) slot in as extra rows.
   Widget _buildTimeline() {
     final VideoPlayerController controller = _controller!;
     final int durationMs = _durationMs;
@@ -1779,6 +1797,9 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final int? selected =
         !_previewingExport ? _selectedSegment : null;
+    const double headerWidth = 30;
+    const double headerGap = 6;
+    const double laneHeight = 34;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
       child: Column(
@@ -1788,192 +1809,366 @@ class _EditorScreenState extends State<EditorScreen> {
             _buildSegmentActionRow(),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
-              final double width = constraints.maxWidth;
-              double xFor(double fraction) =>
-                  (fraction * width).clamp(0.0, width).toDouble();
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapUp: (TapUpDetails details) =>
-                    _onTimelineTap(details.localPosition.dx / width),
-                onHorizontalDragStart: (DragStartDetails details) =>
-                    _onTimelineTap(details.localPosition.dx / width),
-                onHorizontalDragUpdate: (DragUpdateDetails details) =>
-                    _seekToFraction(details.localPosition.dx / width),
-                child: Container(
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: VydraColors.surfaceRaised,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: VydraColors.border),
+              final double laneWidth =
+                  constraints.maxWidth - headerWidth - headerGap;
+              // The lane specs: label chip, whether taps select
+              // parts (V1 only), and the track itself. Future
+              // lanes append one entry here.
+              final List<({String label, bool selectsParts, Widget track})>
+                  lanes =
+                  <({String label, bool selectsParts, Widget track})>[
+                (
+                  label: 'V1',
+                  selectsParts: true,
+                  track: _buildVideoTrack(
+                    laneWidth,
+                    gaps,
+                    boundaries,
+                    selected,
                   ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: ValueListenableBuilder<VideoPlayerValue>(
-                      valueListenable: controller,
-                      builder: (
-                        BuildContext context,
-                        VideoPlayerValue value,
-                        Widget? child,
-                      ) {
-                        final int durMs = value.duration.inMilliseconds;
-                        final double playFraction = durMs > 0
-                            ? (value.position.inMilliseconds / durMs)
-                                .clamp(0.0, 1.0)
-                                .toDouble()
-                            : 0.0;
-                        final double headX = (playFraction * width)
-                            .clamp(6.0, width - 6.0)
-                            .toDouble();
-                        return Stack(
+                ),
+                (
+                  label: 'A1',
+                  selectsParts: false,
+                  track: _buildAudioTrack(laneWidth, gaps),
+                ),
+              ];
+              return Stack(
+                children: <Widget>[
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      for (int i = 0; i < lanes.length; i++) ...<Widget>[
+                        if (i > 0) const SizedBox(height: 4),
+                        Row(
                           children: <Widget>[
-                            // Tick marks every tenth of the clip.
-                            Positioned.fill(
-                              child: Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: <Widget>[
-                                  for (int i = 0; i < 11; i++)
-                                    Container(
-                                      width: 1,
-                                      height: i % 5 == 0 ? 12 : 7,
-                                      color: VydraColors.border,
-                                    ),
-                                ],
-                              ),
-                            ),
-                            // Deleted regions: dimmed, with an
-                            // ✕ when the gap is wide enough to
-                            // carry one.
-                            for (final List<double> gap in gaps) ...<Widget>[
-                              Positioned(
-                                left: xFor(gap[0]),
-                                top: 0,
-                                bottom: 0,
-                                width: xFor(gap[1]) - xFor(gap[0]),
-                                child: const ColoredBox(
-                                  color: Color(0x8C000000),
-                                ),
-                              ),
-                              if (xFor(gap[1]) - xFor(gap[0]) > 30)
-                                Positioned(
-                                  left: xFor(gap[0]),
-                                  top: 0,
-                                  bottom: 0,
-                                  width: xFor(gap[1]) - xFor(gap[0]),
-                                  child: const Center(
-                                    child: Text(
-                                      '✕',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        color: VydraColors.textTertiary,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                            // The selected part, outlined in
-                            // silver over its span.
-                            if (selected != null &&
-                                selected < _segments.length &&
-                                durMs > 0)
-                              Positioned(
-                                left: xFor(
-                                  _segments[selected].startMs / durMs,
-                                ),
-                                top: 0,
-                                bottom: 0,
-                                width: xFor(
-                                      _segments[selected].endMs / durMs,
-                                    ) -
-                                    xFor(
-                                      _segments[selected].startMs / durMs,
-                                    ),
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    color: const Color(0x14FFFFFF),
-                                    border: Border.all(
-                                      color: VydraColors.silver,
-                                      width: 1.5,
-                                    ),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                ),
-                              ),
-                            // A silver marker on every part
-                            // boundary.
-                            for (final double fraction in boundaries)
-                              Positioned(
-                                left: (xFor(fraction) - 1)
-                                    .clamp(0.0, width - 2)
-                                    .toDouble(),
-                                top: 0,
-                                bottom: 0,
-                                child: Container(
-                                  width: 2,
-                                  color: VydraColors.silver,
-                                ),
-                              ),
-                            // Playhead: knob on top, line through the
-                            // track, centered on the play position.
-                            Positioned(
-                              left: headX - 6,
-                              top: 0,
-                              bottom: 0,
-                              width: 12,
-                              child: Column(
-                                children: <Widget>[
-                                  Container(
-                                    width: 10,
-                                    height: 10,
-                                    decoration: const BoxDecoration(
-                                      color: VydraColors.silver,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  Expanded(
-                                    child: Center(
-                                      child: Container(
-                                        width: 2,
-                                        color: VydraColors.silver,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                            _laneHeader(lanes[i].label, laneHeight),
+                            const SizedBox(width: headerGap),
+                            Expanded(
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTapUp: (TapUpDetails details) =>
+                                    lanes[i].selectsParts
+                                        ? _onTimelineTap(
+                                            details.localPosition.dx /
+                                                laneWidth,
+                                          )
+                                        : _seekToFraction(
+                                            details.localPosition.dx /
+                                                laneWidth,
+                                          ),
+                                onHorizontalDragStart:
+                                    (DragStartDetails details) =>
+                                        lanes[i].selectsParts
+                                            ? _onTimelineTap(
+                                                details.localPosition.dx /
+                                                    laneWidth,
+                                              )
+                                            : _seekToFraction(
+                                                details.localPosition.dx /
+                                                    laneWidth,
+                                              ),
+                                onHorizontalDragUpdate:
+                                    (DragUpdateDetails details) =>
+                                        _seekToFraction(
+                                          details.localPosition.dx /
+                                              laneWidth,
+                                        ),
+                                child: lanes[i].track,
                               ),
                             ),
                           ],
-                        );
-                      },
+                        ),
+                      ],
+                    ],
+                  ),
+                  // The single shared playhead over all lanes:
+                  // knob on top of the first lane, line through
+                  // every lane. IgnorePointer — the lanes below
+                  // own the gestures.
+                  Positioned(
+                    left: headerWidth + headerGap,
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    child: IgnorePointer(
+                      child: ValueListenableBuilder<VideoPlayerValue>(
+                        valueListenable: controller,
+                        builder: (
+                          BuildContext context,
+                          VideoPlayerValue value,
+                          Widget? child,
+                        ) {
+                          final int durMs = value.duration.inMilliseconds;
+                          final double playFraction = durMs > 0
+                              ? (value.position.inMilliseconds / durMs)
+                                  .clamp(0.0, 1.0)
+                                  .toDouble()
+                              : 0.0;
+                          final double headX = (playFraction * laneWidth)
+                              .clamp(6.0, laneWidth - 6.0)
+                              .toDouble();
+                          return Stack(
+                            children: <Widget>[
+                              Positioned(
+                                left: headX - 6,
+                                top: 0,
+                                bottom: 0,
+                                width: 12,
+                                child: Column(
+                                  children: <Widget>[
+                                    Container(
+                                      width: 10,
+                                      height: 10,
+                                      decoration: const BoxDecoration(
+                                        color: VydraColors.silver,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Center(
+                                        child: Container(
+                                          width: 2,
+                                          color: VydraColors.silver,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
                     ),
                   ),
-                ),
+                ],
               );
             },
           ),
           const SizedBox(height: 4),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: <Widget>[
-              const Text(
-                '0:00',
-                style: TextStyle(
-                  fontSize: 10,
-                  color: VydraColors.textTertiary,
+          Padding(
+            padding:
+                const EdgeInsets.only(left: headerWidth + headerGap),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                const Text(
+                  '0:00',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: VydraColors.textTertiary,
+                  ),
                 ),
-              ),
-              Text(
-                _formatDuration(Duration(milliseconds: durationMs)),
-                style: const TextStyle(
-                  fontSize: 10,
-                  color: VydraColors.textTertiary,
+                Text(
+                  _formatDuration(Duration(milliseconds: durationMs)),
+                  style: const TextStyle(
+                    fontSize: 10,
+                    color: VydraColors.textTertiary,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
     );
+  }
+
+  /// A lane's fixed header chip (V1, A1, …) in the timeline's
+  /// left column, aligned with its lane.
+  Widget _laneHeader(String label, double height) {
+    return Container(
+      width: 30,
+      height: height,
+      decoration: BoxDecoration(
+        color: VydraColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Center(
+        child: Text(
+          label,
+          style: const TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.5,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The V1 video lane's track: tick marks, deleted regions
+  /// dimmed with an ✕, the selected part outlined in silver, and
+  /// a silver marker on every part boundary. (The shared
+  /// playhead is drawn over all lanes by _buildTimeline.)
+  Widget _buildVideoTrack(
+    double width,
+    List<List<double>> gaps,
+    Set<double> boundaries,
+    int? selected,
+  ) {
+    double xFor(double fraction) =>
+        (fraction * width).clamp(0.0, width).toDouble();
+    return Container(
+      height: 34,
+      decoration: BoxDecoration(
+        color: VydraColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: Stack(
+          children: <Widget>[
+            // Tick marks every tenth of the clip.
+            Positioned.fill(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  for (int i = 0; i < 11; i++)
+                    Container(
+                      width: 1,
+                      height: i % 5 == 0 ? 12 : 7,
+                      color: VydraColors.border,
+                    ),
+                ],
+              ),
+            ),
+            // Deleted regions: dimmed, with an ✕ when the gap is
+            // wide enough to carry one.
+            for (final List<double> gap in gaps) ...<Widget>[
+              Positioned(
+                left: xFor(gap[0]),
+                top: 0,
+                bottom: 0,
+                width: xFor(gap[1]) - xFor(gap[0]),
+                child: const ColoredBox(
+                  color: Color(0x8C000000),
+                ),
+              ),
+              if (xFor(gap[1]) - xFor(gap[0]) > 30)
+                Positioned(
+                  left: xFor(gap[0]),
+                  top: 0,
+                  bottom: 0,
+                  width: xFor(gap[1]) - xFor(gap[0]),
+                  child: const Center(
+                    child: Text(
+                      '✕',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: VydraColors.textTertiary,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+            // The selected part, outlined in silver over its
+            // span.
+            if (selected != null &&
+                selected < _segments.length &&
+                _durationMs > 0)
+              Positioned(
+                left: xFor(_segments[selected].startMs / _durationMs),
+                top: 0,
+                bottom: 0,
+                width: xFor(_segments[selected].endMs / _durationMs) -
+                    xFor(_segments[selected].startMs / _durationMs),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0x14FFFFFF),
+                    border: Border.all(
+                      color: VydraColors.silver,
+                      width: 1.5,
+                    ),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                ),
+              ),
+            // A silver marker on every part boundary.
+            for (final double fraction in boundaries)
+              Positioned(
+                left: (xFor(fraction) - 1).clamp(0.0, width - 2).toDouble(),
+                top: 0,
+                bottom: 0,
+                child: Container(
+                  width: 2,
+                  color: VydraColors.silver,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The A1 audio lane's track: the SAME clip's audio, linked to
+  /// V1 — same kept parts, same deleted gaps, dimmed identically.
+  ///
+  /// HONESTY NOTE: the plugin exposes no audio samples, so this
+  /// waveform is decorative styling only — bar heights are a
+  /// deterministic hash of the bar index (the same shape on every
+  /// build), NOT the clip's real audio levels.
+  Widget _buildAudioTrack(double width, List<List<double>> gaps) {
+    double xFor(double fraction) =>
+        (fraction * width).clamp(0.0, width).toDouble();
+    final int barCount = (width / 4).floor();
+    return Container(
+      height: 34,
+      decoration: BoxDecoration(
+        color: const Color(0xFF101010),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: Stack(
+          children: <Widget>[
+            // The faux waveform (see the honesty note above): a
+            // row of bars whose heights are hashed from the bar
+            // index.
+            Positioned.fill(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  for (int i = 0; i < barCount; i++)
+                    Container(
+                      width: 2,
+                      height: _waveBarHeight(i),
+                      color: const Color(0xFF7A7A80),
+                    ),
+                ],
+              ),
+            ),
+            // Deleted regions dim exactly as on V1.
+            for (final List<double> gap in gaps)
+              Positioned(
+                left: xFor(gap[0]),
+                top: 0,
+                bottom: 0,
+                width: xFor(gap[1]) - xFor(gap[0]),
+                child: const ColoredBox(
+                  color: Color(0x8C000000),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Deterministic faux-waveform bar height for bar [i], in the
+  /// 4–26px range inside the 34px lane (decorative — see
+  /// _buildAudioTrack's honesty note).
+  double _waveBarHeight(int i) {
+    int hash = (i * 1103515245 + 12345) & 0x7fffffff;
+    hash = (hash >> 9) % 100;
+    return 4 + hash / 100.0 * 22;
   }
 
   /// The tools strip: ONE horizontally scrollable row of compact
