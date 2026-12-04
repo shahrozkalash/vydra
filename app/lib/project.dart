@@ -27,6 +27,330 @@ class ClipSegment {
   }
 }
 
+
+/// One volume-envelope point (DJ engine round, audio_envelope.py):
+/// a gain in decibels at a clip-local time. Times are integer
+/// clip-local EDIT-clock milliseconds, strictly increasing;
+/// [db] is -60..+12. The gain between points is piecewise-linear
+/// in the dB domain and the end values are held outside the
+/// point range — see [envelopeGainDb]. At most
+/// [kEnvelopeMaxPoints] points per clip/entry.
+class EnvelopePoint {
+  const EnvelopePoint({required this.tMs, required this.db});
+  factory EnvelopePoint.fromJson(Map<String, dynamic> json) {
+    return EnvelopePoint(
+      tMs: (json['t'] as num?)?.toInt() ?? 0,
+      db: ((json['db'] as num?)?.toDouble() ?? 0.0).clamp(-60.0, 12.0),
+    );
+  }
+  final int tMs;
+  final double db;
+  Map<String, dynamic> toJson() => <String, dynamic>{'t': tMs, 'db': db};
+}
+
+/// The engine's envelope point cap (audio_envelope.MAX_POINTS).
+const int kEnvelopeMaxPoints = 200;
+
+/// The gain in dB of [points] at clip-local [tMs]: piecewise-linear
+/// in dB, end values held outside — a direct port of
+/// audio_envelope.envelope_gain_db.
+double envelopeGainDb(List<EnvelopePoint> points, int tMs) {
+  if (points.isEmpty) return 0.0;
+  if (tMs <= points.first.tMs) return points.first.db;
+  if (tMs >= points.last.tMs) return points.last.db;
+  for (int i = 0; i + 1 < points.length; i++) {
+    final EnvelopePoint a = points[i];
+    final EnvelopePoint b = points[i + 1];
+    if (tMs >= a.tMs && tMs <= b.tMs) {
+      if (b.tMs == a.tMs) return b.db;
+      return a.db + (b.db - a.db) * (tMs - a.tMs) / (b.tMs - a.tMs);
+    }
+  }
+  return points.last.db;
+}
+
+/// Converts decibels to a linear gain; -60 dB and below is silence,
+/// matching audio_envelope.gain_curve.
+double dbToLinear(double db) =>
+    db <= -60.0 ? 0.0 : _pow10(db / 20.0);
+
+double _pow10(double x) {
+  // 10^x via exp, avoiding a dart:math import change in callers.
+  return _exp(x * 2.302585092994046);
+}
+
+double _exp(double x) {
+  // Series is too slow for large x; db/20 stays within +-3.1, so
+  // x stays within +-7.2 and a range-reduced series is accurate.
+  final int k = (x / 0.6931471805599453).round();
+  final double r = x - k * 0.6931471805599453;
+  double sum = 1.0;
+  double term = 1.0;
+  for (int i = 1; i <= 18; i++) {
+    term *= r / i;
+    sum += term;
+  }
+  double pow2 = 1.0;
+  final int n = k.abs();
+  for (int i = 0; i < n; i++) {
+    pow2 *= 2.0;
+  }
+  return k >= 0 ? sum * pow2 : sum / pow2;
+}
+
+/// A beat pump stored on a clip/entry (editor_core
+/// _validate_beat_pump): a periodic duck (or swell) locked to a
+/// beat grid. [rate] is one of 0.25/0.5/1.0/2.0/4.0 in the engine;
+/// the app offers 0.5/1.0/2.0. [attack] + [release] are fractions
+/// of one beat and must sum to at most 1. [bpm] / [offsetMs] are
+/// the grid the pump follows — the pump's own grid when set, else
+/// the project's.
+class BeatPump {
+  const BeatPump({
+    this.depthDb = 6.0,
+    this.rate = 1.0,
+    this.attack = 0.15,
+    this.release = 0.6,
+    this.shape = 'duck',
+    this.bpm,
+    this.offsetMs = 0,
+  });
+  factory BeatPump.fromJson(Map<String, dynamic> json) {
+    return BeatPump(
+      depthDb: ((json['depth_db'] as num?)?.toDouble() ?? 6.0)
+          .clamp(0.0, 24.0),
+      rate: (json['rate'] as num?)?.toDouble() ?? 1.0,
+      attack: ((json['attack'] as num?)?.toDouble() ?? 0.15)
+          .clamp(0.0, 1.0),
+      release: ((json['release'] as num?)?.toDouble() ?? 0.6)
+          .clamp(0.0, 1.0),
+      shape: json['shape'] as String? == 'swell' ? 'swell' : 'duck',
+      bpm: (json['bpm'] as num?)?.toDouble(),
+      offsetMs: (json['offset_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
+  final double depthDb;
+  final double rate;
+  final double attack;
+  final double release;
+  final String shape;
+  final double? bpm;
+  final int offsetMs;
+
+  BeatPump copyWith({
+    double? depthDb,
+    double? rate,
+    double? attack,
+    double? release,
+    String? shape,
+    double? bpm,
+    int? offsetMs,
+  }) {
+    return BeatPump(
+      depthDb: depthDb ?? this.depthDb,
+      rate: rate ?? this.rate,
+      attack: attack ?? this.attack,
+      release: release ?? this.release,
+      shape: shape ?? this.shape,
+      bpm: bpm ?? this.bpm,
+      offsetMs: offsetMs ?? this.offsetMs,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'depth_db': depthDb,
+      'rate': rate,
+      'attack': attack,
+      'release': release,
+      'shape': shape,
+      if (bpm != null) 'bpm': bpm,
+      'offset_ms': offsetMs,
+    };
+  }
+
+  /// The pump's gain in dB at clip-local [tMs], following
+  /// audio_envelope.pump_points semantics: on each beat the gain
+  /// moves to the peak (-depth for duck, +depth clamped to +12
+  /// for swell) over [attack] of the period and recovers to 0
+  /// over [release]. Returns 0 when no usable [bpm] is given.
+  double gainDbAt(int tMs, double? gridBpm, int gridOffsetMs) {
+    final double? useBpm = bpm ?? gridBpm;
+    if (useBpm == null || useBpm <= 0) return 0.0;
+    final int useOffset = bpm != null ? offsetMs : gridOffsetMs;
+    final double period = 60000.0 / (useBpm * rate);
+    if (period <= 0) return 0.0;
+    final double peak =
+        shape == 'swell' ? (depthDb > 12.0 ? 12.0 : depthDb) : -depthDb;
+    final double aMs = attack > 0 ? attack * period : 1.0;
+    final double rMs = release > 0 ? release * period : 1.0;
+    // Phase within the current beat cycle, measured from the
+    // most recent beat at or before tMs.
+    final double rel = (tMs - useOffset) % period;
+    final double sinceBeat = rel < 0 ? rel + period : rel;
+    // The dip leading INTO the next beat spans [period-aMs, period).
+    if (sinceBeat >= period - aMs) {
+      final double f = (sinceBeat - (period - aMs)) / aMs;
+      return peak * f;
+    }
+    if (sinceBeat < rMs) {
+      final double f = sinceBeat / rMs;
+      return peak * (1.0 - f);
+    }
+    return 0.0;
+  }
+}
+
+/// The project's beat grid (editor_core _validate_beat_grid):
+/// a uniform grid fitted by native beat analysis.
+class BeatGrid {
+  const BeatGrid({required this.bpm, this.offsetMs = 0});
+  factory BeatGrid.fromJson(Map<String, dynamic> json) {
+    return BeatGrid(
+      bpm: (json['bpm'] as num?)?.toDouble() ?? 0.0,
+      offsetMs: (json['offset_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
+  final double bpm;
+  final int offsetMs;
+  Map<String, dynamic> toJson() =>
+      <String, dynamic>{'bpm': bpm, 'offset_ms': offsetMs};
+
+  /// audio_tools.snap_to_beat: snap [timeMs] to the nearest grid
+  /// line when within [thresholdMs] (the engine's 90 ms default).
+  int snap(int timeMs, {int thresholdMs = 90}) {
+    if (bpm <= 0) return timeMs;
+    final double period = 60000.0 / bpm;
+    final double nearest =
+        offsetMs + ((timeMs - offsetMs) / period).round() * period;
+    if ((nearest - timeMs).abs() <= thresholdMs) return nearest.round();
+    return timeMs;
+  }
+}
+
+/// Parses an envelope point list from JSON (engine key form
+/// {t, db}); an absent/empty list reads as no envelope.
+List<EnvelopePoint> parseEnvelope(dynamic raw) {
+  if (raw is! List<dynamic>) return const <EnvelopePoint>[];
+  final List<EnvelopePoint> out = <EnvelopePoint>[];
+  for (final dynamic e in raw) {
+    if (e is Map<String, dynamic>) out.add(EnvelopePoint.fromJson(e));
+    if (out.length >= kEnvelopeMaxPoints) break;
+  }
+  out.sort((EnvelopePoint a, EnvelopePoint b) => a.tMs.compareTo(b.tMs));
+  return out;
+}
+
+/// The shared per-clip/per-entry audio settings (the DJ engine's
+/// segment keys): static volume, edge fades, the volume envelope
+/// and the beat pump, plus the derived audio render that bakes
+/// them. Mixed into [EditClip] and [OverlayClip] as plain fields
+/// (both classes stay immutable value types).
+class AudioSettings {
+  const AudioSettings({
+    this.volume = 1.0,
+    this.fadeInMs = 0,
+    this.fadeOutMs = 0,
+    this.envelope = const <EnvelopePoint>[],
+    this.beatPump,
+  });
+  factory AudioSettings.fromJson(Map<String, dynamic> json) {
+    return AudioSettings(
+      volume: ((json['volume'] as num?)?.toDouble() ?? 1.0)
+          .clamp(0.0, 2.0),
+      fadeInMs: (json['fade_in_ms'] as num?)?.toInt() ?? 0,
+      fadeOutMs: (json['fade_out_ms'] as num?)?.toInt() ?? 0,
+      envelope: parseEnvelope(json['volume_envelope']),
+      beatPump: json['beat_pump'] == null
+          ? null
+          : BeatPump.fromJson(json['beat_pump'] as Map<String, dynamic>),
+    );
+  }
+  final double volume;
+  final int fadeInMs;
+  final int fadeOutMs;
+  final List<EnvelopePoint> envelope;
+  final BeatPump? beatPump;
+
+  bool get isDefault =>
+      volume == 1.0 &&
+      fadeInMs == 0 &&
+      fadeOutMs == 0 &&
+      envelope.isEmpty &&
+      beatPump == null;
+
+  /// A stable signature of the settings, used as the audio
+  /// render's cache key component and its dirty check.
+  String get signature {
+    final StringBuffer b = StringBuffer()
+      ..write('v=${volume.toStringAsFixed(3)};fi=$fadeInMs;fo=$fadeOutMs;env=');
+    for (final EnvelopePoint pt in envelope) {
+      b.write('${pt.tMs}:${pt.db.toStringAsFixed(2)},');
+    }
+    final BeatPump? pump = beatPump;
+    b.write(';pump=');
+    if (pump == null) {
+      b.write('none');
+    } else {
+      b.write('${pump.depthDb},${pump.rate},${pump.attack},'
+          '${pump.release},${pump.shape},${pump.bpm},${pump.offsetMs}');
+    }
+    return b.toString();
+  }
+
+  /// The combined gain (linear, unclamped) at clip-local [tMs]
+  /// of a clip [durationMs] long: static volume x fades x
+  /// envelope x pump — the preview approximation and the native
+  /// render share this math (the render evaluates it per sample).
+  double gainAt(int tMs, int durationMs, BeatGrid? grid) {
+    double g = volume;
+    if (fadeInMs > 0) {
+      g *= tMs <= 0 ? 0.0 : (tMs >= fadeInMs ? 1.0 : tMs / fadeInMs);
+    }
+    if (fadeOutMs > 0 && durationMs > 0) {
+      final int remain = durationMs - tMs;
+      g *= remain <= 0 ? 0.0 : (remain >= fadeOutMs ? 1.0 : remain / fadeOutMs);
+    }
+    if (envelope.isNotEmpty) g *= dbToLinear(envelopeGainDb(envelope, tMs));
+    final BeatPump? pump = beatPump;
+    if (pump != null) {
+      g *= dbToLinear(pump.gainDbAt(tMs, grid?.bpm, grid?.offsetMs ?? 0));
+    }
+    return g;
+  }
+
+  AudioSettings copyWith({
+    double? volume,
+    int? fadeInMs,
+    int? fadeOutMs,
+    List<EnvelopePoint>? envelope,
+    BeatPump? beatPump,
+    bool clearBeatPump = false,
+  }) {
+    return AudioSettings(
+      volume: volume ?? this.volume,
+      fadeInMs: fadeInMs ?? this.fadeInMs,
+      fadeOutMs: fadeOutMs ?? this.fadeOutMs,
+      envelope: envelope ?? this.envelope,
+      beatPump: clearBeatPump ? null : (beatPump ?? this.beatPump),
+    );
+  }
+
+  /// Writes the engine key names, only for non-default values —
+  /// the same "write only when non-default" rule the rest of
+  /// this file follows, so untouched clips keep their old shape.
+  void writeTo(Map<String, dynamic> json) {
+    if (volume != 1.0) json['volume'] = volume;
+    if (fadeInMs != 0) json['fade_in_ms'] = fadeInMs;
+    if (fadeOutMs != 0) json['fade_out_ms'] = fadeOutMs;
+    if (envelope.isNotEmpty) {
+      json['volume_envelope'] =
+          envelope.map((EnvelopePoint e) => e.toJson()).toList();
+    }
+    if (beatPump != null) json['beat_pump'] = beatPump!.toJson();
+  }
+}
+
 /// One clip on the V1 timeline (multi-clip round): the half-open
 /// range [startMs, endMs) of its OWN source file. A project's V1
 /// track is a list of these, played back to back in order — the
@@ -46,6 +370,10 @@ class EditClip {
     this.preRenderParam = 0,
     this.preRenderNoAudio = false,
     this.grade,
+    this.audio = const AudioSettings(),
+    this.audioRenderPath,
+    this.audioRenderKind,
+    this.audioRenderSignature,
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -76,6 +404,12 @@ class EditClip {
           ? null
           : GradeSettings.fromJson(
               json['grade'] as Map<String, dynamic>?),
+      // Projects saved before the Audio tab existed have none of
+      // these keys: neutral audio settings, no audio render.
+      audio: AudioSettings.fromJson(json),
+      audioRenderPath: json['audioRenderPath'] as String?,
+      audioRenderKind: json['audioRenderKind'] as String?,
+      audioRenderSignature: json['audioRenderSignature'] as String?,
     );
   }
 
@@ -148,19 +482,57 @@ class EditClip {
   /// playhead inside this clip.
   final GradeSettings? grade;
 
+  /// This clip's audio settings (Audio tab): static volume,
+  /// fades, volume envelope and beat pump — see [AudioSettings].
+  final AudioSettings audio;
+
+  /// The derived file baking [audio] (native `processAudio`
+  /// pass), when rendered: a full clip whose video is carried
+  /// through from the stage below and whose audio is the
+  /// processed span. It TOPS the effective-source chain
+  /// (audioRender ?? preRender ?? reversed ?? source) because it
+  /// was rendered from that chain. [audioRenderKind] is 'custom'
+  /// or 'voice' (Voice Enhance). [audioRenderSignature] is the
+  /// settings signature the render was baked from — when it no
+  /// longer matches [audio]'s signature (plus the project
+  /// normalize flag), the render is stale ("dirty") and export
+  /// re-renders it. Trimming or splitting clears the render,
+  /// exactly like the other derived stages.
+  final String? audioRenderPath;
+  final String? audioRenderKind;
+  final String? audioRenderSignature;
+
+  bool get hasAudioRender => audioRenderPath != null;
+
+  /// True when the stored audio render no longer matches the
+  /// current settings: preview then approximates the gain live
+  /// and export re-renders before writing anything.
+  bool audioRenderDirty(bool normalizeAudio) =>
+      hasAudioRender &&
+      audioRenderSignature != audioRenderKey(normalizeAudio);
+
+  /// True when audio settings exist but no render bakes them.
+  bool get audioUnrendered => !audio.isDefault && !hasAudioRender;
+
+  /// The full cache/dirty key for this clip's audio render: the
+  /// settings signature plus the project normalize flag.
+  String audioRenderKey(bool normalizeAudio) =>
+      '${audio.signature}|norm=$normalizeAudio';
+
   bool get isReversed => reversedPath != null;
   bool get hasPreRender => preRenderPath != null;
 
   /// True when any derived file stands in for the source: the
   /// effective clock is then the derived file's own 0-based one.
-  bool get hasDerived => preRenderPath != null || reversedPath != null;
+  bool get hasDerived =>
+      audioRenderPath != null || preRenderPath != null || reversedPath != null;
 
   /// The file the preview and the export must actually read:
   /// the pre-render when one is set (it was rendered FROM the
   /// effective source, so it already embodies a reverse), else
   /// the derived reversed file while reversed, else the source.
   String get effectiveSourcePath =>
-      preRenderPath ?? reversedPath ?? sourcePath;
+      audioRenderPath ?? preRenderPath ?? reversedPath ?? sourcePath;
 
   /// The clip's in-point on its EFFECTIVE source's clock: 0 for
   /// a clip with a derived file (the derived file starts at the
@@ -203,9 +575,14 @@ class EditClip {
     int? preRenderParam,
     bool? preRenderNoAudio,
     GradeSettings? grade,
+    AudioSettings? audio,
+    String? audioRenderPath,
+    String? audioRenderKind,
+    String? audioRenderSignature,
     bool clearReversedPath = false,
     bool clearPreRender = false,
     bool clearGrade = false,
+    bool clearAudioRender = false,
   }) {
     return EditClip(
       sourcePath: sourcePath ?? this.sourcePath,
@@ -229,6 +606,16 @@ class EditClip {
           ? false
           : (preRenderNoAudio ?? this.preRenderNoAudio),
       grade: clearGrade ? null : (grade ?? this.grade),
+      audio: audio ?? this.audio,
+      audioRenderPath: clearAudioRender
+          ? null
+          : (audioRenderPath ?? this.audioRenderPath),
+      audioRenderKind: clearAudioRender
+          ? null
+          : (audioRenderKind ?? this.audioRenderKind),
+      audioRenderSignature: clearAudioRender
+          ? null
+          : (audioRenderSignature ?? this.audioRenderSignature),
     );
   }
 
@@ -261,7 +648,23 @@ class EditClip {
       // The Smart Continuity correction: written only while set
       // and non-neutral.
       if (grade != null && !grade!.isNeutral) 'grade': grade!.toJson(),
-    };
+    }..addAll(audioJsonExtras());
+  }
+
+  /// The audio keys, written only while non-default (the
+  /// settings via [AudioSettings.writeTo], the render keys only
+  /// while a render is stored).
+  Map<String, dynamic> audioJsonExtras() {
+    final Map<String, dynamic> m = <String, dynamic>{};
+    audio.writeTo(m);
+    if (audioRenderPath != null) {
+      m['audioRenderPath'] = audioRenderPath;
+      if (audioRenderKind != null) m['audioRenderKind'] = audioRenderKind;
+      if (audioRenderSignature != null) {
+        m['audioRenderSignature'] = audioRenderSignature;
+      }
+    }
+    return m;
   }
 }
 
@@ -281,6 +684,10 @@ class OverlayClip {
     required this.durationMs,
     required this.sourceInMs,
     this.muted = false,
+    this.audio = const AudioSettings(),
+    this.audioRenderPath,
+    this.audioRenderKind,
+    this.audioRenderSignature,
   });
 
   factory OverlayClip.fromJson(Map<String, dynamic> json) {
@@ -292,6 +699,10 @@ class OverlayClip {
       // Projects saved before per-part mute existed have no
       // 'muted' key: the entry plays with sound.
       muted: json['muted'] as bool? ?? false,
+      audio: AudioSettings.fromJson(json),
+      audioRenderPath: json['audioRenderPath'] as String?,
+      audioRenderKind: json['audioRenderKind'] as String?,
+      audioRenderSignature: json['audioRenderSignature'] as String?,
     );
   }
 
@@ -315,6 +726,34 @@ class OverlayClip {
   /// carries no audio in the preview or in exports.
   final bool muted;
 
+  /// This entry's audio settings (Audio tab) — same model as
+  /// [EditClip.audio]. On a VIDEO track they are carried but
+  /// ignored, like [muted]: overlay video carries no audio.
+  final AudioSettings audio;
+
+  /// The audio-only derived file baking [audio] (native
+  /// `processAudio` pass), when rendered. The export's audio
+  /// sequence builder reads this entry's audio from it, and the
+  /// preview swaps the entry player's source to it.
+  /// [audioRenderKind] is 'custom' or 'voice'.
+  final String? audioRenderPath;
+  final String? audioRenderKind;
+  final String? audioRenderSignature;
+
+  bool get hasAudioRender => audioRenderPath != null;
+
+  bool audioRenderDirty(bool normalizeAudio) =>
+      hasAudioRender &&
+      audioRenderSignature != audioRenderKey(normalizeAudio);
+
+  bool get audioUnrendered => !audio.isDefault && !hasAudioRender;
+
+  String audioRenderKey(bool normalizeAudio) =>
+      '${audio.signature}|norm=$normalizeAudio';
+
+  /// The file the preview/export read this entry's audio from.
+  String get effectiveAudioPath => audioRenderPath ?? sourcePath;
+
   /// Where the clip ends on the edit timeline (exclusive).
   int get endOffsetMs => startOffsetMs + durationMs;
 
@@ -324,6 +763,11 @@ class OverlayClip {
     int? durationMs,
     int? sourceInMs,
     bool? muted,
+    AudioSettings? audio,
+    String? audioRenderPath,
+    String? audioRenderKind,
+    String? audioRenderSignature,
+    bool clearAudioRender = false,
   }) {
     return OverlayClip(
       sourcePath: sourcePath ?? this.sourcePath,
@@ -331,6 +775,16 @@ class OverlayClip {
       durationMs: durationMs ?? this.durationMs,
       sourceInMs: sourceInMs ?? this.sourceInMs,
       muted: muted ?? this.muted,
+      audio: audio ?? this.audio,
+      audioRenderPath: clearAudioRender
+          ? null
+          : (audioRenderPath ?? this.audioRenderPath),
+      audioRenderKind: clearAudioRender
+          ? null
+          : (audioRenderKind ?? this.audioRenderKind),
+      audioRenderSignature: clearAudioRender
+          ? null
+          : (audioRenderSignature ?? this.audioRenderSignature),
     );
   }
 
@@ -342,7 +796,20 @@ class OverlayClip {
       'sourceInMs': sourceInMs,
       // Written only while the entry is muted, like EditClip's.
       if (muted) 'muted': true,
-    };
+    }..addAll(_audioJsonExtras());
+  }
+
+  Map<String, dynamic> _audioJsonExtras() {
+    final Map<String, dynamic> m = <String, dynamic>{};
+    audio.writeTo(m);
+    if (audioRenderPath != null) {
+      m['audioRenderPath'] = audioRenderPath;
+      if (audioRenderKind != null) m['audioRenderKind'] = audioRenderKind;
+      if (audioRenderSignature != null) {
+        m['audioRenderSignature'] = audioRenderSignature;
+      }
+    }
+    return m;
   }
 }
 
@@ -936,6 +1403,9 @@ class Project {
     this.exportPreset = 'source',
     this.grade = const GradeSettings(),
     this.maskBlur,
+    this.normalizeAudio = false,
+    this.beatGrid,
+    this.snapToBeat = false,
   });
 
   /// Parses one saved track list (a list of clip lists) for the
@@ -1072,6 +1542,13 @@ class Project {
           ? null
           : MaskBlurRegion.fromJson(
               json['maskBlur'] as Map<String, dynamic>?),
+      // Projects saved before the Audio tab existed have none of
+      // these keys: no normalize, no beat grid, no snapping.
+      normalizeAudio: json['normalizeAudio'] as bool? ?? false,
+      beatGrid: json['beat_grid'] == null
+          ? null
+          : BeatGrid.fromJson(json['beat_grid'] as Map<String, dynamic>),
+      snapToBeat: json['snapToBeat'] as bool? ?? false,
     );
   }
 
@@ -1187,6 +1664,23 @@ class Project {
   /// while set.
   MaskBlurRegion? maskBlur;
 
+  /// Project-level loudness normalize (the engine's
+  /// set_normalize): when on, every audio render measures the
+  /// clip's RMS and applies gain toward -14 LUFS (an RMS-based
+  /// estimate, labelled as such in the UI — not a true LUFS
+  /// meter). Changing it makes existing audio renders dirty.
+  bool normalizeAudio;
+
+  /// The project's beat grid (the engine's beat_grid), fitted by
+  /// native analysis; null when none has been set. Drawn as
+  /// markers on the A1 lane and used by snapping and by beat
+  /// pumps without their own bpm.
+  BeatGrid? beatGrid;
+
+  /// When true, split points and trim edges snap to [beatGrid]
+  /// within 90 ms (audio_tools.snap_to_beat).
+  bool snapToBeat;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -1221,6 +1715,9 @@ class Project {
       'exportPreset': exportPreset,
       if (!grade.isNeutral) 'grade': grade.toJson(),
       if (maskBlur != null) 'maskBlur': maskBlur!.toJson(),
+      if (normalizeAudio) 'normalizeAudio': true,
+      if (beatGrid != null) 'beat_grid': beatGrid!.toJson(),
+      if (snapToBeat) 'snapToBeat': true,
     };
   }
 }
