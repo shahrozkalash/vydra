@@ -1,40 +1,47 @@
 import 'package:flutter/material.dart';
 
-/// Vydra design tokens — Stage 5 design system (locked 2026-12-03).
+/// Vydra design tokens — Stage 5 design system (locked 2026-12-03;
+/// palette revised 2026-12-04 to the user's monochrome reference).
 ///
-/// Apple-clean, dark-first and dark-only for v1: a dark charcoal stage so
-/// the video is always the brightest element, frosted-glass panels over the
-/// preview, large radii, Inter type, springy micro-animations, and ONE
-/// accent color (electric violet) reserved for the active tool and premium
-/// (Vydra Pass) moments.
+/// Apple-clean, dark-first and dark-only for v1: a near-true-black stage
+/// so the video is always the brightest element, frosted-glass panels
+/// over the preview, large radii, Inter type, springy micro-animations,
+/// and a MONOCHROME scheme — neutral gray surfaces, white text, and a
+/// white accent reserved for the active tool and premium (Vydra Pass)
+/// moments. No color tint anywhere; primary actions are white on black.
 class VydraColors {
   VydraColors._();
 
-  /// App/stage background — dark charcoal.
-  static const Color background = Color(0xFF0E0E12);
+  /// App/stage background — near-true black.
+  static const Color background = Color(0xFF050505);
 
-  /// Standard card/panel surface.
-  static const Color surface = Color(0xFF17171F);
+  /// Standard card/panel surface — neutral dark gray.
+  static const Color surface = Color(0xFF161616);
 
-  /// Frosted panel surface (translucent, sits over the preview).
-  static const Color surfaceFrosted = Color(0xCC1C1C26);
+  /// Frosted panel surface (translucent neutral gray, sits over the
+  /// preview; the glass blur does the rest).
+  static const Color surfaceFrosted = Color(0xCC1C1C1E);
 
   /// Raised surface (sheets, snackbars, menus).
-  static const Color surfaceRaised = Color(0xFF23232F);
+  static const Color surfaceRaised = Color(0xFF1C1C1E);
 
   /// Hairline borders/dividers.
   static const Color border = Color(0x1FFFFFFF);
 
-  /// The one accent — active tool + premium only.
-  static const Color accent = Color(0xFF8B7CFF);
+  /// The one accent — white: active tool + premium only. On dark
+  /// surfaces it reads as a white icon/label; as a fill (primary
+  /// buttons, selection pill) it pairs with [onAccent] black text.
+  static const Color accent = Color(0xFFFFFFFF);
 
-  /// Accent at low alpha (selection indicators, chips).
-  static const Color accentSoft = Color(0x338B7CFF);
+  /// Accent at low alpha (selection indicators, chips) — a subtle
+  /// light-gray wash.
+  static const Color accentSoft = Color(0x33FFFFFF);
 
-  static const Color onAccent = Color(0xFFFFFFFF);
-  static const Color textPrimary = Color(0xFFF5F5F7);
-  static const Color textSecondary = Color(0xFF9B9BA6);
-  static const Color textTertiary = Color(0xFF62626D);
+  /// Foreground on an accent fill — black (white button, black text).
+  static const Color onAccent = Color(0xFF000000);
+  static const Color textPrimary = Color(0xFFFFFFFF);
+  static const Color textSecondary = Color(0xFF9A9AA0);
+  static const Color textTertiary = Color(0xFF636366);
   static const Color error = Color(0xFFFF6B6B);
 }
 
