@@ -297,6 +297,54 @@ class SilverFilledButton extends StatelessWidget {
   }
 }
 
+/// A dark-glass pill button: translucent dark fill, hairline border,
+/// white text and icon. Only the preview stage's import actions wear
+/// this (the floating-glass reference look); primary actions
+/// elsewhere keep the chrome-silver [SilverFilledButton]. Same type
+/// size and padding as the silver button; the fill dims while the
+/// button is disabled.
+class GlassButton extends StatelessWidget {
+  const GlassButton.icon({
+    super.key,
+    required this.onPressed,
+    required this.icon,
+    required this.label,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget icon;
+  final Widget label;
+
+  @override
+  Widget build(BuildContext context) {
+    const BorderRadius pillRadius = BorderRadius.all(Radius.circular(999));
+    final ButtonStyle style = FilledButton.styleFrom(
+      backgroundColor: Colors.transparent,
+      foregroundColor: VydraColors.textPrimary,
+      shadowColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(borderRadius: pillRadius),
+      textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: VydraColors.glassSurface,
+        borderRadius: pillRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Opacity(
+        opacity: onPressed == null ? 0.45 : 1,
+        child: FilledButton.icon(
+          onPressed: onPressed,
+          style: style,
+          icon: icon,
+          label: label,
+        ),
+      ),
+    );
+  }
+}
+
 /// Home: the project list. Projects are real in M2 — created, persisted
 /// and deleted through [ProjectStore].
 class ProjectListScreen extends StatefulWidget {
@@ -715,15 +763,15 @@ class _ProjectCard extends StatelessWidget {
   }
 }
 
-/// The editor shell: the frosted-glass bottom NavigationBar with the
-/// six MODULES.md tabs (restored after a brief pill-bar detour in M2
-/// slice 2 — the user preferred the old navigation). The center is
-/// the stage — project header, preview, open space — and the tools
-/// live in ONE strip docked above the navigation bar, showing the
-/// selected tab's tools (CapCut-style; no tool lists in the center).
-/// The Export & License tab adds its export card to the stage.
-/// Leaving the editor is the platform back button, back to the
-/// project list.
+/// The editor shell: the six MODULES.md tabs in a floating glass
+/// pill bar (the six-tab layout the user kept through the M2 slice 2
+/// pill-bar detour, restyled as floating glass in the reference-look
+/// pass). The center is the stage — project header, preview, open
+/// space — and the tools live in ONE floating glass strip above the
+/// tab bar, showing the selected tab's tools (CapCut-style; no tool
+/// lists in the center). The Export & License tab adds its export
+/// card to the stage. Leaving the editor is the platform back
+/// button, back to the project list.
 class EditorScreen extends StatefulWidget {
   const EditorScreen({
     super.key,
@@ -1465,13 +1513,11 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         ),
         // bottom: false is load-bearing: the system bottom inset
-        // must NOT lift the body column, or the tools strip's
-        // painted surface stops that far short of the screen's
-        // bottom edge and its nav-bar clearance shows as a dead
-        // band above the tab bar. With extendBody the column runs
-        // to the true bottom edge, the strip container is the last
-        // painted child, and its clearance hides behind the
-        // frosted navigation bar.
+        // must NOT lift the body column, or the floating glass
+        // bars (tools strip, tab bar) sit that far short of the
+        // screen's bottom edge over a dead band. With extendBody
+        // the column runs to the true bottom edge and the bars
+        // float over the page background at their set margins.
         child: SafeArea(
           bottom: false,
           child: Column(
@@ -1555,23 +1601,89 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The frosted-glass bottom bar: the six MODULES.md tabs over a
-  /// blurred translucent surface (the body extends beneath it).
+  /// The bottom bar as a floating glass pill (reference look): a
+  /// rounded translucent bar with side and bottom margins, floating
+  /// over the page (the body extends beneath it). Inside, the six
+  /// MODULES.md tabs in a row — icon over always-visible label,
+  /// hairline dividers between them, and the selected tab wrapped
+  /// in a lighter rounded pill.
+  ///
+  /// Bar geometry: 6px container padding + item (6px vertical
+  /// padding + 22px icon + 3px gap + up to two 10.5px label lines
+  /// at 1.15 ≈ 24px) ≈ 79px, plus the 10px bottom margin — an
+  /// ~89px zone at the screen's bottom edge, which the tools
+  /// strip's 96px clearance covers (see _buildToolsStrip).
   Widget _buildNavBar() {
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-        child: NavigationBar(
-          backgroundColor: VydraColors.surfaceFrosted,
-          selectedIndex: _tab,
-          onDestinationSelected: _onTabSelected,
-          destinations: <NavigationDestination>[
-            for (final EditorTab tab in kEditorTabs)
-              NavigationDestination(
-                icon: Icon(tab.icon),
-                label: tab.label,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(28),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            decoration: BoxDecoration(
+              gradient: VydraColors.glassSheen,
+              borderRadius: BorderRadius.circular(28),
+              border: Border.all(color: VydraColors.border),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: Row(
+              children: <Widget>[
+                for (int i = 0; i < kEditorTabs.length; i++) ...<Widget>[
+                  if (i > 0)
+                    Container(
+                      width: 1,
+                      height: 38,
+                      color: VydraColors.glassDivider,
+                    ),
+                  Expanded(child: _buildTabItem(i)),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// One tab in the glass bar: icon over label (always visible,
+  /// up to two lines), the selected one on a light pill.
+  Widget _buildTabItem(int index) {
+    final EditorTab tab = kEditorTabs[index];
+    final bool selected = index == _tab;
+    final Color foreground =
+        selected ? VydraColors.accent : VydraColors.textSecondary;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: tab.label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _onTabSelected(index),
+        child: Container(
+          decoration: BoxDecoration(
+            color: selected ? VydraColors.glassSelected : Colors.transparent,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(tab.icon, size: 22, color: foreground),
+              const SizedBox(height: 3),
+              Text(
+                tab.label,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  height: 1.15,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: foreground,
+                ),
               ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -2172,49 +2284,59 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// The tools strip: ONE horizontally scrollable row of compact
-  /// tiles docked at the bottom of the editor body, just above the
-  /// navigation bar, always visible. Its contents are the tools of
-  /// the currently selected tab — switching tabs swaps the strip
-  /// (with the panel transition) and the other categories' tools
-  /// disappear. CapCut-style: tools live in the bottom line, never
-  /// in a list in the center.
+  /// tiles in a floating glass bar at the bottom of the editor
+  /// body, just above the floating tab bar, always visible. Its
+  /// contents are the tools of the currently selected tab —
+  /// switching tabs swaps the strip (with the panel transition)
+  /// and the other categories' tools disappear. CapCut-style:
+  /// tools live in the bottom line, never in a list in the center.
   Widget _buildToolsStrip() {
-    // The strip and the navigation-bar clearance below it live in
-    // ONE container painted with the strip's surface, so from the
-    // strip's top hairline down to the bottom of the body it is one
-    // continuous surface — no dead black band above the tab bar.
-    return Container(
-      decoration: const BoxDecoration(
-        color: VydraColors.surface,
-        border: Border(top: BorderSide(color: VydraColors.border)),
-      ),
+    // Floating glass (reference look): the strip is a rounded bar
+    // with side margins over a frosted blur, floating in the same
+    // bottom area it used to fill — the page background shows
+    // around it. The clearance below it is unpainted on purpose:
+    // it reserves the floating tab bar's zone (~89px, see
+    // _buildNavBar) plus a ~7px gap, so the two glass bars never
+    // collide.
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          // Height fit, worst case tile: 44 icon + 5 gap + two-line
-          // label (2 x 10 x 1.1 = 22) + 8 tile padding = 79, inside
-          // 106 - 20 ListView padding = 86 — 7px of slack, where the
-          // old 96 strip left the same tile 3px short.
-          SizedBox(
-            height: 106,
-            child: AnimatedSwitcher(
-              duration: VydraMotion.panel,
-              switchInCurve: VydraMotion.spring,
-              switchOutCurve: Curves.easeIn,
-              transitionBuilder: _panelTransition,
-              child: ListView(
-                key: ValueKey<int>(_tab),
-                scrollDirection: Axis.horizontal,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                children: _stripTiles(),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(24),
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: VydraColors.glassSheen,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: VydraColors.border),
+                ),
+                // Height fit, worst case tile: 44 icon + 5 gap +
+                // two-line label (2 x 10 x 1.1 = 22) + 8 tile
+                // padding = 79, inside 106 - 20 ListView padding
+                // = 86 — 7px of slack.
+                child: SizedBox(
+                  height: 106,
+                  child: AnimatedSwitcher(
+                    duration: VydraMotion.panel,
+                    switchInCurve: VydraMotion.spring,
+                    switchOutCurve: Curves.easeIn,
+                    transitionBuilder: _panelTransition,
+                    child: ListView(
+                      key: ValueKey<int>(_tab),
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 10),
+                      children: _stripTiles(),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
-          // Clears the frosted navigation bar floating over the
-          // extended body — painted with this container's surface,
-          // so the strip sits flush against the tab bar.
-          const SizedBox(height: 84),
+          const SizedBox(height: 96),
         ],
       ),
     );
@@ -2433,7 +2555,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// The preview stage: a rounded frame (radius 20) with a thin
-  /// border and a sheen surface.
+  /// border and the diagonal-gloss surface (reference look).
   ///
   /// With [fill] (the editing tabs) the framed stage expands to
   /// every bit of height its parent offers, down to just above the
@@ -2450,7 +2572,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// which have no controller — the 16:9 placeholder frame stays.
   Widget _buildPreview({bool fill = false}) {
     const BoxDecoration stageDecoration = BoxDecoration(
-      gradient: VydraColors.surfaceSheen,
+      gradient: VydraColors.stageGloss,
       borderRadius: VydraRadii.sheetRadius,
       border: Border.fromBorderSide(
         BorderSide(color: VydraColors.border),
@@ -2550,7 +2672,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
             const SizedBox(height: 14),
-            SilverFilledButton.icon(
+            GlassButton.icon(
               onPressed: _importing ? null : _importPhoto,
               icon: const Icon(Icons.file_upload_outlined, size: 18),
               label: const Text('Re-import photo'),
@@ -2582,7 +2704,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              SilverFilledButton.icon(
+              GlassButton.icon(
                 onPressed: _importing ? null : _importPhoto,
                 icon: _importing
                     ? const SizedBox(
@@ -2699,7 +2821,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
             const SizedBox(height: 14),
-            SilverFilledButton.icon(
+            GlassButton.icon(
               onPressed: _importing ? null : _importVideo,
               icon: const Icon(Icons.file_upload_outlined, size: 18),
               label: const Text('Re-import video'),
@@ -2731,7 +2853,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              SilverFilledButton.icon(
+              GlassButton.icon(
                 onPressed: _importing ? null : _importVideo,
                 icon: _importing
                     ? const SizedBox(
