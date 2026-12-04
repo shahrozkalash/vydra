@@ -3114,20 +3114,29 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  /// Copies the bundled Finder model out of the app assets into
-  /// the cache (once) and returns its path — the native cutout
-  /// pass loads the model from a file.
+  /// Decodes the bundled Finder model (shipped as the base64
+  /// text asset custom_subject_finder.onnx.b64) into the cache
+  /// (once) and returns its path — the native cutout pass loads
+  /// the model from a file.
   Future<String> _finderModelPath() async {
     final Directory dir = await getApplicationCacheDirectory();
-    final File file = File('${dir.path}/custom_subject_finder.onnx');
-    if (await file.exists() && await file.length() > 1000000) {
+    final Directory modelsDir = Directory('${dir.path}/models');
+    final File file = File('${modelsDir.path}/custom_subject_finder.onnx');
+    if (await file.exists() && await file.length() == 1611139) {
       return file.path;
     }
-    final ByteData data =
-        await rootBundle.load('assets/models/custom_subject_finder.onnx');
-    await file.writeAsBytes(
-      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-    );
+    final String encoded = await rootBundle
+        .loadString('assets/models/custom_subject_finder.onnx.b64');
+    final List<int> bytes =
+        base64Decode(encoded.replaceAll(RegExp(r'\s'), ''));
+    if (bytes.length != 1611139) {
+      throw StateError(
+        'Finder model decode failed: expected 1611139 bytes, '
+        'got ${bytes.length}',
+      );
+    }
+    await modelsDir.create(recursive: true);
+    await file.writeAsBytes(bytes);
     return file.path;
   }
 
