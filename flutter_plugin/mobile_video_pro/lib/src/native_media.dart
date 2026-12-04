@@ -199,6 +199,8 @@ class MobileVideoNative {
     required String outputPath,
     required List<CompositeOverlay> overlays,
     required String operationId,
+    List<Map<String, Object?>> particles = const <Map<String, Object?>>[],
+    Map<String, Object?>? split,
   }) async {
     await _methods.invokeMethod<Object?>(
       'compositeOverlays',
@@ -209,8 +211,164 @@ class MobileVideoNative {
         'overlays': overlays
             .map((CompositeOverlay o) => o.toMap())
             .toList(),
+        if (particles.isNotEmpty) 'particles': particles,
+        if (split != null) 'split': split,
       },
     );
+  }
+
+  /// Renders an Auto Follow copy of the span [startMs, endMs)
+  /// of [sourcePath]: the moving-subject centroid is estimated
+  /// per sampled frame (frame-difference centroid on
+  /// downscaled frames), the path is smoothed, and the clip is
+  /// re-rendered as a crop-follow reframe at the aspect
+  /// [aspectW]:[aspectH] — translation and zoom only; the crop
+  /// window never samples outside the source frame. A
+  /// [PreRenderResult] like the other pre-renders (cache dir
+  /// `follow/`). Progress phase: 'follow'. iOS refuses with
+  /// `follow_not_supported`.
+  static Future<PreRenderResult> followClip({
+    required String sourcePath,
+    required int startMs,
+    required int endMs,
+    required int aspectW,
+    required int aspectH,
+    required String operationId,
+  }) async {
+    final Object? raw = await _methods.invokeMethod<Object?>(
+      'followClip',
+      <String, Object?>{
+        'sourcePath': sourcePath,
+        'startMs': startMs,
+        'endMs': endMs,
+        'aspectW': aspectW,
+        'aspectH': aspectH,
+        'operationId': operationId,
+      },
+    );
+    return PreRenderResult.fromRaw(raw, 'auto follow');
+  }
+
+  /// Tracks a template around the point ([pointX], [pointY]
+  /// frame fractions) across the span [startMs, endMs) of
+  /// [sourcePath] (SAD template search on downscaled grey,
+  /// like the stabiliser's estimator) and returns the path:
+  /// one {tMs, dx, dy} per decoded frame, tMs on the span's own
+  /// 0-based clock, dx/dy frame-fraction offsets from the
+  /// point's start position. Throws a PlatformException with
+  /// code `track_lost` when the template match degrades past
+  /// the confidence bound — never a fabricated path. Progress
+  /// phase: 'track'. iOS refuses with `track_not_supported`.
+  static Future<List<Map<String, Object?>>> trackPoint({
+    required String sourcePath,
+    required int startMs,
+    required int endMs,
+    required double pointX,
+    required double pointY,
+    required String operationId,
+  }) async {
+    final Object? raw = await _methods.invokeMethod<Object?>(
+      'trackPoint',
+      <String, Object?>{
+        'sourcePath': sourcePath,
+        'startMs': startMs,
+        'endMs': endMs,
+        'pointX': pointX,
+        'pointY': pointY,
+        'operationId': operationId,
+      },
+    );
+    if (raw is! Map) {
+      throw StateError('Native track returned no result.');
+    }
+    final List<dynamic> points =
+        (raw['path'] as List<dynamic>?) ?? <dynamic>[];
+    return points
+        .map(
+          (dynamic e) => (e as Map<dynamic, dynamic>).map(
+            (dynamic k, dynamic v) =>
+                MapEntry<String, Object?>(k.toString(), v),
+          ),
+        )
+        .toList();
+  }
+
+  /// Renders a Finder cutout copy of the span [startMs, endMs)
+  /// of [sourcePath]: the on-device MobileSubjectNet model at
+  /// [modelPath] (input `frame_and_hint` [1,4,512,512] — RGB
+  /// 0..1 plus an all-zero hint channel, i.e. SUBJECT mode;
+  /// output `mask_logits`, sigmoid > 0.5 = subject) runs per
+  /// frame. Mode 'subject' keeps the subject over the solid
+  /// [bgColorArgb]; mode 'background' strongly blurs the
+  /// subject region out of the frame. Per-frame inference is
+  /// SLOW. A [PreRenderResult] like the other pre-renders
+  /// (cache dir `cutout/`). Progress phase: 'cutout'. iOS
+  /// refuses with `cutout_not_supported`.
+  static Future<PreRenderResult> cutoutClip({
+    required String sourcePath,
+    required int startMs,
+    required int endMs,
+    required String modelPath,
+    required String mode,
+    required int bgColorArgb,
+    required String operationId,
+  }) async {
+    final Object? raw = await _methods.invokeMethod<Object?>(
+      'cutoutClip',
+      <String, Object?>{
+        'sourcePath': sourcePath,
+        'startMs': startMs,
+        'endMs': endMs,
+        'modelPath': modelPath,
+        'mode': mode,
+        'bgColorArgb': bgColorArgb,
+        'operationId': operationId,
+      },
+    );
+    return PreRenderResult.fromRaw(raw, 'cutout');
+  }
+
+  /// Renders ONE keyed still for the Chroma Key panel's
+  /// preview: the overlay frame at [overlayTimeMs] keyed
+  /// against [keyColorArgb] / [keyTolerance] on the CPU and
+  /// composited over the base frame at [baseTimeMs], drawn at
+  /// the pixel rectangle ([x], [y], [width], [height]) of the
+  /// base frame (top-left, y down — the composite pass's
+  /// coordinates). Returns the PNG's path. The live PiP preview
+  /// cannot be shader-keyed in Flutter; this still is the
+  /// honest preview of the same keying math the export runs.
+  /// iOS refuses with `keyed_still_not_supported`.
+  static Future<String> keyedStillPreview({
+    required String basePath,
+    required int baseTimeMs,
+    required String overlayPath,
+    required int overlayTimeMs,
+    required int keyColorArgb,
+    required int keyTolerance,
+    required double x,
+    required double y,
+    required double width,
+    required double height,
+  }) async {
+    final Object? raw = await _methods.invokeMethod<Object?>(
+      'keyedStillPreview',
+      <String, Object?>{
+        'basePath': basePath,
+        'baseTimeMs': baseTimeMs,
+        'overlayPath': overlayPath,
+        'overlayTimeMs': overlayTimeMs,
+        'keyColorArgb': keyColorArgb,
+        'keyTolerance': keyTolerance,
+        'x': x,
+        'y': y,
+        'width': width,
+        'height': height,
+      },
+    );
+    if (raw is! Map) {
+      throw StateError('Native keyed still returned no result.');
+    }
+    return raw['path'] as String? ?? '';
   }
 }
 
@@ -286,12 +444,25 @@ class ReverseResult {
   final bool audioReversed;
 }
 
-/// One overlay video for [MobileVideoNative.compositeOverlays]:
-/// the source range starting at [sourceIn] lasting [duration],
-/// placed at [startOffset] on the base's clock, drawn into the
-/// pixel rectangle ([x], [y], [width], [height]) of the base
-/// frame ([x]/[y] are the rectangle's TOP-LEFT corner, y down —
-/// the app's preview coordinates, converted by the caller).
+/// One overlay for [MobileVideoNative.compositeOverlays].
+///
+/// A 'video' overlay (the default) is the source range starting
+/// at [sourceIn] lasting [duration], placed at [startOffset] on
+/// the base's clock, drawn into the pixel rectangle ([x], [y],
+/// [width], [height]) of the base frame ([x]/[y] are the
+/// rectangle's TOP-LEFT corner, y down — the app's preview
+/// coordinates, converted by the caller).
+///
+/// An 'image' overlay is a still image: [x]/[y] are its CENTRE
+/// as frame fractions and [width] its width as a fraction of
+/// the base width (height follows the image's aspect); it is
+/// rotated [rotationDeg] degrees clockwise and drawn at
+/// [opacity]. Both kinds evaluate the same extras per frame:
+/// [animPreset]/[animDurationMs] (the Animation tool's shared
+/// spec) and [trackPath] (a 2D point track's {tMs, dx, dy}
+/// samples on the BASE clock — the centre shifts by the path
+/// offset at the frame time). Video overlays may carry a chroma
+/// key ([keyColorArgb] + [keyTolerance]).
 class CompositeOverlay {
   const CompositeOverlay({
     required this.sourcePath,
@@ -302,6 +473,14 @@ class CompositeOverlay {
     required this.y,
     required this.width,
     required this.height,
+    this.kind = 'video',
+    this.rotationDeg = 0,
+    this.opacity = 1,
+    this.keyColorArgb,
+    this.keyTolerance = 50,
+    this.animPreset = 'none',
+    this.animDurationMs = 600,
+    this.trackPath,
   });
 
   final String sourcePath;
@@ -312,6 +491,14 @@ class CompositeOverlay {
   final double y;
   final double width;
   final double height;
+  final String kind;
+  final double rotationDeg;
+  final double opacity;
+  final int? keyColorArgb;
+  final int keyTolerance;
+  final String animPreset;
+  final int animDurationMs;
+  final List<Map<String, Object?>>? trackPath;
 
   Map<String, Object?> toMap() => {
     'sourcePath': sourcePath,
@@ -322,6 +509,15 @@ class CompositeOverlay {
     'y': y,
     'width': width,
     'height': height,
+    if (kind != 'video') 'kind': kind,
+    if (rotationDeg != 0) 'rotationDeg': rotationDeg,
+    if (opacity != 1) 'opacity': opacity,
+    if (keyColorArgb != null) 'keyColorArgb': keyColorArgb,
+    if (keyColorArgb != null && keyTolerance != 50)
+      'keyTolerance': keyTolerance,
+    if (animPreset != 'none') 'animPreset': animPreset,
+    if (animPreset != 'none') 'animDurationMs': animDurationMs,
+    if (trackPath != null) 'trackPath': trackPath,
   };
 }
 

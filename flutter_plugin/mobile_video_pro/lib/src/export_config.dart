@@ -102,6 +102,9 @@ class ExportText {
     required this.sizeScale,
     required this.colorArgb,
     required this.bold,
+    this.animPreset = 'none',
+    this.animDurationMs = 600,
+    this.trackPath,
   });
 
   final String text;
@@ -113,6 +116,22 @@ class ExportText {
   final int colorArgb;
   final bool bold;
 
+  /// The Animation tool's preset for this text (the shared
+  /// animation spec). Media3 text overlays are static per
+  /// timeline item, so the native side renders the animation
+  /// STEPPED: the item splitter re-emits the text at bounded
+  /// steps across the ramp with each step's evaluated
+  /// anchor/scale/alpha.
+  final String animPreset;
+  final int animDurationMs;
+
+  /// A 2D point track's path for a text attached to a tracked
+  /// point, as {tMs, dx, dy} samples on the EDIT clock (the app
+  /// converts the clip-clock path when it builds the export),
+  /// already bounded to a small step count. The native splitter
+  /// offsets the text's anchor by the path at each step.
+  final List<Map<String, Object?>>? trackPath;
+
   Map<String, Object?> toMap() => {
     'text': text,
     'startMs': start.inMilliseconds,
@@ -122,6 +141,9 @@ class ExportText {
     'sizeScale': sizeScale,
     'colorArgb': colorArgb,
     'bold': bold,
+    if (animPreset != 'none') 'animPreset': animPreset,
+    if (animPreset != 'none') 'animDurationMs': animDurationMs,
+    if (trackPath != null) 'trackPath': trackPath,
   };
 }
 
