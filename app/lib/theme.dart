@@ -80,6 +80,48 @@ class VydraColors {
     ],
     stops: <double>[0.0, 0.4, 1.0],
   );
+
+  /// Translucent dark fill for the floating-glass elements (the
+  /// editor's tab bar and tools strip, the stage's import pills):
+  /// dark enough to read as a surface, light enough that the
+  /// frosted blur behind it shows through.
+  static const Color glassSurface = Color(0xB81C1C1E);
+
+  /// The glass tint as a top-lit gradient: a subtle sheen pooled at
+  /// the top edge settling into [glassSurface] — for the blurred
+  /// floating bars (tab bar, tools strip).
+  static const LinearGradient glassSheen = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: <Color>[
+      Color(0xD12E2E34),
+      glassSurface,
+    ],
+    stops: <double>[0.0, 1.0],
+  );
+
+  /// Hairline divider inside the glass tab bar, between tabs —
+  /// white at ~8%.
+  static const Color glassDivider = Color(0x14FFFFFF);
+
+  /// Fill of the selected tab's pill inside the glass tab bar —
+  /// white at ~12%.
+  static const Color glassSelected = Color(0x1FFFFFFF);
+
+  /// The preview stage's gloss: a gentle diagonal light sweep,
+  /// strongest at the top-left and fading down across a near-black
+  /// base — the soft glass reflection of the reference look.
+  static const LinearGradient stageGloss = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: <Color>[
+      Color(0xFF34343B),
+      Color(0xFF1D1D21),
+      surface,
+      Color(0xFF101013),
+    ],
+    stops: <double>[0.0, 0.35, 0.7, 1.0],
+  );
   static const Color textPrimary = Color(0xFFFFFFFF);
   static const Color textSecondary = Color(0xFF9A9AA0);
   static const Color textTertiary = Color(0xFF636366);
