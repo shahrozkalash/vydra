@@ -2622,8 +2622,27 @@ class _EditorScreenState extends State<EditorScreen> {
     return VydraColors.textTertiary;
   }
 
+  /// The editor responds to orientation. PORTRAIT is the layout
+  /// the app was designed in: header and stage over the timeline,
+  /// the tools strip, and the floating tab bar. LANDSCAPE splits
+  /// into two columns — header + stage on the LEFT; the timeline
+  /// block, the tools strip and the (still horizontal) tab bar
+  /// stacked on the RIGHT, its middle scrolling when the phone
+  /// is short. Same components, same behaviour, rearranged
+  /// only. The Home screen does not do this.
   @override
   Widget build(BuildContext context) {
+    return OrientationBuilder(
+      builder: (BuildContext context, Orientation orientation) {
+        if (orientation == Orientation.landscape) {
+          return _buildLandscapeScaffold();
+        }
+        return _buildPortraitScaffold();
+      },
+    );
+  }
+
+  Widget _buildPortraitScaffold() {
     return Scaffold(
       extendBody: true,
       body: Container(
@@ -2658,6 +2677,88 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
       ),
       bottomNavigationBar: _buildNavBar(),
+    );
+  }
+
+  /// The LANDSCAPE arrangement: two columns under the same page
+  /// gradient. Left: the project header and the stage, filling
+  /// the height. Right: the tab's side content (the export card
+  /// on the Export tab; the open tool panels + the timeline
+  /// block on Edit), then the tools strip, then the tab bar —
+  /// horizontal, at the bottom of the right column. The strip
+  /// drops its portrait clearance here because the tab bar sits
+  /// in the column flow instead of floating over the body.
+  Widget _buildLandscapeScaffold() {
+    return Scaffold(
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: <Color>[Color(0xFF0A0A0A), VydraColors.background],
+          ),
+        ),
+        child: SafeArea(
+          bottom: false,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Expanded(
+                flex: 11,
+                child: Column(
+                  children: <Widget>[
+                    _buildEditorHeader(),
+                    Expanded(child: _buildPreview(fill: true)),
+                  ],
+                ),
+              ),
+              Expanded(
+                flex: 9,
+                child: Column(
+                  children: <Widget>[
+                    Expanded(child: _buildLandscapeSide()),
+                    _buildToolsStrip(reserveNavSpace: false),
+                    _buildNavBar(),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The right column's middle in landscape: the Export tab
+  /// keeps its scrolling card area; the editing tabs show the
+  /// open tool panels over the timeline block, scrolling
+  /// vertically when a short landscape screen cannot fit them.
+  Widget _buildLandscapeSide() {
+    if (_tab == 5) {
+      return _buildExportStage();
+    }
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (_tab == 0 && _trimOpen && _canTrim)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _buildTrimCard(),
+            ),
+          if (_tab == 0 && _speedOpen && _canTrim)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _buildSpeedCard(),
+            ),
+          if (_tab == 0 && _textOpen && _canTrim)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _buildTextCard(),
+            ),
+          if (_showTimeline) _buildTimeline(),
+        ],
+      ),
     );
   }
 
@@ -4783,7 +4884,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// (see the note in the builder) and the other categories'
   /// tools disappear. CapCut-style: tools live in the bottom line,
   /// never in a list in the center.
-  Widget _buildToolsStrip() {
+  /// The tools strip. [reserveNavSpace] is the portrait layout's
+  /// clearance for the floating tab bar beneath it; in landscape
+  /// the tab bar sits in the column flow, so the clearance
+  /// collapses to a small gap.
+  Widget _buildToolsStrip({bool reserveNavSpace = true}) {
     // Floating glass (reference look): the strip is a rounded bar
     // with side margins over a frosted blur, floating in the same
     // bottom area it used to fill — the page background shows
@@ -4868,7 +4973,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 96),
+          SizedBox(height: reserveNavSpace ? 96 : 6),
         ],
       ),
     );
