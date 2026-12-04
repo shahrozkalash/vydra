@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -193,6 +194,19 @@ String _formatDate(DateTime dt) {
   final String ampm = dt.hour < 12 ? 'AM' : 'PM';
   final String minute = dt.minute.toString().padLeft(2, '0');
   return '${months[dt.month - 1]} ${dt.day}, ${dt.year} · $hour12:$minute $ampm';
+}
+
+/// The display name of a clip pre-render kind (the panels'
+/// shared vocabulary): the Phase A passes plus Phase C's Auto
+/// Follow and Cutout.
+String _preRenderKindName(String? kind) {
+  return switch (kind) {
+    'motionBlur' => 'Motion Blur',
+    'stabilize' => 'LockSteady',
+    'follow' => 'Auto Follow',
+    'cutout' => 'Cutout',
+    _ => 'Render',
+  };
 }
 
 /// "1:23" for the preview transport labels.
@@ -999,6 +1013,54 @@ class _EditorScreenState extends State<EditorScreen> {
   double? _preRenderProgress;
   StreamSubscription<Map<Object?, Object?>>? _preRenderSub;
 
+  /// Effects & Tracking tab state (Phase C): the open sub-panel
+  /// ('follow', 'track', 'overlays', 'animation', 'cutout',
+  /// 'particles', 'chroma', 'split'), the project's FX lists
+  /// mirrored from the project on load, and the panels' working
+  /// selections. Every tool on the tab is real; the panels edit
+  /// the model and persist through the _persistFx* methods.
+  String? _fxPanel;
+  List<ImageOverlay> _imageOverlays = <ImageOverlay>[];
+  List<ParticleLayer> _particles = <ParticleLayer>[];
+  SplitScreenSpec? _splitScreen;
+  List<TrackedPoint> _trackedPoints = <TrackedPoint>[];
+
+  /// The image overlay the Overlays panel edits, by id.
+  String? _selectedImageOverlayId;
+
+  /// The particle layer the Particles panel edits, by id.
+  String? _selectedParticleId;
+
+  /// The Animation panel's target: 'text:<id>' or 'image:<id>'.
+  String? _animTargetKey;
+
+  /// The Chroma Key panel's target: 'video:<track>:<index>' for
+  /// a video-track entry or 'image:<id>' for an image overlay.
+  String? _chromaTargetKey;
+
+  /// The keyed-still preview for the Chroma panel (Android's CPU
+  /// still pipeline): the last rendered still's path and its
+  /// refresh state.
+  String? _keyedStillPath;
+  bool _keyedStillBusy = false;
+
+  /// The Auto Follow panel's aspect choice: '9:16', '1:1' or
+  /// '16:9' (initialised from the export preset on load).
+  String _followAspect = '9:16';
+
+  /// The Cutout panel's mode ('subject' / 'background') and the
+  /// subject mode's background colour.
+  String _cutoutMode = 'subject';
+  int _cutoutColor = 0xFF000000;
+
+  /// Point-track mode: while true, the next tap on the stage is
+  /// the point to track on the target clip (the 3D Track
+  /// panel's flow). Also the tracking run's busy flag.
+  bool _trackTapMode = false;
+  bool _tracking = false;
+  double? _trackProgress;
+  StreamSubscription<Map<Object?, Object?>>? _trackSub;
+
   /// Smart Continuity state: true while the clips are being
   /// analysed; the last run's per-clip correction summary lines
   /// for the panel's list.
@@ -1402,6 +1464,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _progressSub?.cancel();
     _reverseSub?.cancel();
     _preRenderSub?.cancel();
+    _trackSub?.cancel();
     _gradeStillTimer?.cancel();
     _scopesTimer?.cancel();
     _controller?.dispose();
@@ -1749,6 +1812,25 @@ class _EditorScreenState extends State<EditorScreen> {
     ];
     _texts = List<TextItem>.of(widget.project.texts);
     _selectedTextId = null;
+    // The Effects & Tracking model, mirrored like the texts.
+    _imageOverlays = List<ImageOverlay>.of(widget.project.imageOverlays);
+    _particles = List<ParticleLayer>.of(widget.project.particles);
+    _splitScreen = widget.project.splitScreen;
+    _trackedPoints = List<TrackedPoint>.of(widget.project.trackedPoints);
+    _selectedImageOverlayId = null;
+    _selectedParticleId = null;
+    _animTargetKey = null;
+    _chromaTargetKey = null;
+    _keyedStillPath = null;
+    // Auto Follow defaults to the export preset's aspect when
+    // the project exports to a fixed frame; 'source' projects
+    // default to 9:16 (the follow tool's home shape).
+    _followAspect = switch (widget.project.exportPreset) {
+      'reels' => '9:16',
+      'square' => '1:1',
+      'youtube' => '16:9',
+      _ => '9:16',
+    };
     _grade = widget.project.grade;
     _maskBlur = widget.project.maskBlur;
     _gradedStillPath = null;
@@ -2725,6 +2807,469 @@ class _EditorScreenState extends State<EditorScreen> {
     await widget.store.update(widget.project);
   }
 
+  // ------------------------------------------------------------------
+  // Effects & Tracking tab (Phase C): persists for the FX model.
+  // Each routes through _pushHistory like _persistTexts, so
+  // undo/redo captures every FX edit.
+  // ------------------------------------------------------------------
+
+  /// Persists the image overlays on the project.
+  Future<void> _persistImageOverlays() async {
+    _pushHistory();
+    widget.project.imageOverlays = List<ImageOverlay>.of(_imageOverlays);
+    await widget.store.update(widget.project);
+  }
+
+  /// Persists the particle layers on the project.
+  Future<void> _persistParticles() async {
+    _pushHistory();
+    widget.project.particles = List<ParticleLayer>.of(_particles);
+    await widget.store.update(widget.project);
+  }
+
+  /// Persists the split-screen setting on the project.
+  Future<void> _persistSplitScreen() async {
+    _pushHistory();
+    widget.project.splitScreen = _splitScreen;
+    await widget.store.update(widget.project);
+  }
+
+  /// Persists the tracked points on the project.
+  Future<void> _persistTrackedPoints() async {
+    _pushHistory();
+    widget.project.trackedPoints = List<TrackedPoint>.of(_trackedPoints);
+    await widget.store.update(widget.project);
+  }
+
+  /// Opens (or closes) one of the Effects & Tracking sub-panels.
+  /// Every tool on the tab works on video projects.
+  void _toggleFxPanel(String panel) {
+    if (widget.project.isPhoto) {
+      _showSnack(context, 'This tool works on video projects');
+      return;
+    }
+    if (widget.project.sourceVideoPath == null || _videoMissing) {
+      _showSnack(context, 'Import media first');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _fxPanel = _fxPanel == panel ? null : panel;
+      if (_fxPanel != 'track') _trackTapMode = false;
+    });
+    if (_fxPanel == 'chroma') {
+      // Pre-resolve the panel's default target so the keyed
+      // still can render on open, before any chip is tapped.
+      if (_chromaTargetKey == null) {
+        if (_vTracks.any((List<OverlayClip> t) => t.isNotEmpty)) {
+          final int t =
+              _vTracks.indexWhere((List<OverlayClip> t) => t.isNotEmpty);
+          _chromaTargetKey = 'video:$t:0';
+        } else if (_imageOverlays.isNotEmpty) {
+          _chromaTargetKey = 'image:${_imageOverlays.first.id}';
+        }
+      }
+      _refreshKeyedStill();
+    }
+  }
+
+  /// The selected image overlay, or null.
+  ImageOverlay? get _selectedImageOverlay {
+    for (final ImageOverlay o in _imageOverlays) {
+      if (o.id == _selectedImageOverlayId) return o;
+    }
+    return null;
+  }
+
+  /// Replaces the image overlay [id] with [update]'s result;
+  /// persists unless [persist] is false (stage drags persist
+  /// once at the end, like texts).
+  void _updateImageOverlay(
+    String id,
+    ImageOverlay Function(ImageOverlay) update, {
+    bool persist = true,
+  }) {
+    setState(() {
+      _imageOverlays = <ImageOverlay>[
+        for (final ImageOverlay o in _imageOverlays)
+          o.id == id ? update(o) : o,
+      ];
+    });
+    if (persist) _persistImageOverlays();
+  }
+
+  /// Imports one still image as a new image overlay: the picker
+  /// route is the same as the photo import's, and the file is
+  /// copied into the project's media dir (the import-hardening
+  /// pattern) before the project ever references it.
+  Future<void> _addImageOverlay() async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+    });
+    try {
+      final XFile? picked = await _picker.pickImage(
+        source: ImageSource.gallery,
+      );
+      if (picked == null) return;
+      final String path = await _copyIntoMediaDir(picked.path);
+      final int editDuration = _editDurationMs;
+      final int playhead = _controller == null
+          ? 0
+          : _editPositionMs(_controller!.value.position.inMilliseconds);
+      final int start = editDuration <= 0
+          ? 0
+          : playhead.clamp(0, editDuration).toInt();
+      final int end = editDuration <= 0
+          ? 5000
+          : (start + 5000).clamp(start + 250, editDuration).toInt();
+      final ImageOverlay overlay = ImageOverlay(
+        id: '${DateTime.now().microsecondsSinceEpoch}',
+        sourcePath: path,
+        startMs: start,
+        endMs: end <= start ? start + 250 : end,
+      );
+      setState(() {
+        _imageOverlays = <ImageOverlay>[..._imageOverlays, overlay];
+        _selectedImageOverlayId = overlay.id;
+      });
+      await _persistImageOverlays();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  void _deleteSelectedImageOverlay() {
+    final ImageOverlay? selected = _selectedImageOverlay;
+    if (selected == null) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _imageOverlays = _imageOverlays
+          .where((ImageOverlay o) => o.id != selected.id)
+          .toList();
+      _selectedImageOverlayId = null;
+    });
+    _persistImageOverlays();
+  }
+
+  /// The tracked point with [id], or null.
+  TrackedPoint? _trackedPointById(String? id) {
+    if (id == null) return null;
+    for (final TrackedPoint t in _trackedPoints) {
+      if (t.id == id) return t;
+    }
+    return null;
+  }
+
+  /// The effective centre of an overlay attached to a tracked
+  /// point at EDIT time [editMs]: its authored centre plus the
+  /// path offset, where the path's clip clock maps to the edit
+  /// clock through the tracked clip's position and speed. When
+  /// the tracked clip is no longer on the timeline the authored
+  /// centre stands (the attachment is stale, not fatal).
+  ({double x, double y}) _trackedCentre(
+    String? trackId,
+    double x,
+    double y,
+    int editMs,
+  ) {
+    final TrackedPoint? tp = _trackedPointById(trackId);
+    if (tp == null) return (x: x, y: y);
+    int cursor = 0;
+    for (final EditClip clip in _clips) {
+      final int editDur = clip.editDurationMs;
+      if (clip.sourcePath == tp.clipSourcePath &&
+          clip.startMs == tp.clipStartMs) {
+        final int clipMs = ((editMs - cursor) * clip.speed).round();
+        final TrackPoint off = tp.offsetAt(clipMs);
+        return (x: x + off.dx, y: y + off.dy);
+      }
+      cursor += editDur;
+    }
+    return (x: x, y: y);
+  }
+
+  /// The split-screen partner under EDIT time [editMs]: the
+  /// (track, entry) the split is set on when its window contains
+  /// the playhead, else null. Used by the stage (the split
+  /// layout replaces the PiP inset in that window) and by the
+  /// export (the partner's index in the composite list).
+  ({int track, OverlayClip entry})? _splitPartnerAt(int editMs) {
+    final SplitScreenSpec? split = _splitScreen;
+    if (split == null) return null;
+    if (split.trackIndex < 0 || split.trackIndex >= _vTracks.length) {
+      return null;
+    }
+    for (final OverlayClip entry in _vTracks[split.trackIndex]) {
+      if (split.matches(split.trackIndex, entry) &&
+          editMs >= entry.startOffsetMs &&
+          editMs < entry.endOffsetMs) {
+        return (track: split.trackIndex, entry: entry);
+      }
+    }
+    return null;
+  }
+
+  /// Runs the native point track for the target clip from the
+  /// stage tap at frame fractions ([fx], [fy]): the pass tracks
+  /// a template around the point across the clip's effective
+  /// span; on success the path is stored as a [TrackedPoint].
+  /// A lost track surfaces the native message — no path is
+  /// stored.
+  Future<void> _runPointTrack(double fx, double fy) async {
+    if (_tracking) return;
+    final int target = _speedTargetIndex;
+    if (target < 0 || target >= _clips.length) return;
+    final EditClip clip = _clips[target];
+    final int spanMs = clip.effectiveEndMs - clip.effectiveStartMs;
+    if (spanMs > 60000) {
+      _showSnack(
+        context,
+        'Tracking works on up to 1 minute of video — this clip '
+        'uses ${_formatDuration(Duration(milliseconds: spanMs))}. '
+        'Trim it first.',
+      );
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final String operationId =
+        'trk-${DateTime.now().microsecondsSinceEpoch}';
+    setState(() {
+      _tracking = true;
+      _trackProgress = null;
+      _trackTapMode = false;
+    });
+    _trackSub = _exporter.progressEvents.listen(
+      (Map<Object?, Object?> event) {
+        if (event['phase'] != 'track' || event['jobId'] != operationId) {
+          return;
+        }
+        final Object? progress = event['progress'];
+        if (progress is num && mounted) {
+          setState(() {
+            _trackProgress = progress.toDouble();
+          });
+        }
+      },
+      onError: (Object _) {},
+    );
+    try {
+      final List<Map<String, Object?>> raw =
+          await MobileVideoNative.trackPoint(
+        sourcePath: clip.effectiveSourcePath,
+        startMs: clip.effectiveStartMs,
+        endMs: clip.effectiveEndMs,
+        pointX: fx,
+        pointY: fy,
+        operationId: operationId,
+      );
+      if (!mounted) return;
+      final TrackedPoint tp = TrackedPoint(
+        id: '${DateTime.now().microsecondsSinceEpoch}',
+        clipSourcePath: clip.sourcePath,
+        clipStartMs: clip.startMs,
+        pointX: fx,
+        pointY: fy,
+        path: <TrackPoint>[
+          for (final Map<String, Object?> p in raw)
+            TrackPoint(
+              tMs: (p['tMs'] as num?)?.toInt() ?? 0,
+              dx: (p['dx'] as num?)?.toDouble() ?? 0,
+              dy: (p['dy'] as num?)?.toDouble() ?? 0,
+            ),
+        ],
+      );
+      setState(() {
+        _trackedPoints = <TrackedPoint>[..._trackedPoints, tp];
+      });
+      await _persistTrackedPoints();
+      if (mounted) {
+        _showSnack(
+          context,
+          'Point tracked — attach an image overlay or a text to '
+          'it from this panel',
+        );
+      }
+    } on PlatformException catch (err) {
+      if (mounted) {
+        _showSnack(context, 'Tracking failed: ${err.message ?? err.code}');
+      }
+    } catch (err) {
+      if (mounted) {
+        _showSnack(context, 'Tracking failed: $err');
+      }
+    } finally {
+      await _trackSub?.cancel();
+      _trackSub = null;
+      if (mounted) {
+        setState(() {
+          _tracking = false;
+          _trackProgress = null;
+        });
+      }
+    }
+  }
+
+  /// Copies the bundled Finder model out of the app assets into
+  /// the cache (once) and returns its path — the native cutout
+  /// pass loads the model from a file.
+  Future<String> _finderModelPath() async {
+    final Directory dir = await getApplicationCacheDirectory();
+    final File file = File('${dir.path}/custom_subject_finder.onnx');
+    if (await file.exists() && await file.length() > 1000000) {
+      return file.path;
+    }
+    final ByteData data =
+        await rootBundle.load('assets/models/custom_subject_finder.onnx');
+    await file.writeAsBytes(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+    );
+    return file.path;
+  }
+
+  /// Refreshes the Chroma panel's keyed still for the current
+  /// target at the playhead (Android only — the still pipeline
+  /// is native; on iOS the panel says the preview is Android
+  /// only and the key still applies in Android exports).
+  Future<void> _refreshKeyedStill() async {
+    if (!Platform.isAndroid || _keyedStillBusy) return;
+    final String? key = _chromaTargetKey;
+    if (key == null) return;
+    // Resolve the target's source, key and window position.
+    String? overlayPath;
+    int? keyColor;
+    int tolerance = 50;
+    int overlayTimeMs = 0;
+    if (key.startsWith('image:')) {
+      final String id = key.substring(6);
+      for (final ImageOverlay o in _imageOverlays) {
+        if (o.id == id) {
+          overlayPath = o.sourcePath;
+          keyColor = o.keyColorArgb;
+          tolerance = o.keyTolerance;
+          overlayTimeMs = 0;
+        }
+      }
+    } else if (key.startsWith('video:')) {
+      final List<String> parts = key.split(':');
+      if (parts.length == 3) {
+        final int t = int.tryParse(parts[1]) ?? -1;
+        final int i = int.tryParse(parts[2]) ?? -1;
+        if (t >= 0 && t < _vTracks.length && i >= 0 && i < _vTracks[t].length) {
+          final OverlayClip e = _vTracks[t][i];
+          overlayPath = e.sourcePath;
+          keyColor = e.keyColorArgb;
+          tolerance = e.keyTolerance;
+          final int editMs = _controller == null
+              ? e.startOffsetMs
+              : _editPositionMs(
+                  _controller!.value.position.inMilliseconds,
+                );
+          final int inside = (editMs - e.startOffsetMs)
+              .clamp(0, e.durationMs)
+              .toInt();
+          overlayTimeMs = e.sourceInMs + inside;
+        }
+      }
+    }
+    if (overlayPath == null || keyColor == null) {
+      setState(() {
+        _keyedStillPath = null;
+      });
+      return;
+    }
+    final EditClip? baseClip = _playheadClip;
+    if (baseClip == null) return;
+    final int baseTimeMs = baseClip.effectiveStartMs +
+        (_controller == null
+            ? 0
+            : (_controller!.value.position.inMilliseconds -
+                    baseClip.effectiveStartMs)
+                .clamp(0, baseClip.effectiveEndMs - baseClip.effectiveStartMs)
+                .toInt());
+    // The still is the base frame at exactly 720 px tall; the
+    // PiP rect (35% of the frame width, bottom-right, stepped
+    // per track) scales by 720 / frame height.
+    final Size frameSize = _previewFrameSize();
+    if (frameSize.height <= 0) return;
+    final double s = 720 / frameSize.height;
+    final double w = frameSize.width * 0.35 * s;
+    Size? overlaySize = _sourceSizes[overlayPath];
+    if (overlaySize == null) {
+      final ({int durationMs, Size size})? probe =
+          await _probeFile(overlayPath);
+      overlaySize = probe?.size;
+    }
+    final double aspect = (overlaySize != null && overlaySize.height > 0)
+        ? overlaySize.width / overlaySize.height
+        : 16 / 9;
+    final double h = w / aspect;
+    final int trackIndex = key.startsWith('video:')
+        ? (int.tryParse(key.split(':')[1]) ?? 0)
+        : 0;
+    final double margin = (10.0 + trackIndex * 12) * s;
+    setState(() {
+      _keyedStillBusy = true;
+    });
+    try {
+      final String path = await MobileVideoNative.keyedStillPreview(
+        basePath: baseClip.effectiveSourcePath,
+        baseTimeMs: baseTimeMs,
+        overlayPath: overlayPath,
+        overlayTimeMs: overlayTimeMs,
+        keyColorArgb: keyColor,
+        keyTolerance: tolerance,
+        x: frameSize.width * s - w - margin,
+        y: 720 - h - margin,
+        width: w,
+        height: h,
+      );
+      if (mounted) {
+        setState(() {
+          _keyedStillPath = path.isEmpty ? null : path;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _keyedStillPath = null;
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _keyedStillBusy = false;
+        });
+      }
+    }
+  }
+
+  /// The frame size the preview/export geometry uses for the
+  /// current edit: the export preset's fixed frame when one is
+  /// chosen, else the first clip's own size (probed, else the
+  /// player size).
+  Size _previewFrameSize() {
+    final ({int width, int height})? preset =
+        _presetFrames[widget.project.exportPreset];
+    if (preset != null) {
+      return Size(preset.width.toDouble(), preset.height.toDouble());
+    }
+    if (_clips.isNotEmpty) {
+      final EditClip first = _clips.first;
+      final Size? size =
+          _sourceSizes[first.effectiveSourcePath] ??
+              _sourceSizes[first.sourcePath];
+      if (size != null) return size;
+    }
+    final VideoPlayerController? c = _controller;
+    if (c != null && c.value.isInitialized) return c.value.size;
+    return const Size(1280, 720);
+  }
+
   /// Persists the colour grade on the project.
   Future<void> _persistGrade() async {
     _pushHistory();
@@ -2882,6 +3427,10 @@ class _EditorScreenState extends State<EditorScreen> {
       p.exportPreset = restored.exportPreset;
       p.grade = restored.grade;
       p.maskBlur = restored.maskBlur;
+      p.imageOverlays = restored.imageOverlays;
+      p.particles = restored.particles;
+      p.splitScreen = restored.splitScreen;
+      p.trackedPoints = restored.trackedPoints;
       if (p.isPhoto) {
         // Photo projects carry no player or timeline: the
         // grade mirror is the only editor state to re-sync.
@@ -2907,6 +3456,10 @@ class _EditorScreenState extends State<EditorScreen> {
         _aTrackMuted = <bool>[];
         _texts = <TextItem>[];
         _selectedTextId = null;
+        _imageOverlays = <ImageOverlay>[];
+        _particles = <ParticleLayer>[];
+        _splitScreen = null;
+        _trackedPoints = <TrackedPoint>[];
         _grade = restored.grade;
         _maskBlur = restored.maskBlur;
         _gradedStillPath = null;
@@ -3748,6 +4301,37 @@ class _EditorScreenState extends State<EditorScreen> {
       // forces the clips route — the plain single-item path
       // carries no overlays.
       final int editDuration = _editDurationMs;
+      // A tracked text's path for the export: the tracked
+      // point's clip-clock samples converted onto the EDIT
+      // clock through the tracked clip's position and speed,
+      // bounded to ≤24 samples (the native text stepper cuts at
+      // each sample, so the count is the step budget). A track
+      // whose clip has left the timeline exports no path — the
+      // text sits at its authored centre.
+      List<Map<String, Object?>>? exportTrackPath(TextItem item) {
+        final TrackedPoint? tp = _trackedPointById(item.trackId);
+        if (tp == null || tp.path.isEmpty) return null;
+        int cursor = 0;
+        for (final EditClip clip in _clips) {
+          if (clip.sourcePath == tp.clipSourcePath &&
+              clip.startMs == tp.clipStartMs) {
+            final int stride =
+                (tp.path.length / 24).ceil().clamp(1, 1 << 30).toInt();
+            return <Map<String, Object?>>[
+              for (int i = 0; i < tp.path.length; i += stride)
+                <String, Object?>{
+                  'tMs': cursor +
+                      (tp.path[i].tMs / clip.speed).round(),
+                  'dx': tp.path[i].dx,
+                  'dy': tp.path[i].dy,
+                },
+            ];
+          }
+          cursor += clip.editDurationMs;
+        }
+        return null;
+      }
+
       final List<ExportText> exportTexts = <ExportText>[
         for (final TextItem item in _texts)
           if (item.endMs > 0 && item.startMs < editDuration)
@@ -3764,6 +4348,9 @@ class _EditorScreenState extends State<EditorScreen> {
               sizeScale: item.size,
               colorArgb: item.colorArgb,
               bold: item.bold,
+              animPreset: item.anim.preset,
+              animDurationMs: item.anim.durationMs,
+              trackPath: exportTrackPath(item),
             ),
       ].where((ExportText t) => t.end > t.start).toList();
       // The extra audio tracks for the export: each A-track's
@@ -3826,7 +4413,22 @@ class _EditorScreenState extends State<EditorScreen> {
           }
         }
       }
-      final bool compositeNeeded = overlayEntries.isNotEmpty;
+      // Phase C: the composite pass also runs for image
+      // overlays, particle layers and split screen, even with
+      // no video overlays at all (the native pass accepts an
+      // empty overlay list when particles or a split are set).
+      final bool fxCompositeNeeded = Platform.isAndroid &&
+          (_imageOverlays.any(
+                (ImageOverlay o) =>
+                    o.startMs < editDuration && o.endMs > 0,
+              ) ||
+              _particles.any(
+                (ParticleLayer p) =>
+                    p.startMs < editDuration && p.endMs > 0,
+              ) ||
+              _splitScreen != null);
+      final bool compositeNeeded =
+          overlayEntries.isNotEmpty || fxCompositeNeeded;
       // The spatial grade pass (grade round 2): when any spatial
       // op, perspective tilt, or the mask is active, a native GL
       // grade pass runs AFTER the Media3 pass and BEFORE the
@@ -3949,6 +4551,13 @@ class _EditorScreenState extends State<EditorScreen> {
       // corner — the same numbers _buildPreviewContent uses.
       final List<CompositeOverlay> compositeSpecs =
           <CompositeOverlay>[];
+      // The Phase C composite extras, built alongside the specs:
+      // particle layers in composite form, and the split spec
+      // (its partnerIndex addresses compositeSpecs, so it is
+      // resolved while the video overlays are appended).
+      final List<Map<String, Object?>> compositeParticles =
+          <Map<String, Object?>>[];
+      Map<String, Object?>? compositeSplit;
       if (compositeNeeded) {
         final int baseW = presetFrame?.width ?? config.profile.width;
         final int baseH = presetFrame?.height ?? config.profile.height;
@@ -3983,8 +4592,89 @@ class _EditorScreenState extends State<EditorScreen> {
               y: baseH - h - margin,
               width: w,
               height: h,
+              // The entry's chroma key, when the Chroma Key
+              // panel enabled one.
+              keyColorArgb: item.entry.keyColorArgb,
+              keyTolerance: item.entry.keyTolerance,
             ),
           );
+          // The split partner's index in this list, resolved
+          // while its spec is the one just appended.
+          if (_splitScreen != null &&
+              _splitScreen!.matches(item.track, item.entry)) {
+            compositeSplit = <String, Object?>{
+              'layout': _splitScreen!.layout,
+              'partnerIndex': compositeSpecs.length - 1,
+            };
+          }
+        }
+        // Image overlays, in list order AFTER the video
+        // overlays — the preview's stacking (images over PiP,
+        // under texts). Their geometry is centre-fraction
+        // based; the native pass resolves the aspect from the
+        // bitmap itself. A tracked image carries its FULL path
+        // (clip-clock samples mapped onto the base clock
+        // through the tracked clip's edit position and speed —
+        // the GL pass evaluates it per frame, exactly).
+        for (final ImageOverlay o in _imageOverlays) {
+          if (o.startMs >= editDuration || o.endMs <= 0) continue;
+          final int start = o.startMs.clamp(0, editDuration).toInt();
+          final int end = o.endMs.clamp(0, editDuration).toInt();
+          if (end <= start) continue;
+          List<Map<String, Object?>>? imageTrackPath;
+          final TrackedPoint? tp = _trackedPointById(o.trackId);
+          if (tp != null && tp.path.isNotEmpty) {
+            int cursor = 0;
+            for (final EditClip clip in _clips) {
+              if (clip.sourcePath == tp.clipSourcePath &&
+                  clip.startMs == tp.clipStartMs) {
+                imageTrackPath = <Map<String, Object?>>[
+                  for (final TrackPoint p in tp.path)
+                    <String, Object?>{
+                      'tMs': cursor + (p.tMs / clip.speed).round(),
+                      'dx': p.dx,
+                      'dy': p.dy,
+                    },
+                ];
+                break;
+              }
+              cursor += clip.editDurationMs;
+            }
+          }
+          compositeSpecs.add(
+            CompositeOverlay(
+              kind: 'image',
+              sourcePath: o.sourcePath,
+              startOffset: Duration(milliseconds: start),
+              duration: Duration(milliseconds: end - start),
+              sourceIn: Duration.zero,
+              x: o.x,
+              y: o.y,
+              width: o.scale,
+              height: 0,
+              rotationDeg: o.rotationDeg,
+              opacity: o.opacity,
+              keyColorArgb: o.keyColorArgb,
+              keyTolerance: o.keyTolerance,
+              animPreset: o.anim.preset,
+              animDurationMs: o.anim.durationMs,
+              trackPath: imageTrackPath,
+            ),
+          );
+        }
+        // Particle layers in composite form (windows clamped
+        // to the edit like the overlays').
+        for (final ParticleLayer p in _particles) {
+          if (p.startMs >= editDuration || p.endMs <= 0) continue;
+          final int start = p.startMs.clamp(0, editDuration).toInt();
+          final int end = p.endMs.clamp(0, editDuration).toInt();
+          if (end <= start) continue;
+          compositeParticles.add(<String, Object?>{
+            'preset': p.preset,
+            'startOffsetMs': start,
+            'durationMs': end - start,
+            'intensity': p.intensity,
+          });
         }
       }
       // One progress bar across the passes this export runs:
@@ -4041,6 +4731,8 @@ class _EditorScreenState extends State<EditorScreen> {
           overlays: compositeSpecs,
           operationId:
               'cmp-${DateTime.now().microsecondsSinceEpoch}',
+          particles: compositeParticles,
+          split: compositeSplit,
         );
         exportedPath = finalOutputPath;
       }
@@ -4292,6 +4984,11 @@ class _EditorScreenState extends State<EditorScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: _buildColorPanel(),
             ),
+          if (_tab == 2 && _fxPanel != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _buildFxPanel(),
+            ),
           if (_tab == 3 && _audioPanel != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
@@ -4353,6 +5050,11 @@ class _EditorScreenState extends State<EditorScreen> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: _buildColorPanel(),
+                ),
+              if (_tab == 2 && _fxPanel != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: _buildFxPanel(),
                 ),
               if (_showTimeline) _buildTimeline(),
             ],
@@ -6115,7 +6817,12 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     HapticFeedback.selectionClick();
-    final String phase = kind == 'motionBlur' ? 'motionblur' : 'stabilize';
+    final String phase = switch (kind) {
+      'motionBlur' => 'motionblur',
+      'follow' => 'follow',
+      'cutout' => 'cutout',
+      _ => 'stabilize',
+    };
     final String operationId =
         'pre-${DateTime.now().microsecondsSinceEpoch}';
     setState(() {
@@ -6137,20 +6844,47 @@ class _EditorScreenState extends State<EditorScreen> {
       onError: (Object _) {},
     );
     try {
-      final PreRenderResult result = kind == 'motionBlur'
-          ? await MobileVideoNative.motionBlurClip(
-              sourcePath: clip.effectiveSourcePath,
-              startMs: clip.effectiveStartMs,
-              endMs: clip.effectiveEndMs,
-              shutter: _motionShutter,
-              operationId: operationId,
-            )
-          : await MobileVideoNative.stabilizeClip(
-              sourcePath: clip.effectiveSourcePath,
-              startMs: clip.effectiveStartMs,
-              endMs: clip.effectiveEndMs,
-              operationId: operationId,
-            );
+      final PreRenderResult result;
+      if (kind == 'motionBlur') {
+        result = await MobileVideoNative.motionBlurClip(
+          sourcePath: clip.effectiveSourcePath,
+          startMs: clip.effectiveStartMs,
+          endMs: clip.effectiveEndMs,
+          shutter: _motionShutter,
+          operationId: operationId,
+        );
+      } else if (kind == 'follow') {
+        final ({int w, int h}) aspect = switch (_followAspect) {
+          '1:1' => (w: 1, h: 1),
+          '16:9' => (w: 16, h: 9),
+          _ => (w: 9, h: 16),
+        };
+        result = await MobileVideoNative.followClip(
+          sourcePath: clip.effectiveSourcePath,
+          startMs: clip.effectiveStartMs,
+          endMs: clip.effectiveEndMs,
+          aspectW: aspect.w,
+          aspectH: aspect.h,
+          operationId: operationId,
+        );
+      } else if (kind == 'cutout') {
+        result = await MobileVideoNative.cutoutClip(
+          sourcePath: clip.effectiveSourcePath,
+          startMs: clip.effectiveStartMs,
+          endMs: clip.effectiveEndMs,
+          modelPath: await _finderModelPath(),
+          mode: _cutoutMode,
+          bgColorArgb: _cutoutColor,
+          operationId: operationId,
+        );
+      } else {
+        result = await MobileVideoNative.stabilizeClip(
+          sourcePath: clip.effectiveSourcePath,
+          startMs: clip.effectiveStartMs,
+          endMs: clip.effectiveEndMs,
+          operationId: operationId,
+        );
+      }
       if (!mounted) return;
       if (result.path.isEmpty) {
         _showSnack(context, 'The render failed — no file was produced');
@@ -6163,8 +6897,17 @@ class _EditorScreenState extends State<EditorScreen> {
                 ? _clips[i].copyWith(
                     preRenderPath: result.path,
                     preRenderKind: kind,
-                    preRenderParam:
-                        kind == 'motionBlur' ? _motionShutter : 0,
+                    preRenderParam: switch (kind) {
+                      'motionBlur' => _motionShutter,
+                      'follow' => switch (_followAspect) {
+                          '1:1' => 11,
+                          '16:9' => 169,
+                          _ => 916,
+                        },
+                      'cutout' =>
+                        _cutoutMode == 'subject' ? _cutoutColor : 0,
+                      _ => 0,
+                    },
                     preRenderNoAudio: !result.audioCopied,
                   )
                 : _clips[i],
@@ -6178,12 +6921,8 @@ class _EditorScreenState extends State<EditorScreen> {
         _showSnack(
           context,
           result.audioCopied
-              ? (kind == 'motionBlur'
-                  ? 'Motion blur applied'
-                  : 'LockSteady applied')
-              : (kind == 'motionBlur'
-                      ? 'Motion blur applied'
-                      : 'LockSteady applied') +
+              ? '${_preRenderKindName(kind)} applied'
+              : '${_preRenderKindName(kind)} applied'
                   ' — the rendered copy has no sound (its audio '
                       'could not be copied)',
         );
@@ -7225,6 +7964,1274 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
+  /// The open Effects & Tracking sub-panel's card, by [_fxPanel].
+  Widget _buildFxPanel() {
+    switch (_fxPanel) {
+      case 'follow':
+        return _buildFollowCard();
+      case 'track':
+        return _buildTrackCard();
+      case 'overlays':
+        return _buildOverlaysCard();
+      case 'animation':
+        return _buildAnimationCard();
+      case 'cutout':
+        return _buildCutoutCard();
+      case 'particles':
+        return _buildParticlesCard();
+      case 'chroma':
+        return _buildChromaCard();
+      case 'split':
+        return _buildSplitCard();
+      default:
+        return const SizedBox.shrink();
+    }
+  }
+
+  /// One labelled slider row for the FX panels (the Text panel's
+  /// row shape): live updates through [onChanged], one persist
+  /// on release through [onChangeEnd].
+  Widget _fxSliderRow({
+    required String label,
+    required double value,
+    required double min,
+    required double max,
+    required String display,
+    required ValueChanged<double> onChanged,
+    required VoidCallback onChangeEnd,
+  }) {
+    return Row(
+      children: <Widget>[
+        SizedBox(
+          width: 52,
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max).toDouble(),
+            min: min,
+            max: max > min ? max : min + 1,
+            onChanged: onChanged,
+            onChangeEnd: (_) => onChangeEnd(),
+          ),
+        ),
+        SizedBox(
+          width: 40,
+          child: Text(
+            display,
+            textAlign: TextAlign.right,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The From/To window rows shared by the Overlays, Particles
+  /// and Animation-adjacent panels (the Text panel's window
+  /// pattern): [startMs]/[endMs] on the edit clock, kept at
+  /// least 250 ms apart inside the edit.
+  List<Widget> _fxWindowRows({
+    required int startMs,
+    required int endMs,
+    required void Function(int startMs, int endMs) onChange,
+    required VoidCallback onChangeEnd,
+  }) {
+    final int editDuration = _editDurationMs;
+    return <Widget>[
+      _fxSliderRow(
+        label: 'From',
+        value: startMs.clamp(0, editDuration).toDouble(),
+        min: 0,
+        max: editDuration <= 0 ? 1 : editDuration.toDouble(),
+        display: _formatDuration(Duration(milliseconds: startMs)),
+        onChanged: (double v) {
+          final int s = v.round().clamp(
+            0,
+            endMs - 250 < 0 ? 0 : endMs - 250,
+          ).toInt();
+          onChange(s, endMs);
+        },
+        onChangeEnd: onChangeEnd,
+      ),
+      _fxSliderRow(
+        label: 'To',
+        value: endMs.clamp(0, editDuration).toDouble(),
+        min: 0,
+        max: editDuration <= 0 ? 1 : editDuration.toDouble(),
+        display: _formatDuration(Duration(milliseconds: endMs)),
+        onChanged: (double v) {
+          final int e = v.round().clamp(
+            startMs + 250 > editDuration ? editDuration : startMs + 250,
+            editDuration,
+          ).toInt();
+          onChange(startMs, e);
+        },
+        onChangeEnd: onChangeEnd,
+      ),
+    ];
+  }
+
+  /// Small muted copy line for the FX panels.
+  Widget _fxNote(String text) {
+    return Text(
+      text,
+      style: const TextStyle(
+        fontSize: 12,
+        color: VydraColors.textTertiary,
+      ),
+    );
+  }
+
+  /// The Auto Follow panel: aspect chips + the shared pre-render
+  /// Apply/Remove/progress block (the clip carries ONE
+  /// pre-render — the Phase A slot rules).
+  Widget _buildFollowCard() {
+    if (_clips.isEmpty) {
+      return _colorPanelCard(
+        icon: Icons.gps_fixed,
+        title: 'Auto Follow',
+        children: <Widget>[_fxNote('Import a video first.')],
+      );
+    }
+    final int target = _speedTargetIndex;
+    final EditClip clip = _clips[target];
+    final bool hasThis = clip.preRenderKind == 'follow';
+    final bool hasOther = clip.hasPreRender && !hasThis;
+    return _colorPanelCard(
+      icon: Icons.gps_fixed,
+      title: 'Auto Follow · clip ${target + 1} of ${_clips.length}',
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            for (final String aspect in <String>['9:16', '1:1', '16:9']) ...<Widget>[
+              _panelActionChip(
+                aspect,
+                selected: _followAspect == aspect,
+                onTap: () {
+                  setState(() {
+                    _followAspect = aspect;
+                  });
+                },
+              ),
+              const SizedBox(width: 8),
+            ],
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            _panelActionChip(
+              _preRendering
+                  ? 'Rendering…'
+                  : hasThis
+                      ? 'Re-render'
+                      : 'Apply',
+              selected: hasThis,
+              onTap: _preRendering ? null : () => _applyPreRender('follow'),
+            ),
+            const SizedBox(width: 8),
+            if (clip.hasPreRender)
+              _panelActionChip(
+                'Remove',
+                selected: false,
+                onTap: _preRendering ? null : _removePreRender,
+              ),
+          ],
+        ),
+        if (_preRendering) ...<Widget>[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: _preRenderProgress,
+            color: VydraColors.silver,
+            backgroundColor: VydraColors.surfaceFrosted,
+          ),
+          const SizedBox(height: 6),
+          _fxNote('Rendering a new copy of the clip…'),
+        ],
+        if (hasOther) ...<Widget>[
+          const SizedBox(height: 8),
+          _fxNote(
+            'This clip already carries a '
+            '${_preRenderKindName(clip.preRenderKind)} render — '
+            'applying this one replaces it.',
+          ),
+        ],
+        if (clip.hasPreRender && clip.preRenderNoAudio) ...<Widget>[
+          const SizedBox(height: 8),
+          _fxNote(
+            'The rendered copy has no sound — its audio could '
+            'not be copied through the render.',
+          ),
+        ],
+        const SizedBox(height: 8),
+        _fxNote(
+          'Renders a new copy of the clip reframed to the chosen '
+          'shape, following the moving subject — translation and '
+          'zoom only. Up to 1 minute per clip, 1080p max.',
+        ),
+      ],
+    );
+  }
+
+  /// The Cutout panel: mode chips, background colour swatches
+  /// (subject mode), and the shared pre-render Apply/Remove
+  /// block. The model is the on-device Finder brain.
+  Widget _buildCutoutCard() {
+    if (_clips.isEmpty) {
+      return _colorPanelCard(
+        icon: Icons.person_remove,
+        title: 'Cutout',
+        children: <Widget>[_fxNote('Import a video first.')],
+      );
+    }
+    final int target = _speedTargetIndex;
+    final EditClip clip = _clips[target];
+    final bool hasThis = clip.preRenderKind == 'cutout';
+    final bool hasOther = clip.hasPreRender && !hasThis;
+    return _colorPanelCard(
+      icon: Icons.person_remove,
+      title: 'Cutout · clip ${target + 1} of ${_clips.length}',
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            _panelActionChip(
+              'Subject',
+              selected: _cutoutMode == 'subject',
+              onTap: () {
+                setState(() {
+                  _cutoutMode = 'subject';
+                });
+              },
+            ),
+            const SizedBox(width: 8),
+            _panelActionChip(
+              'Background',
+              selected: _cutoutMode == 'background',
+              onTap: () {
+                setState(() {
+                  _cutoutMode = 'background';
+                });
+              },
+            ),
+          ],
+        ),
+        if (_cutoutMode == 'subject') ...<Widget>[
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              const SizedBox(
+                width: 52,
+                child: Text(
+                  'Backdrop',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ),
+              for (final int colorValue in _textColors)
+                GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      _cutoutColor = colorValue;
+                    });
+                  },
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: Color(colorValue),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: _cutoutColor == colorValue
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                        width: _cutoutColor == colorValue ? 2 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            _panelActionChip(
+              _preRendering
+                  ? 'Rendering…'
+                  : hasThis
+                      ? 'Re-render'
+                      : 'Apply',
+              selected: hasThis,
+              onTap: _preRendering ? null : () => _applyPreRender('cutout'),
+            ),
+            const SizedBox(width: 8),
+            if (clip.hasPreRender)
+              _panelActionChip(
+                'Remove',
+                selected: false,
+                onTap: _preRendering ? null : _removePreRender,
+              ),
+          ],
+        ),
+        if (_preRendering) ...<Widget>[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: _preRenderProgress,
+            color: VydraColors.silver,
+            backgroundColor: VydraColors.surfaceFrosted,
+          ),
+          const SizedBox(height: 6),
+          _fxNote('Rendering a new copy of the clip…'),
+        ],
+        if (hasOther) ...<Widget>[
+          const SizedBox(height: 8),
+          _fxNote(
+            'This clip already carries a '
+            '${_preRenderKindName(clip.preRenderKind)} render — '
+            'applying this one replaces it.',
+          ),
+        ],
+        if (clip.hasPreRender && clip.preRenderNoAudio) ...<Widget>[
+          const SizedBox(height: 8),
+          _fxNote(
+            'The rendered copy has no sound — its audio could '
+            'not be copied through the render.',
+          ),
+        ],
+        const SizedBox(height: 8),
+        _fxNote(
+          _cutoutMode == 'subject'
+              ? 'Runs the on-device Finder model on every frame '
+                  'and keeps the subject over the backdrop colour. '
+                  'Processing is slow — the model looks at each '
+                  'frame one by one. Up to 1 minute per clip, '
+                  '1080p max.'
+              : 'Runs the on-device Finder model on every frame '
+                  'and strongly blurs the subject region out. '
+                  'Full object removal is the AI Studio remover, '
+                  'coming in M4. Processing is slow — the model '
+                  'looks at each frame one by one. Up to 1 minute '
+                  'per clip, 1080p max.',
+        ),
+      ],
+    );
+  }
+
+  /// The Overlays panel: the image overlay list, Add image, and
+  /// the selected overlay's window / scale / rotation / opacity
+  /// controls. Position is edited on the stage (drag).
+  Widget _buildOverlaysCard() {
+    final ImageOverlay? selected = _selectedImageOverlay;
+    return _colorPanelCard(
+      icon: Icons.layers_outlined,
+      title: 'Overlays',
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            _panelActionChip(
+              _importing ? 'Importing…' : 'Add image',
+              selected: false,
+              onTap: _importing ? null : _addImageOverlay,
+            ),
+            const Spacer(),
+            if (_imageOverlays.isNotEmpty)
+              Text(
+                '${_imageOverlays.length} on the edit',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+          ],
+        ),
+        if (_imageOverlays.isEmpty) ...<Widget>[
+          const SizedBox(height: 8),
+          _fxNote(
+            'No image overlays yet. Add a still — a logo, a '
+            'sticker, a photo — and drag it on the stage.',
+          ),
+        ],
+        if (_imageOverlays.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (int i = 0; i < _imageOverlays.length; i++)
+                _panelActionChip(
+                  'Image ${i + 1}',
+                  selected: _imageOverlays[i].id == _selectedImageOverlayId,
+                  onTap: () {
+                    setState(() {
+                      _selectedImageOverlayId = _imageOverlays[i].id;
+                    });
+                  },
+                ),
+            ],
+          ),
+        ],
+        if (selected != null) ...<Widget>[
+          const SizedBox(height: 6),
+          ..._fxWindowRows(
+            startMs: selected.startMs,
+            endMs: selected.endMs,
+            onChange: (int s, int e) => _updateImageOverlay(
+              selected.id,
+              (ImageOverlay o) => o.copyWith(startMs: s, endMs: e),
+              persist: false,
+            ),
+            onChangeEnd: _persistImageOverlays,
+          ),
+          _fxSliderRow(
+            label: 'Scale',
+            value: selected.scale * 100,
+            min: 5,
+            max: 100,
+            display: '${(selected.scale * 100).round()}%',
+            onChanged: (double v) => _updateImageOverlay(
+              selected.id,
+              (ImageOverlay o) => o.copyWith(scale: v / 100),
+              persist: false,
+            ),
+            onChangeEnd: _persistImageOverlays,
+          ),
+          _fxSliderRow(
+            label: 'Rotate',
+            value: selected.rotationDeg,
+            min: -180,
+            max: 180,
+            display: '${selected.rotationDeg.round()}°',
+            onChanged: (double v) => _updateImageOverlay(
+              selected.id,
+              (ImageOverlay o) => o.copyWith(rotationDeg: v),
+              persist: false,
+            ),
+            onChangeEnd: _persistImageOverlays,
+          ),
+          _fxSliderRow(
+            label: 'Opacity',
+            value: selected.opacity * 100,
+            min: 0,
+            max: 100,
+            display: '${(selected.opacity * 100).round()}%',
+            onChanged: (double v) => _updateImageOverlay(
+              selected.id,
+              (ImageOverlay o) => o.copyWith(opacity: v / 100),
+              persist: false,
+            ),
+            onChangeEnd: _persistImageOverlays,
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _deleteSelectedImageOverlay,
+              icon: const Icon(Icons.delete_outline, size: 16),
+              label: const Text('Delete overlay'),
+              style: TextButton.styleFrom(
+                foregroundColor: VydraColors.error,
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 4),
+        _fxNote(
+          'Image overlays paint over the video and its PiP '
+          'overlays, under the texts — the same order the export '
+          'composites them in.',
+        ),
+      ],
+    );
+  }
+
+  /// The Animation panel: pick a text or image overlay, then a
+  /// preset and a ramp duration. Image overlays animate
+  /// smoothly in the export's GL pass; texts render stepped
+  /// (the panel does not belabour the difference).
+  Widget _buildAnimationCard() {
+    final List<({String key, String label})> targets =
+        <({String key, String label})>[
+      for (final TextItem t in _texts)
+        (key: 'text:${t.id}', label: 'Text “${t.text}”'),
+      for (int i = 0; i < _imageOverlays.length; i++)
+        (key: 'image:${_imageOverlays[i].id}', label: 'Image ${i + 1}'),
+    ];
+    final String? targetKey = targets.any(
+          (({String key, String label}) t) => t.key == _animTargetKey,
+        )
+        ? _animTargetKey
+        : (targets.isEmpty ? null : targets.first.key);
+    AnimSpec? current;
+    if (targetKey != null) {
+      if (targetKey.startsWith('text:')) {
+        final String id = targetKey.substring(5);
+        for (final TextItem t in _texts) {
+          if (t.id == id) current = t.anim;
+        }
+      } else {
+        final String id = targetKey.substring(6);
+        for (final ImageOverlay o in _imageOverlays) {
+          if (o.id == id) current = o.anim;
+        }
+      }
+    }
+    void applyAnim(AnimSpec next, {bool persist = true}) {
+      if (targetKey == null) return;
+      if (targetKey.startsWith('text:')) {
+        final String id = targetKey.substring(5);
+        if (persist) {
+          _updateText(id, (TextItem t) => t.copyWith(anim: next));
+        } else {
+          // Slider drags update live and persist once on
+          // release (the text panel's pattern).
+          setState(() {
+            _texts = <TextItem>[
+              for (final TextItem t in _texts)
+                t.id == id ? t.copyWith(anim: next) : t,
+            ];
+          });
+        }
+      } else {
+        final String id = targetKey.substring(6);
+        _updateImageOverlay(
+          id,
+          (ImageOverlay o) => o.copyWith(anim: next),
+          persist: persist,
+        );
+      }
+    }
+
+    void persistAnimTarget() {
+      if (targetKey == null) return;
+      if (targetKey.startsWith('text:')) {
+        _persistTexts();
+      } else {
+        _persistImageOverlays();
+      }
+    }
+
+    const Map<String, String> presetLabels = <String, String>{
+      'none': 'None',
+      'fadeIn': 'Fade in',
+      'slideUp': 'Slide up',
+      'slideDown': 'Slide down',
+      'slideLeft': 'Slide left',
+      'slideRight': 'Slide right',
+      'scaleIn': 'Scale in',
+      'spinIn': 'Spin in',
+      'bounce': 'Bounce',
+      'fadeOut': 'Fade out',
+    };
+    return _colorPanelCard(
+      icon: Icons.animation,
+      title: 'Animation',
+      children: <Widget>[
+        if (targets.isEmpty)
+          _fxNote(
+            'Nothing to animate yet — add a text (Edit tab) or '
+            'an image overlay first.',
+          )
+        else ...<Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final ({String key, String label}) t in targets)
+                _panelActionChip(
+                  t.label,
+                  selected: t.key == targetKey,
+                  onTap: () {
+                    setState(() {
+                      _animTargetKey = t.key;
+                    });
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final String preset in kAnimPresets)
+                _panelActionChip(
+                  presetLabels[preset]!,
+                  selected: (current?.preset ?? 'none') == preset,
+                  onTap: () => applyAnim(
+                    (current ?? const AnimSpec()).copyWith(preset: preset),
+                  ),
+                ),
+            ],
+          ),
+          if (current != null && !current.isNone)
+            _fxSliderRow(
+              label: 'Duration',
+              value: current.durationMs.toDouble(),
+              min: 100,
+              max: 3000,
+              display:
+                  '${(current.durationMs / 1000).toStringAsFixed(1)}s',
+              onChanged: (double v) => applyAnim(
+                current!.copyWith(durationMs: v.round()),
+                persist: false,
+              ),
+              onChangeEnd: persistAnimTarget,
+            ),
+          const SizedBox(height: 4),
+          _fxNote(
+            'Entrances play over the first stretch of the '
+            'overlay\'s window; Fade out plays over its last '
+            'stretch. The duration never exceeds the window.',
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// The Particles panel: layers with a preset, a window and an
+  /// intensity. The export renders the real procedural
+  /// particles in the composite pass; the stage preview is a
+  /// lighter approximation of the same family.
+  Widget _buildParticlesCard() {
+    ParticleLayer? selected;
+    for (final ParticleLayer p in _particles) {
+      if (p.id == _selectedParticleId) selected = p;
+    }
+    void update(ParticleLayer Function(ParticleLayer) fn,
+        {bool persist = true}) {
+      final ParticleLayer? sel = selected;
+      if (sel == null) return;
+      setState(() {
+        _particles = <ParticleLayer>[
+          for (final ParticleLayer p in _particles)
+            p.id == sel.id ? fn(p) : p,
+        ];
+      });
+      if (persist) _persistParticles();
+    }
+
+    const Map<String, String> presetLabels = <String, String>{
+      'dust': 'Dust',
+      'sparkles': 'Sparkles',
+      'snow': 'Snow',
+    };
+    return _colorPanelCard(
+      icon: Icons.grain,
+      title: 'Particles',
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            _panelActionChip(
+              'Add layer',
+              selected: false,
+              onTap: () {
+                final int editDuration = _editDurationMs;
+                final ParticleLayer layer = ParticleLayer(
+                  id: '${DateTime.now().microsecondsSinceEpoch}',
+                  preset: 'dust',
+                  startMs: 0,
+                  endMs: editDuration <= 0 ? 5000 : editDuration,
+                );
+                setState(() {
+                  _particles = <ParticleLayer>[..._particles, layer];
+                  _selectedParticleId = layer.id;
+                });
+                _persistParticles();
+              },
+            ),
+            const Spacer(),
+            if (_particles.isNotEmpty)
+              Text(
+                '${_particles.length} layer(s)',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+          ],
+        ),
+        if (_particles.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (int i = 0; i < _particles.length; i++)
+                _panelActionChip(
+                  'Layer ${i + 1} · ${presetLabels[_particles[i].preset]}',
+                  selected: _particles[i].id == _selectedParticleId,
+                  onTap: () {
+                    setState(() {
+                      _selectedParticleId = _particles[i].id;
+                    });
+                  },
+                ),
+            ],
+          ),
+        ],
+        if (selected != null) ...<Widget>[
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              for (final String preset in presetLabels.keys) ...<Widget>[
+                _panelActionChip(
+                  presetLabels[preset]!,
+                  selected: selected.preset == preset,
+                  onTap: () => update(
+                    (ParticleLayer p) => p.copyWith(preset: preset),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+            ],
+          ),
+          ..._fxWindowRows(
+            startMs: selected.startMs,
+            endMs: selected.endMs,
+            onChange: (int s, int e) => update(
+              (ParticleLayer p) => p.copyWith(startMs: s, endMs: e),
+              persist: false,
+            ),
+            onChangeEnd: _persistParticles,
+          ),
+          _fxSliderRow(
+            label: 'Intensity',
+            value: selected.intensity.toDouble(),
+            min: 0,
+            max: 100,
+            display: '${selected.intensity}%',
+            onChanged: (double v) => update(
+              (ParticleLayer p) => p.copyWith(intensity: v.round()),
+              persist: false,
+            ),
+            onChangeEnd: _persistParticles,
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () {
+                setState(() {
+                  _particles = _particles
+                      .where((ParticleLayer p) => p.id != selected!.id)
+                      .toList();
+                  _selectedParticleId = null;
+                });
+                _persistParticles();
+              },
+              icon: const Icon(Icons.delete_outline, size: 16),
+              label: const Text('Delete layer'),
+              style: TextButton.styleFrom(
+                foregroundColor: VydraColors.error,
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 4),
+        _fxNote(
+          'Decorative procedural particles, rendered into the '
+          'export. The stage preview is an approximation of the '
+          'same effect.',
+        ),
+      ],
+    );
+  }
+
+  /// The Chroma Key panel: pick a video-track entry or an image
+  /// overlay, enable the key, pick the colour, set tolerance.
+  /// The preview is a keyed STILL (the live PiP cannot be
+  /// shader-keyed in Flutter) — labelled as such.
+  Widget _buildChromaCard() {
+    // The target list: every video-track entry, then every
+    // image overlay.
+    final List<({String key, String label})> targets =
+        <({String key, String label})>[
+      for (int t = 0; t < _vTracks.length; t++)
+        for (int i = 0; i < _vTracks[t].length; i++)
+          (
+            key: 'video:$t:$i',
+            label: 'V${t + 2} clip ${i + 1}',
+          ),
+      for (int i = 0; i < _imageOverlays.length; i++)
+        (key: 'image:${_imageOverlays[i].id}', label: 'Image ${i + 1}'),
+    ];
+    final String? targetKey = targets.any(
+          (({String key, String label}) t) => t.key == _chromaTargetKey,
+        )
+        ? _chromaTargetKey
+        : (targets.isEmpty ? null : targets.first.key);
+    int? keyColor;
+    int tolerance = 50;
+    if (targetKey != null) {
+      if (targetKey.startsWith('image:')) {
+        final String id = targetKey.substring(6);
+        for (final ImageOverlay o in _imageOverlays) {
+          if (o.id == id) {
+            keyColor = o.keyColorArgb;
+            tolerance = o.keyTolerance;
+          }
+        }
+      } else {
+        final List<String> parts = targetKey.split(':');
+        final int t = int.tryParse(parts[1]) ?? -1;
+        final int i = int.tryParse(parts[2]) ?? -1;
+        if (t >= 0 && t < _vTracks.length && i >= 0 && i < _vTracks[t].length) {
+          keyColor = _vTracks[t][i].keyColorArgb;
+          tolerance = _vTracks[t][i].keyTolerance;
+        }
+      }
+    }
+    void applyKey({
+      int? color,
+      int? tol,
+      bool clear = false,
+      bool persist = true,
+    }) {
+      if (targetKey == null) return;
+      // Keep the state field in step with the panel's resolved
+      // target (which defaults to the first target before the
+      // user taps a chip), so the keyed-still refresh reads the
+      // same target the panel is editing.
+      _chromaTargetKey = targetKey;
+      if (targetKey.startsWith('image:')) {
+        final String id = targetKey.substring(6);
+        _updateImageOverlay(
+          id,
+          (ImageOverlay o) => clear
+              ? o.copyWith(clearKey: true)
+              : o.copyWith(
+                  keyColorArgb: color ?? o.keyColorArgb,
+                  keyTolerance: tol ?? o.keyTolerance,
+                ),
+          persist: persist,
+        );
+        if (!persist) return;
+      } else {
+        final List<String> parts = targetKey.split(':');
+        final int t = int.tryParse(parts[1]) ?? -1;
+        final int i = int.tryParse(parts[2]) ?? -1;
+        if (t < 0 || t >= _vTracks.length || i < 0 || i >= _vTracks[t].length) {
+          return;
+        }
+        setState(() {
+          _vTracks = <List<OverlayClip>>[
+            for (int tt = 0; tt < _vTracks.length; tt++)
+              <OverlayClip>[
+                for (int ii = 0; ii < _vTracks[tt].length; ii++)
+                  if (tt == t && ii == i)
+                    clear
+                        ? _vTracks[tt][ii].copyWith(clearKey: true)
+                        : _vTracks[tt][ii].copyWith(
+                            keyColorArgb:
+                                color ?? _vTracks[tt][ii].keyColorArgb,
+                            keyTolerance:
+                                tol ?? _vTracks[tt][ii].keyTolerance,
+                          )
+                  else
+                    _vTracks[tt][ii],
+              ],
+          ];
+        });
+        if (!persist) return;
+        _persistOverlays();
+      }
+      _refreshKeyedStill();
+    }
+
+    const List<({int color, String label})> swatches =
+        <({int color, String label})>[
+      (color: 0xFF00FF00, label: 'Green'),
+      (color: 0xFF0000FF, label: 'Blue'),
+      (color: 0xFFFF00FF, label: 'Magenta'),
+      (color: 0xFF00FFFF, label: 'Cyan'),
+    ];
+    return _colorPanelCard(
+      icon: Icons.gradient,
+      title: 'Chroma Key',
+      children: <Widget>[
+        if (targets.isEmpty)
+          _fxNote(
+            'Nothing to key yet — add a video overlay track '
+            '(timeline + Track) or an image overlay first.',
+          )
+        else ...<Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final ({String key, String label}) t in targets)
+                _panelActionChip(
+                  t.label,
+                  selected: t.key == targetKey,
+                  onTap: () {
+                    setState(() {
+                      _chromaTargetKey = t.key;
+                      _keyedStillPath = null;
+                    });
+                    _refreshKeyedStill();
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              _panelActionChip(
+                keyColor == null ? 'Enable key' : 'Key on',
+                selected: keyColor != null,
+                onTap: () {
+                  if (keyColor == null) {
+                    applyKey(color: 0xFF00FF00);
+                  } else {
+                    applyKey(clear: true);
+                  }
+                },
+              ),
+              const SizedBox(width: 8),
+              for (final ({int color, String label}) s in swatches)
+                GestureDetector(
+                  onTap: () => applyKey(color: s.color),
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: Color(s.color),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: keyColor == s.color
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                        width: keyColor == s.color ? 2 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (keyColor != null)
+            _fxSliderRow(
+              label: 'Tolerance',
+              value: tolerance.toDouble(),
+              min: 0,
+              max: 100,
+              display: '$tolerance',
+              onChanged: (double v) =>
+                  applyKey(tol: v.round(), persist: false),
+              onChangeEnd: () {
+                // One persist for the whole drag, then the
+                // keyed still re-renders at the final tolerance.
+                if (targetKey != null &&
+                    targetKey.startsWith('image:')) {
+                  _persistImageOverlays();
+                } else {
+                  _persistOverlays();
+                }
+                _refreshKeyedStill();
+              },
+            ),
+          if (keyColor != null && Platform.isAndroid) ...<Widget>[
+            const SizedBox(height: 6),
+            if (_keyedStillBusy)
+              _fxNote('Rendering the key preview…')
+            else if (_keyedStillPath != null)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.file(
+                  File(_keyedStillPath!),
+                  fit: BoxFit.contain,
+                  errorBuilder: (
+                    BuildContext context,
+                    Object error,
+                    StackTrace? stackTrace,
+                  ) {
+                    return _fxNote('The key preview could not be shown.');
+                  },
+                ),
+              )
+            else
+              _fxNote('No key preview yet for this frame.'),
+            const SizedBox(height: 4),
+            _fxNote(
+              'Key preview (still): the frame at the playhead, '
+              'keyed with the same math the export uses. The live '
+              'PiP preview cannot be keyed, so it keeps showing '
+              'the un-keyed inset.',
+            ),
+          ],
+          if (keyColor != null && !Platform.isAndroid)
+            _fxNote(
+              'The key applies in Android exports; the keyed '
+              'preview still is Android only in this build.',
+            ),
+          const SizedBox(height: 4),
+          _fxNote(
+            'Pixels near the key colour fade out with a soft '
+            'edge — wider tolerance eats more of the colour\'s '
+            'neighbourhood.',
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// The Split Screen panel: choose the partner overlay entry
+  /// and the layout. The split runs over the partner's window
+  /// only.
+  Widget _buildSplitCard() {
+    final List<({int track, int index, OverlayClip entry})> entries =
+        <({int track, int index, OverlayClip entry})>[
+      for (int t = 0; t < _vTracks.length; t++)
+        for (int i = 0; i < _vTracks[t].length; i++)
+          (track: t, index: i, entry: _vTracks[t][i]),
+    ];
+    return _colorPanelCard(
+      icon: Icons.splitscreen,
+      title: 'Split Screen',
+      children: <Widget>[
+        if (entries.isEmpty)
+          _fxNote(
+            'No overlay video to split with yet — add a video '
+            'overlay track first (timeline + Track).',
+          )
+        else ...<Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final ({int track, int index, OverlayClip entry}) e
+                  in entries)
+                _panelActionChip(
+                  'V${e.track + 2} clip ${e.index + 1}',
+                  selected: _splitScreen?.matches(e.track, e.entry) ?? false,
+                  onTap: () {
+                    setState(() {
+                      _splitScreen = SplitScreenSpec(
+                        layout: _splitScreen?.layout ?? 'side',
+                        trackIndex: e.track,
+                        entryStartMs: e.entry.startOffsetMs,
+                        entrySourcePath: e.entry.sourcePath,
+                      );
+                    });
+                    _persistSplitScreen();
+                  },
+                ),
+            ],
+          ),
+          if (_splitScreen != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                _panelActionChip(
+                  'Side by side',
+                  selected: _splitScreen!.layout == 'side',
+                  onTap: () {
+                    setState(() {
+                      _splitScreen =
+                          _splitScreen!.copyWith(layout: 'side');
+                    });
+                    _persistSplitScreen();
+                  },
+                ),
+                const SizedBox(width: 8),
+                _panelActionChip(
+                  'Top / bottom',
+                  selected: _splitScreen!.layout == 'top',
+                  onTap: () {
+                    setState(() {
+                      _splitScreen = _splitScreen!.copyWith(layout: 'top');
+                    });
+                    _persistSplitScreen();
+                  },
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _splitScreen = null;
+                    });
+                    _persistSplitScreen();
+                  },
+                  child: const Text('Clear'),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 4),
+          _fxNote(
+            'Applies over the partner clip\'s window only: the '
+            'main video and the partner each fill one half, '
+            'centre-cropped. Outside the window the partner '
+            'plays as a normal overlay inset.',
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// The 3D Track panel — honestly a 2D point track (the tab
+  /// keeps the toolbox name): tap a point on the stage, the
+  /// native pass follows it across the target clip, then attach
+  /// an image overlay or a text to ride the path.
+  Widget _buildTrackCard() {
+    if (_clips.isEmpty) {
+      return _colorPanelCard(
+        icon: Icons.view_in_ar,
+        title: '3D Track',
+        children: <Widget>[_fxNote('Import a video first.')],
+      );
+    }
+    final int target = _speedTargetIndex;
+    return _colorPanelCard(
+      icon: Icons.view_in_ar,
+      title: '3D Track · clip ${target + 1} of ${_clips.length}',
+      children: <Widget>[
+        _fxNote(
+          'This tracks a point in 2D: tap a point on the clip '
+          'and Vydra follows it frame by frame (a template '
+          'match, like LockSteady\'s estimator). Attach an image '
+          'overlay or a text and it rides the point. It is not a '
+          '3D camera solve.',
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            _panelActionChip(
+              _tracking
+                  ? 'Tracking…'
+                  : _trackTapMode
+                      ? 'Now tap the point on the stage'
+                      : 'Tap the point on the stage',
+              selected: _trackTapMode,
+              onTap: _tracking
+                  ? null
+                  : () {
+                      setState(() {
+                        _trackTapMode = !_trackTapMode;
+                      });
+                    },
+            ),
+          ],
+        ),
+        if (_tracking) ...<Widget>[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: _trackProgress,
+            color: VydraColors.silver,
+            backgroundColor: VydraColors.surfaceFrosted,
+          ),
+          const SizedBox(height: 6),
+          _fxNote('Following the point across the clip…'),
+        ],
+        if (_trackedPoints.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 10),
+          const Text(
+            'Tracked points',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          for (final TrackedPoint tp in _trackedPoints)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          'Point at ${(tp.pointX * 100).round()}%, '
+                          '${(tp.pointY * 100).round()}% · '
+                          '${tp.path.length} frames',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: VydraColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          setState(() {
+                            _trackedPoints = _trackedPoints
+                                .where((TrackedPoint t) => t.id != tp.id)
+                                .toList();
+                            // Detach anything riding it.
+                            _texts = <TextItem>[
+                              for (final TextItem t in _texts)
+                                t.trackId == tp.id
+                                    ? t.copyWith(clearTrack: true)
+                                    : t,
+                            ];
+                            _imageOverlays = <ImageOverlay>[
+                              for (final ImageOverlay o in _imageOverlays)
+                                o.trackId == tp.id
+                                    ? o.copyWith(clearTrack: true)
+                                    : o,
+                            ];
+                          });
+                          _persistTrackedPoints();
+                          _persistTexts();
+                          _persistImageOverlays();
+                        },
+                        child: const Text('Delete'),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      for (final TextItem t in _texts)
+                        _panelActionChip(
+                          'Text “${t.text}”',
+                          selected: t.trackId == tp.id,
+                          onTap: () {
+                            _updateText(
+                              t.id,
+                              (TextItem item) => item.trackId == tp.id
+                                  ? item.copyWith(clearTrack: true)
+                                  : item.copyWith(trackId: tp.id),
+                            );
+                          },
+                        ),
+                      for (int i = 0; i < _imageOverlays.length; i++)
+                        _panelActionChip(
+                          'Image ${i + 1}',
+                          selected: _imageOverlays[i].trackId == tp.id,
+                          onTap: () {
+                            _updateImageOverlay(
+                              _imageOverlays[i].id,
+                              (ImageOverlay o) => o.trackId == tp.id
+                                  ? o.copyWith(clearTrack: true)
+                                  : o.copyWith(trackId: tp.id),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
   /// The Mask Blur panel: shape toggle, strength + feather
   /// sliders, the stage draw-mode toggle, and Clear. The region
   /// itself is set by dragging on the stage in draw mode; the
@@ -7522,7 +9529,7 @@ class _EditorScreenState extends State<EditorScreen> {
           const SizedBox(height: 8),
           Text(
             'This clip already carries a '
-            '${clip.preRenderKind == 'motionBlur' ? 'Motion Blur' : 'LockSteady'} '
+            '${_preRenderKindName(clip.preRenderKind)} '
             'render — applying this one replaces it.',
             style: const TextStyle(
               fontSize: 12,
@@ -9463,6 +11470,73 @@ class _EditorScreenState extends State<EditorScreen> {
             _toolTile(tool),
       ];
     }
+    if (_tab == 2) {
+      // The Effects & Tracking tab: every tile is real (Phase
+      // C). Each opens its panel above the strip; Auto Follow
+      // and Cutout are pre-render panels for the target clip,
+      // the rest edit project-level FX model.
+      return <Widget>[
+        for (final EditorTool tool in kEditorTabs[2].tools)
+          if (tool.name == 'Auto Follow') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'follow',
+              onTap: () => _toggleFxPanel('follow'),
+            ),
+          ] else if (tool.name == '3D Track') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'track',
+              onTap: () => _toggleFxPanel('track'),
+            ),
+          ] else if (tool.name == 'Overlays') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'overlays',
+              onTap: () => _toggleFxPanel('overlays'),
+            ),
+          ] else if (tool.name == 'Animation') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'animation',
+              onTap: () => _toggleFxPanel('animation'),
+            ),
+          ] else if (tool.name == 'Cutout') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'cutout',
+              onTap: () => _toggleFxPanel('cutout'),
+            ),
+          ] else if (tool.name == 'Particles') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'particles',
+              onTap: () => _toggleFxPanel('particles'),
+            ),
+          ] else if (tool.name == 'Chroma Key') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'chroma',
+              onTap: () => _toggleFxPanel('chroma'),
+            ),
+          ] else if (tool.name == 'Split Screen') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'split',
+              onTap: () => _toggleFxPanel('split'),
+            ),
+          ] else
+            _toolTile(tool),
+      ];
+    }
     if (_tab == 3) {
       // The Audio tab: every tile is real (DJ engine round).
       return <Widget>[
@@ -9571,17 +11645,24 @@ class _EditorScreenState extends State<EditorScreen> {
         _vTracks.any((List<OverlayClip> track) => track.isNotEmpty);
     final bool hasAudioTrackClips =
         _aTracks.any((List<OverlayClip> track) => track.isNotEmpty);
-    final String? extraNote = !hasVideoOverlayClips
+    // Phase C: image overlays, particles and split screen ride
+    // the same composite pass, so they share its note (and its
+    // SDR cost).
+    final bool hasFxComposite = _imageOverlays.isNotEmpty ||
+        _particles.isNotEmpty ||
+        _splitScreen != null;
+    final String? extraNote = !(hasVideoOverlayClips || hasFxComposite)
         ? null
         : !Platform.isAndroid
-            ? 'Overlay video tracks are preview-only in the iOS '
-                'build — not included in export yet'
+            ? 'Overlay video tracks and Effects & Tracking '
+                'overlays are preview-only in the iOS build — '
+                'not included in export yet'
             : hasAudioTrackClips
                 ? 'Extra audio tracks and overlay videos are '
                     'included in the export (overlays composited '
                     'in SDR)'
-                : 'Overlay videos are included in the export '
-                    '(composited in SDR)';
+                : 'Overlay videos and Effects & Tracking overlays '
+                    'are included in the export (composited in SDR)';
     return _ExportCard(
       photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
@@ -10064,11 +12145,69 @@ class _EditorScreenState extends State<EditorScreen> {
             builder: (BuildContext context, BoxConstraints constraints) {
               return Stack(
                 children: <Widget>[
-                  Positioned.fill(
-                    child: GestureDetector(
-                      onTap: _togglePlay,
-                      child: VideoPlayer(controller),
-                    ),
+                  // The base picture — or, while the playhead is
+                  // inside the split-screen partner's window, the
+                  // split layout itself: base and partner each
+                  // centre-cropped (BoxFit.cover) into their
+                  // half, matching the composite pass. The base
+                  // player appears exactly once in either shape.
+                  ValueListenableBuilder<VideoPlayerValue>(
+                    valueListenable: controller,
+                    builder: (
+                      BuildContext context,
+                      VideoPlayerValue value,
+                      Widget? child,
+                    ) {
+                      final int editMs = _editPositionMs(
+                        value.position.inMilliseconds,
+                      );
+                      final ({int track, OverlayClip entry})? split =
+                          _previewingExport
+                              ? null
+                              : _splitPartnerAt(editMs);
+                      if (split == null) {
+                        return Positioned.fill(
+                          child: GestureDetector(
+                            onTap: _togglePlay,
+                            child: VideoPlayer(controller),
+                          ),
+                        );
+                      }
+                      final VideoPlayerController? partner =
+                          (split.track < _vPlayers.length)
+                              ? _vPlayers[split.track].controller
+                              : null;
+                      Widget half(VideoPlayerController? c) {
+                        return Expanded(
+                          child: Container(
+                            color: Colors.black,
+                            child: (c == null || !c.value.isInitialized)
+                                ? const SizedBox.shrink()
+                                : FittedBox(
+                                    fit: BoxFit.cover,
+                                    child: SizedBox(
+                                      width: c.value.size.width,
+                                      height: c.value.size.height,
+                                      child: VideoPlayer(c),
+                                    ),
+                                  ),
+                          ),
+                        );
+                      }
+
+                      final List<Widget> halves = <Widget>[
+                        half(controller),
+                        half(partner),
+                      ];
+                      return Positioned.fill(
+                        child: GestureDetector(
+                          onTap: _togglePlay,
+                          child: _splitScreen!.layout == 'side'
+                              ? Row(children: halves)
+                              : Column(children: halves),
+                        ),
+                      );
+                    },
                   ),
                   // The colour grade's preview (M3): while the
                   // Color tab is active with a non-neutral grade,
@@ -10116,9 +12255,19 @@ class _EditorScreenState extends State<EditorScreen> {
                       // track ends up on top; each higher track
                       // steps 12px further from the corner, so
                       // simultaneous insets never perfectly
-                      // overlap.
+                      // overlap. While split screen is active the
+                      // partner track's inset hides — the partner
+                      // is in the split layout instead.
+                      final int editMsInsets = _editPositionMs(
+                        value.position.inMilliseconds,
+                      );
+                      final ({int track, OverlayClip entry})? splitInsets =
+                          _splitPartnerAt(editMsInsets);
                       final List<Widget> insets = <Widget>[];
                       for (int t = 0; t < _vPlayers.length; t++) {
+                        if (splitInsets != null && splitInsets.track == t) {
+                          continue;
+                        }
                         final VideoPlayerController? overlay =
                             _vPlayers[t].controller;
                         if (overlay == null ||
@@ -10153,6 +12302,198 @@ class _EditorScreenState extends State<EditorScreen> {
                       }
                       return Positioned.fill(
                         child: Stack(children: insets),
+                      );
+                    },
+                  ),
+                  // The image overlays (Phase C): over the PiP
+                  // insets, under the texts — the stacking the
+                  // export's composite pass uses (video overlays
+                  // first, then images in list order; texts are
+                  // burned in by the earlier Media3 pass). Each
+                  // evaluates its animation and its tracked-point
+                  // attachment at the playhead, exactly as the
+                  // GL pass evaluates them per frame. Dragging
+                  // moves the centre; a tap selects it for the
+                  // Overlays panel.
+                  ValueListenableBuilder<VideoPlayerValue>(
+                    valueListenable: controller,
+                    builder: (
+                      BuildContext context,
+                      VideoPlayerValue value,
+                      Widget? child,
+                    ) {
+                      if (_previewingExport || _imageOverlays.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      final int editMs = _editPositionMs(
+                        value.position.inMilliseconds,
+                      );
+                      final List<ImageOverlay> visible = _imageOverlays
+                          .where(
+                            (ImageOverlay o) =>
+                                editMs >= o.startMs && editMs < o.endMs,
+                          )
+                          .toList();
+                      if (visible.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      return Positioned.fill(
+                        child: Stack(
+                          children: <Widget>[
+                            for (final ImageOverlay item in visible)
+                              Positioned.fill(
+                                child: LayoutBuilder(
+                                  builder: (
+                                    BuildContext context,
+                                    BoxConstraints box,
+                                  ) {
+                                    final AnimFrame af = evaluateAnim(
+                                      item.anim,
+                                      editMs,
+                                      item.startMs,
+                                      item.endMs,
+                                    );
+                                    final ({double x, double y}) centre =
+                                        _trackedCentre(
+                                      item.trackId,
+                                      item.x,
+                                      item.y,
+                                      editMs,
+                                    );
+                                    final double cx = centre.x + af.dx;
+                                    final double cy = centre.y + af.dy;
+                                    final double w = item.scale *
+                                        af.scaleMul *
+                                        box.maxWidth;
+                                    return Align(
+                                      alignment: Alignment(
+                                        cx * 2 - 1,
+                                        cy * 2 - 1,
+                                      ),
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          setState(() {
+                                            _selectedImageOverlayId =
+                                                item.id;
+                                            _fxPanel = 'overlays';
+                                          });
+                                        },
+                                        onPanUpdate: (
+                                          DragUpdateDetails details,
+                                        ) {
+                                          _updateImageOverlay(
+                                            item.id,
+                                            (ImageOverlay o) =>
+                                                o.copyWith(
+                                              x: (o.x +
+                                                      details.delta.dx /
+                                                          box.maxWidth)
+                                                  .clamp(0.0, 1.0)
+                                                  .toDouble(),
+                                              y: (o.y +
+                                                      details.delta.dy /
+                                                          box.maxHeight)
+                                                  .clamp(0.0, 1.0)
+                                                  .toDouble(),
+                                            ),
+                                            persist: false,
+                                          );
+                                        },
+                                        onPanEnd: (_) =>
+                                            _persistImageOverlays(),
+                                        child: Opacity(
+                                          opacity: (item.opacity *
+                                                  af.opacityMul)
+                                              .clamp(0.0, 1.0)
+                                              .toDouble(),
+                                          child: Transform.rotate(
+                                            angle: (item.rotationDeg +
+                                                    af.rotationDegAdd) *
+                                                0.017453292519943295,
+                                            child: Container(
+                                              decoration: BoxDecoration(
+                                                border: Border.all(
+                                                  color:
+                                                      _selectedImageOverlayId ==
+                                                              item.id
+                                                          ? VydraColors
+                                                              .silver
+                                                          : Colors
+                                                              .transparent,
+                                                  width: 1,
+                                                ),
+                                              ),
+                                              child: Image.file(
+                                                File(item.sourcePath),
+                                                width: w,
+                                                fit: BoxFit.contain,
+                                                errorBuilder: (
+                                                  BuildContext context,
+                                                  Object error,
+                                                  StackTrace? stackTrace,
+                                                ) {
+                                                  return SizedBox(
+                                                    width: w,
+                                                    height: w * 0.6,
+                                                    child: const Icon(
+                                                      Icons
+                                                          .broken_image_outlined,
+                                                      color: VydraColors
+                                                          .textTertiary,
+                                                    ),
+                                                  );
+                                                },
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                  // The particle layers (Phase C): an APPROXIMATE
+                  // preview of the export's procedural particles
+                  // — a few dozen points in the same family
+                  // (drift / twinkle / fall), drawn over
+                  // everything. The export's GL render is the
+                  // real effect.
+                  ValueListenableBuilder<VideoPlayerValue>(
+                    valueListenable: controller,
+                    builder: (
+                      BuildContext context,
+                      VideoPlayerValue value,
+                      Widget? child,
+                    ) {
+                      if (_previewingExport || _particles.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      final int editMs = _editPositionMs(
+                        value.position.inMilliseconds,
+                      );
+                      final List<ParticleLayer> active = _particles
+                          .where(
+                            (ParticleLayer p) =>
+                                editMs >= p.startMs && editMs < p.endMs,
+                          )
+                          .toList();
+                      if (active.isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      return Positioned.fill(
+                        child: IgnorePointer(
+                          child: CustomPaint(
+                            painter: _ParticlesPainter(
+                              layers: active,
+                              editMs: editMs,
+                            ),
+                          ),
+                        ),
                       );
                     },
                   ),
@@ -10192,11 +12533,67 @@ class _EditorScreenState extends State<EditorScreen> {
                             for (final TextItem item in visible)
                               Positioned.fill(
                                 child: Align(
+                                  // The evaluated centre: the
+                                  // authored centre plus the
+                                  // tracked-point offset and the
+                                  // animation's slide offset at
+                                  // the playhead (the preview
+                                  // evaluates smoothly; the
+                                  // export's text render is
+                                  // stepped — see project.dart).
                                   alignment: Alignment(
-                                    item.x * 2 - 1,
-                                    item.y * 2 - 1,
+                                    ((_trackedCentre(
+                                              item.trackId,
+                                              item.x,
+                                              item.y,
+                                              editMs,
+                                            ).x +
+                                            evaluateAnim(
+                                              item.anim,
+                                              editMs,
+                                              item.startMs,
+                                              item.endMs,
+                                            ).dx) *
+                                            2 -
+                                        1),
+                                    ((_trackedCentre(
+                                              item.trackId,
+                                              item.x,
+                                              item.y,
+                                              editMs,
+                                            ).y +
+                                            evaluateAnim(
+                                              item.anim,
+                                              editMs,
+                                              item.startMs,
+                                              item.endMs,
+                                            ).dy) *
+                                            2 -
+                                        1),
                                   ),
-                                  child: GestureDetector(
+                                  child: Opacity(
+                                    opacity: evaluateAnim(
+                                      item.anim,
+                                      editMs,
+                                      item.startMs,
+                                      item.endMs,
+                                    ).opacityMul.clamp(0.0, 1.0).toDouble(),
+                                    child: Transform.rotate(
+                                      angle: evaluateAnim(
+                                            item.anim,
+                                            editMs,
+                                            item.startMs,
+                                            item.endMs,
+                                          ).rotationDegAdd *
+                                          0.017453292519943295,
+                                      child: Transform.scale(
+                                        scale: evaluateAnim(
+                                          item.anim,
+                                          editMs,
+                                          item.startMs,
+                                          item.endMs,
+                                        ).scaleMul,
+                                        child: GestureDetector(
                                     onTap: () {
                                       setState(() {
                                         _selectedTextId = item.id;
@@ -10263,6 +12660,9 @@ class _EditorScreenState extends State<EditorScreen> {
                                       ),
                                     ),
                                   ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                           ],
@@ -10270,6 +12670,53 @@ class _EditorScreenState extends State<EditorScreen> {
                       );
                     },
                   ),
+                  // The point-track tap layer (Phase C): while
+                  // the 3D Track panel's tap mode is on, a tap
+                  // anywhere on the stage is the point to track
+                  // on the target clip — the tap's position in
+                  // frame fractions starts the native pass.
+                  if (_trackTapMode)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapDown: (TapDownDetails details) {
+                          final RenderBox? box =
+                              context.findRenderObject() as RenderBox?;
+                          if (box == null) return;
+                          final Offset local =
+                              box.globalToLocal(details.globalPosition);
+                          final double fx =
+                              (local.dx / box.size.width).clamp(0.0, 1.0);
+                          final double fy =
+                              (local.dy / box.size.height).clamp(0.0, 1.0);
+                          _runPointTrack(fx, fy);
+                        },
+                        child: Container(
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: VydraColors.silver,
+                              width: 1.5,
+                            ),
+                          ),
+                          child: const Center(
+                            child: Text(
+                              'Tap the point to track',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: VydraColors.silver,
+                                shadows: <Shadow>[
+                                  Shadow(
+                                    color: Color(0xAA000000),
+                                    blurRadius: 6,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               );
             },
@@ -10890,6 +13337,88 @@ class _TrimSliderRow extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// The stage's particle preview painter (Phase C): an
+/// APPROXIMATION of the composite pass's procedural particles —
+/// the same preset families and motion model as
+/// particle_effects.py (seeded per-particle start, radius,
+/// speed scale and sway phase; dust drifts, sparkles twinkle,
+/// snow falls), at preview counts. The export's GL render is
+/// the real effect; this only has to feel like it.
+class _ParticlesPainter extends CustomPainter {
+  const _ParticlesPainter({required this.layers, required this.editMs});
+
+  final List<ParticleLayer> layers;
+  final int editMs;
+
+  /// A deterministic 0..1 hash (the same spirit as the native
+  /// pass's seeded RNG, not the same stream).
+  static double _hash(int n) {
+    int x = (n * 1103515245 + 12345) & 0x7fffffff;
+    x = (x ^ (x >> 13)) & 0x7fffffff;
+    x = (x * 1103515245 + 12345) & 0x7fffffff;
+    return x / 0x7fffffff;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Paint paint = Paint();
+    for (int li = 0; li < layers.length; li++) {
+      final ParticleLayer layer = layers[li];
+      final double t = (editMs - layer.startMs) / 1000.0;
+      // (max count, speedY px/s, sway px, rMin, rMax, colour,
+      // base opacity) — the native preset table at preview scale.
+      final (int, double, double, double, double, Color, double) p =
+          switch (layer.preset) {
+        'snow' => (70, 110.0, 35.0, 1.5, 4.5, const Color(0xFFF5FAFF), 0.8),
+        'sparkles' => (
+            50,
+            -12.0,
+            15.0,
+            1.5,
+            3.5,
+            const Color(0xFFFFF2BF),
+            0.85,
+          ),
+        _ => (60, 15.0, 22.0, 1.0, 2.5, const Color(0xFFE6E1D2), 0.45),
+      };
+      final int count = (p.$1 * layer.intensity / 100).round();
+      final double sizeScale = size.height / 720;
+      for (int i = 0; i < count; i++) {
+        final int seed = (li + 1) * 7919 + i * 6;
+        final double x0 = _hash(seed);
+        final double y0 = _hash(seed + 1);
+        final double radius = p.$4 + _hash(seed + 2) * (p.$5 - p.$4);
+        final double speedScale = 0.6 + _hash(seed + 3) * 0.8;
+        final double phase = _hash(seed + 4) * 6.2832;
+        final double freq = 0.8 + _hash(seed + 5) * 1.4;
+        double x = (x0 * size.width + math.sin(t * freq + phase) * p.$3) %
+            size.width;
+        if (x < 0) x += size.width;
+        double y = (y0 * size.height + t * p.$2 * speedScale) % size.height;
+        if (y < 0) y += size.height;
+        final double twinkle = layer.preset == 'sparkles'
+            ? 0.5 + 0.5 * math.sin(t * 3 * freq + phase)
+            : 1.0;
+        final double alpha =
+            (p.$7 * layer.intensity / 100 * twinkle).clamp(0.0, 1.0);
+        paint.color = Color(
+          (p.$6.value & 0x00FFFFFF) | ((alpha * 255).round() << 24),
+        );
+        canvas.drawCircle(
+          Offset(x, y),
+          math.max(0.6, radius * sizeScale),
+          paint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ParticlesPainter oldDelegate) {
+    return oldDelegate.editMs != editMs || oldDelegate.layers != layers;
   }
 }
 
