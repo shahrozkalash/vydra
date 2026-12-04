@@ -940,6 +940,67 @@ class _EditorScreenState extends State<EditorScreen> {
   /// above the Color & Image tools dock.
   bool _gradeOpen = false;
 
+  /// The Adjust panel group the panel last opened at (a Color
+  /// tile can focus the panel on one group: 'light', 'color',
+  /// 'tools' for Color Tools, 'effects' for Clarity & Sharpen,
+  /// 'geometry' for Perspective). Each group header carries the
+  /// matching key; opening with a focus scrolls it into view.
+  String _gradeFocus = 'light';
+  final Map<String, GlobalKey> _gradeGroupKeys = <String, GlobalKey>{
+    'light': GlobalKey(),
+    'color': GlobalKey(),
+    'tools': GlobalKey(),
+    'effects': GlobalKey(),
+    'geometry': GlobalKey(),
+  };
+
+  /// The HSL band / tone-curve channel the Color Tools group is
+  /// currently editing (indices into kHslBandNames /
+  /// kCurveChannelNames).
+  int _hslBand = 0;
+  int _curveChannel = 0;
+
+  /// The Color & Image sub-panel currently open above the strip
+  /// besides Adjust: 'mask', 'scopes', 'motion', 'stabilize' or
+  /// 'continuity'; null when none. One panel at a time, like the
+  /// Edit tab's panels.
+  String? _colorPanel;
+
+  /// The project's mask-blur region, mirrored from the project
+  /// on load and persisted back on every change; null = none.
+  MaskBlurRegion? _maskBlur;
+
+  /// Mask draw mode: while on, dragging on the stage sets the
+  /// mask region (the drag's rectangle, in frame fractions).
+  bool _maskDrawMode = false;
+
+  /// The drag start, in frame fractions, while a mask drag is
+  /// in flight on the stage.
+  Offset? _maskDragStart;
+
+  /// The playhead frame's colour scopes (Color Scopes panel),
+  /// with their refresh state — throttled like the graded still.
+  ScopesData? _scopes;
+  String? _scopesKey;
+  Timer? _scopesTimer;
+  bool _scopesBusy = false;
+
+  /// The Motion Blur panel's shutter amount (0..100): how wide
+  /// a window of neighbouring frames the pre-render blends.
+  int _motionShutter = 50;
+
+  /// Pre-render state (Motion Blur / LockSteady panels): true
+  /// while a native pre-render runs, with its progress.
+  bool _preRendering = false;
+  double? _preRenderProgress;
+  StreamSubscription<Map<Object?, Object?>>? _preRenderSub;
+
+  /// Smart Continuity state: true while the clips are being
+  /// analysed; the last run's per-clip correction summary lines
+  /// for the panel's list.
+  bool _continuityBusy = false;
+  List<String> _continuitySummary = <String>[];
+
   /// The graded still currently laid over the stage while the
   /// Color tab is active: the playhead frame (or the photo
   /// itself) run through the grade LUT natively. Null while no
@@ -1233,6 +1294,7 @@ class _EditorScreenState extends State<EditorScreen> {
       // load it here, so a reopened photo project shows its
       // saved grade instead of neutral sliders.
       _grade = widget.project.grade;
+      _maskBlur = widget.project.maskBlur;
     }
     final String? path = widget.project.sourceVideoPath;
     if (path == null) return;
@@ -1270,6 +1332,14 @@ class _EditorScreenState extends State<EditorScreen> {
           // directory too, so a reversed clip survives cleanups.
           healedClip =
               healedClip.copyWith(reversedPath: await heal(reversed));
+        }
+        final String? preRender = clip.preRenderPath;
+        if (preRender != null) {
+          // Same for the derived pre-render files (motion blur /
+          // LockSteady): born in the cache, healed into the media
+          // directory so they survive cleanups.
+          healedClip =
+              healedClip.copyWith(preRenderPath: await heal(preRender));
         }
         healedClips.add(healedClip);
       }
@@ -1327,7 +1397,9 @@ class _EditorScreenState extends State<EditorScreen> {
   void dispose() {
     _progressSub?.cancel();
     _reverseSub?.cancel();
+    _preRenderSub?.cancel();
     _gradeStillTimer?.cancel();
+    _scopesTimer?.cancel();
     _controller?.dispose();
     for (final _TrackPlayer player in <_TrackPlayer>[
       ..._vPlayers,
@@ -1674,6 +1746,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _texts = List<TextItem>.of(widget.project.texts);
     _selectedTextId = null;
     _grade = widget.project.grade;
+    _maskBlur = widget.project.maskBlur;
     _gradedStillPath = null;
     _gradedStillKey = null;
     _resetTrackPlayers();
@@ -1761,7 +1834,10 @@ class _EditorScreenState extends State<EditorScreen> {
     // On the Color tab the stage shows the graded still at the
     // playhead; playback/seek ticks keep it following (the
     // refresh itself is throttled inside the scheduler).
-    if (_tab == 1) _scheduleGradedStill();
+    if (_tab == 1) {
+      _scheduleGradedStill();
+      _scheduleScopes();
+    }
     if (_previewingExport) return;
     if (_clips.isEmpty || _swappingClip) return;
     final VideoPlayerValue value = controller.value;
@@ -2484,6 +2560,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ? target.copyWith(
                   startMs: clamped.round(),
                   clearReversedPath: true,
+                  clearPreRender: true,
                 )
               : _clips[i],
       ];
@@ -2525,6 +2602,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ? target.copyWith(
                   endMs: clamped.round(),
                   clearReversedPath: true,
+                  clearPreRender: true,
                 )
               : _clips[i],
       ];
@@ -2593,6 +2671,56 @@ class _EditorScreenState extends State<EditorScreen> {
     widget.project.grade = _grade;
     await widget.store.update(widget.project);
   }
+
+  /// Persists the mask-blur region on the project.
+  Future<void> _persistMaskBlur() async {
+    _pushHistory();
+    widget.project.maskBlur = _maskBlur;
+    await widget.store.update(widget.project);
+  }
+
+  /// True when anything on the Color tab changes the picture:
+  /// a non-neutral grade (LUT, spatial, or geometry) or a mask
+  /// region. The graded still runs while this holds.
+  bool get _gradeActive => !_grade.isNeutral || _maskBlur != null;
+
+  /// The clip under the playhead (video projects), or null.
+  EditClip? get _playheadClip {
+    if (widget.project.isPhoto || _clips.isEmpty) return null;
+    if (_currentClipIndex < 0 || _currentClipIndex >= _clips.length) {
+      return null;
+    }
+    return _clips[_currentClipIndex];
+  }
+
+  /// The playhead clip's Smart Continuity correction, when it
+  /// carries a non-neutral one.
+  GradeSettings? get _playheadClipGrade {
+    final GradeSettings? g = _playheadClip?.grade;
+    return (g != null && !g.isNeutral) ? g : null;
+  }
+
+  /// True when the stage should show a graded still: any grade
+  /// effect, a mask, or a correction on the playhead clip.
+  bool get _stillNeeded => _gradeActive || _playheadClipGrade != null;
+
+  /// The LUT for the preview still at the playhead: the
+  /// composed cube (project grade, then the playhead clip's
+  /// correction) when the clip is corrected, else the project's
+  /// own cube.
+  List<int> _previewLut() {
+    final GradeSettings? clipGrade = _playheadClipGrade;
+    if (clipGrade != null) {
+      return buildComposedGradeLut(_grade, clipGrade);
+    }
+    return buildGradeLut(_grade);
+  }
+
+  /// The spatial spec for the preview still: the project's
+  /// spatial/geometry parameters plus its mask region, or null
+  /// when nothing spatial is active.
+  GradeSpatial? get _previewSpatial =>
+      GradeSpatial.fromMap(_grade.spatialParams(_maskBlur));
 
   /// The current project state as a history snapshot: the
   /// project's own JSON form, which round-trips losslessly.
@@ -2693,10 +2821,12 @@ class _EditorScreenState extends State<EditorScreen> {
       p.texts = restored.texts;
       p.exportPreset = restored.exportPreset;
       p.grade = restored.grade;
+      p.maskBlur = restored.maskBlur;
       if (p.isPhoto) {
         // Photo projects carry no player or timeline: the
         // grade mirror is the only editor state to re-sync.
         _grade = restored.grade;
+        _maskBlur = restored.maskBlur;
         _gradedStillPath = null;
         _gradedStillKey = null;
       } else if (p.sourceVideoPath == null) {
@@ -2718,6 +2848,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _texts = <TextItem>[];
         _selectedTextId = null;
         _grade = restored.grade;
+        _maskBlur = restored.maskBlur;
         _gradedStillPath = null;
         _gradedStillKey = null;
         _resetTrackPlayers();
@@ -2785,8 +2916,64 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     setState(() {
       _gradeOpen = !_gradeOpen;
+      if (_gradeOpen) _colorPanel = null;
     });
     if (_gradeOpen) _scheduleGradedStill();
+  }
+
+  /// Opens the Adjust panel focused on one group (the Clarity &
+  /// Sharpen, Perspective and Color Tools tiles land here):
+  /// the panel opens and the group scrolls into view.
+  void _openGradePanelAt(String focus) {
+    if (widget.project.sourceVideoPath == null || _videoMissing) {
+      _showSnack(context, 'Import media first');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _gradeOpen = true;
+      _gradeFocus = focus;
+      _colorPanel = null;
+      _maskDrawMode = false;
+    });
+    _scheduleGradedStill();
+    _scrollToGradeGroup(focus);
+  }
+
+  /// Scrolls the Adjust panel so [group]'s header is visible.
+  void _scrollToGradeGroup(String group) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final BuildContext? ctx = _gradeGroupKeys[group]?.currentContext;
+      if (ctx != null && ctx.mounted) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 300),
+          alignment: 0.05,
+        );
+      }
+    });
+  }
+
+  /// Opens (or closes) one of the Color sub-panels — Mask Blur,
+  /// Color Scopes, Motion Blur, LockSteady, Smart Continuity.
+  /// Opening one closes Adjust and the others.
+  void _toggleColorPanel(String panel) {
+    if (widget.project.sourceVideoPath == null || _videoMissing) {
+      _showSnack(context, 'Import media first');
+      return;
+    }
+    if (panel != 'mask' && panel != 'scopes' && widget.project.isPhoto) {
+      _showSnack(context, 'This tool works on video projects');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _colorPanel = _colorPanel == panel ? null : panel;
+      if (_colorPanel != null) _gradeOpen = false;
+      if (_colorPanel != 'mask') _maskDrawMode = false;
+    });
+    if (_colorPanel == 'scopes') _scheduleScopes();
+    if (_colorPanel != null) _scheduleGradedStill();
   }
 
   /// Auto Grade: analyse the frame at the playhead natively and
@@ -2879,15 +3066,18 @@ class _EditorScreenState extends State<EditorScreen> {
   /// signature for a photo. Null when no graded still applies
   /// (no grade, wrong tab, no media).
   String? _gradedStillKeyFor(String sourcePath) {
+    final String maskPart = _maskBlur?.signature ?? '-';
+    final String clipPart = _playheadClipGrade?.signature ?? '-';
     if (widget.project.isPhoto) {
-      return 'photo|$sourcePath|${_grade.signature}';
+      return 'photo|$sourcePath|${_grade.signature}|$maskPart';
     }
     final VideoPlayerController? controller = _controller;
     if (controller == null || !controller.value.isInitialized) {
       return null;
     }
     final int tsMs = controller.value.position.inMilliseconds;
-    return 'video|$sourcePath|$tsMs|${_grade.signature}';
+    return 'video|$sourcePath|$tsMs|${_grade.signature}|$maskPart'
+        '|$clipPart|$_currentClipIndex';
   }
 
   /// Schedules a graded-still refresh, throttled: the first
@@ -2895,7 +3085,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// coalesced, so a slider drag or a scrub refreshes shortly
   /// after it settles instead of on every tick.
   void _scheduleGradedStill() {
-    if (_tab != 1 || _grade.isNeutral) {
+    if (_tab != 1 || !_stillNeeded) {
       if (_gradedStillPath != null && mounted) {
         setState(() {
           _gradedStillPath = null;
@@ -2916,7 +3106,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Results that land after the playhead or grade moved on are
   /// discarded by key.
   Future<void> _refreshGradedStill() async {
-    if (!mounted || _tab != 1 || _grade.isNeutral || _gradeStillBusy) {
+    if (!mounted || _tab != 1 || !_stillNeeded || _gradeStillBusy) {
       return;
     }
     final VideoPlayerController? controller = _controller;
@@ -2935,8 +3125,9 @@ class _EditorScreenState extends State<EditorScreen> {
       if (key == null || key == _gradedStillKey) return;
       final List<String?> graded = await MobileVideoGrade.applyLutToImages(
         imagePaths: <String>[sourcePath],
-        lutCube: buildGradeLut(_grade),
+        lutCube: _previewLut(),
         lutSize: kGradeLutSize,
+        spatial: _previewSpatial,
       );
       if (!mounted) return;
       final String? path = graded.isEmpty ? null : graded.first;
@@ -2957,6 +3148,56 @@ class _EditorScreenState extends State<EditorScreen> {
       // keeps showing the live video.
     } finally {
       _gradeStillBusy = false;
+    }
+  }
+
+  /// Schedules a scopes refresh, throttled like the graded
+  /// still: only while the Color Scopes panel is open.
+  void _scheduleScopes() {
+    if (_tab != 1 || _colorPanel != 'scopes') return;
+    if (_scopesTimer != null) return;
+    _scopesTimer = Timer(const Duration(milliseconds: 200), () {
+      _scopesTimer = null;
+      _refreshScopes();
+    });
+  }
+
+  /// Computes the scopes payload for the playhead frame through
+  /// the native analysis call. Results that land after the
+  /// playhead moved on are discarded by key, like the still's.
+  Future<void> _refreshScopes() async {
+    if (!mounted || _tab != 1 || _colorPanel != 'scopes' || _scopesBusy) {
+      return;
+    }
+    final VideoPlayerController? controller = _controller;
+    if (!widget.project.isPhoto &&
+        controller != null &&
+        controller.value.isPlaying) {
+      return;
+    }
+    _scopesBusy = true;
+    try {
+      final String? sourcePath = await _currentStillSourcePath();
+      if (!mounted || sourcePath == null) return;
+      final String key = '${sourcePath.hashCode}|$sourcePath';
+      if (key == _scopesKey) return;
+      final ScopesData? data =
+          await MobileVideoGrade.analyzeScopes(sourcePath);
+      if (!mounted) return;
+      setState(() {
+        _scopes = data;
+        _scopesKey = key;
+      });
+    } on PlatformException {
+      // No scopes pipeline on this build (iOS): the panel says
+      // so instead of showing stale data.
+      if (mounted) {
+        setState(() {
+          _scopes = null;
+        });
+      }
+    } finally {
+      _scopesBusy = false;
     }
   }
 
@@ -3094,14 +3335,19 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     if (_clips.isEmpty) return;
-    if (_clips[_currentClipIndex].isReversed) {
-      // A reversed clip's halves would each need their own
-      // derived file; rather than fake the split, refuse it
-      // honestly — un-reversing restores splitting.
+    if (_clips[_currentClipIndex].isReversed ||
+        _clips[_currentClipIndex].hasPreRender) {
+      // A reversed or pre-rendered clip's halves would each
+      // need their own derived file; rather than fake the
+      // split, refuse it honestly — removing the derived render
+      // restores splitting.
       _showSnack(
         context,
-        'Un-reverse the clip to split it — a reversed clip '
-        'cannot be split',
+        _clips[_currentClipIndex].isReversed
+            ? 'Un-reverse the clip to split it — a reversed clip '
+                'cannot be split'
+            : 'Remove the clip\'s pre-render (Motion Blur / '
+                'LockSteady) to split it',
       );
       return;
     }
@@ -3363,6 +3609,9 @@ class _EditorScreenState extends State<EditorScreen> {
     // The pass-1 intermediate (overlay exports only), declared
     // out here so the finally block can always clean it up.
     String? intermediatePath;
+    // The grade pass's intermediate (when the composite pass
+    // still has to run after it), cleaned up the same way.
+    String? gradedIntermediatePath;
     try {
       final Directory docs = await getApplicationDocumentsDirectory();
       final Directory outDir = Directory('${docs.path}/exports');
@@ -3464,16 +3713,41 @@ class _EditorScreenState extends State<EditorScreen> {
         }
       }
       final bool compositeNeeded = overlayEntries.isNotEmpty;
-      // With overlays, pass 1 renders the intermediate; the
-      // composite pass writes the final path.
-      final String outputPath = compositeNeeded
+      // The spatial grade pass (grade round 2): when any spatial
+      // op, perspective tilt, or the mask is active, a native GL
+      // grade pass runs AFTER the Media3 pass and BEFORE the
+      // composite pass. Android only — on iOS the spatial fields
+      // cannot render (the still pipeline refuses there too), and
+      // the Export card's note says the effects are Android-only
+      // rather than silently dropping them... in practice the
+      // iOS build is parked, so the pass simply does not run.
+      final GradeSpatial? exportSpatial =
+          Platform.isAndroid ? _previewSpatial : null;
+      final bool gradePassNeeded = exportSpatial != null;
+      // With overlays or a grade pass, pass 1 renders the
+      // intermediate; the last pass writes the final path.
+      final String outputPath = (compositeNeeded || gradePassNeeded)
           ? '${outDir.path}/${widget.project.id}.base.mp4'
           : finalOutputPath;
-      if (compositeNeeded) intermediatePath = outputPath;
+      if (compositeNeeded || gradePassNeeded) {
+        intermediatePath = outputPath;
+      }
+      // Where the grade pass writes: the final path, unless the
+      // composite pass still has to consume its output.
+      final String gradeOutputPath = compositeNeeded
+          ? '${outDir.path}/${widget.project.id}.graded.mp4'
+          : finalOutputPath;
+      if (gradePassNeeded && compositeNeeded) {
+        gradedIntermediatePath = gradeOutputPath;
+      }
       final bool untouchedSingle = _clips.length == 1 &&
           firstClip.startMs == 0 &&
           firstClip.reversedPath == null &&
           firstClip.speed == 1.0 &&
+          // A per-clip grade (Smart Continuity) must take the
+          // clips route: only there does its item get its own
+          // LUT — the plain path knows only the project LUT.
+          firstClip.grade == null &&
           // A per-part muted single clip must take the clips
           // route: only there does its item get the audio
           // removed — the plain path knows only the global mute.
@@ -3515,18 +3789,34 @@ class _EditorScreenState extends State<EditorScreen> {
             ? null
             : _clips
                 .map<ExportClip>(
-                  (EditClip c) => ExportClip(
-                    // The EFFECTIVE source and range: a reversed
-                    // clip exports its derived file, whose own
-                    // clock is the span, 0-based.
-                    sourcePath: c.effectiveSourcePath,
-                    start: Duration(milliseconds: c.effectiveStartMs),
-                    end: Duration(milliseconds: c.effectiveEndMs),
-                    speed: c.speed,
-                    // Per-part mute: the engine builds this
-                    // clip's item with its audio removed.
-                    muted: c.muted,
-                  ),
+                  (EditClip c) {
+                    // This clip's Smart Continuity correction,
+                    // composed into a single cube with the
+                    // project grade (project first, correction
+                    // second) when it carries one; the native
+                    // item builder then uses this cube instead
+                    // of the project-wide one for this clip.
+                    final GradeSettings? correction =
+                        (c.grade != null && !c.grade!.isNeutral)
+                            ? c.grade
+                            : null;
+                    return ExportClip(
+                      // The EFFECTIVE source and range: a reversed
+                      // clip exports its derived file, whose own
+                      // clock is the span, 0-based.
+                      sourcePath: c.effectiveSourcePath,
+                      start: Duration(milliseconds: c.effectiveStartMs),
+                      end: Duration(milliseconds: c.effectiveEndMs),
+                      speed: c.speed,
+                      // Per-part mute: the engine builds this
+                      // clip's item with its audio removed.
+                      muted: c.muted,
+                      lutCube: correction == null
+                          ? null
+                          : buildComposedGradeLut(_grade, correction),
+                      lutSize: correction == null ? null : kGradeLutSize,
+                    );
+                  },
                 )
                 .toList(),
         texts: exportTexts.isEmpty ? null : exportTexts,
@@ -3583,22 +3873,28 @@ class _EditorScreenState extends State<EditorScreen> {
           );
         }
       }
+      // One progress bar across the passes this export runs:
+      // the Media3 export (its events carry no phase) fills the
+      // first share, the grade pass (phase 'grade') the next,
+      // the composite pass (phase 'composite') the rest.
+      final double mediaShare = gradePassNeeded
+          ? (compositeNeeded ? 0.5 : 0.6)
+          : (compositeNeeded ? 0.7 : 1.0);
+      final double gradeShare =
+          gradePassNeeded ? (compositeNeeded ? 0.3 : 0.4) : 0.0;
       _progressSub = _exporter.progressEvents.listen(
         (Map<Object?, Object?> event) {
           final Object? progress = event['progress'];
           if (progress is! num || !mounted) return;
           final double p = progress.toDouble();
           setState(() {
-            // One bar for both passes when overlays composite:
-            // the Media3 export (its events carry no phase) fills
-            // 0–70%, the composite pass (phase 'composite') fills
-            // 70–100%.
-            if (event['phase'] == 'composite') {
-              _exportProgress = 0.7 + 0.3 * p;
-            } else if (compositeNeeded) {
-              _exportProgress = 0.7 * p;
+            if (event['phase'] == 'grade') {
+              _exportProgress = mediaShare + gradeShare * p;
+            } else if (event['phase'] == 'composite') {
+              _exportProgress =
+                  mediaShare + gradeShare + (1 - mediaShare - gradeShare) * p;
             } else {
-              _exportProgress = p;
+              _exportProgress = mediaShare * p;
             }
           });
         },
@@ -3606,12 +3902,27 @@ class _EditorScreenState extends State<EditorScreen> {
       );
       final ExportResult result = await _exporter.export(config);
       String exportedPath = result.outputPath;
+      if (gradePassNeeded) {
+        // Pass 2 (of 3 when overlays follow): the native GL
+        // grade pass renders the spatial grade (Effects,
+        // Geometry, mask blur) over the Media3 output; its
+        // audio is copied through untouched. 8-bit SDR, like
+        // the composite pass — the Export card says so.
+        await MobileVideoNative.gradeVideo(
+          inputPath: exportedPath,
+          outputPath: gradeOutputPath,
+          spatial: exportSpatial!,
+          operationId:
+              'grd-${DateTime.now().microsecondsSinceEpoch}',
+        );
+        exportedPath = gradeOutputPath;
+      }
       if (compositeNeeded) {
-        // Pass 2: the native composite draws the overlay videos
-        // into the final file; the base's audio (already mixed
-        // by pass 1) is copied through untouched.
+        // Final pass: the native composite draws the overlay
+        // videos into the final file; the base's audio (already
+        // mixed by pass 1) is copied through untouched.
         await MobileVideoNative.compositeOverlays(
-          basePath: result.outputPath,
+          basePath: exportedPath,
           outputPath: finalOutputPath,
           overlays: compositeSpecs,
           operationId:
@@ -3658,6 +3969,12 @@ class _EditorScreenState extends State<EditorScreen> {
       if (intermediate != null) {
         try {
           await File(intermediate).delete();
+        } catch (_) {}
+      }
+      final String? gradedIntermediate = gradedIntermediatePath;
+      if (gradedIntermediate != null) {
+        try {
+          await File(gradedIntermediate).delete();
         } catch (_) {}
       }
       await _progressSub?.cancel();
@@ -3856,6 +4173,11 @@ class _EditorScreenState extends State<EditorScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: _buildGradeCard(),
             ),
+          if (_tab == 1 && _colorPanel != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _buildColorPanel(),
+            ),
           if (_showTimeline) _buildTimeline(),
         ],
       ),
@@ -3907,6 +4229,11 @@ class _EditorScreenState extends State<EditorScreen> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: _buildGradeCard(),
+                ),
+              if (_tab == 1 && _colorPanel != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: _buildColorPanel(),
                 ),
               if (_showTimeline) _buildTimeline(),
             ],
@@ -4187,7 +4514,10 @@ class _EditorScreenState extends State<EditorScreen> {
         _clips = <EditClip>[
           for (int i = 0; i < _clips.length; i++)
             i == target
-                ? _clips[i].copyWith(clearReversedPath: true)
+                ? _clips[i].copyWith(
+                    clearReversedPath: true,
+                    clearPreRender: true,
+                  )
                 : _clips[i],
         ];
       });
@@ -4230,10 +4560,14 @@ class _EditorScreenState extends State<EditorScreen> {
       onError: (Object _) {},
     );
     try {
+      // The pass reads the clip's EFFECTIVE source: with a
+      // pre-render applied, the reversed file is rendered from
+      // it and embodies it (the pre-render is cleared below —
+      // the chain stays one reverse + at most one pre-render).
       final ReverseResult result = await MobileVideoNative.reverseClip(
-        sourcePath: clip.sourcePath,
-        startMs: clip.startMs,
-        endMs: clip.endMs,
+        sourcePath: clip.effectiveSourcePath,
+        startMs: clip.effectiveStartMs,
+        endMs: clip.effectiveEndMs,
         operationId: operationId,
       );
       if (!mounted) return;
@@ -4248,6 +4582,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 ? _clips[i].copyWith(
                     reversedPath: result.path,
                     reversedNoAudio: !result.audioReversed,
+                    clearPreRender: true,
                   )
                 : _clips[i],
         ];
@@ -4489,6 +4824,268 @@ class _EditorScreenState extends State<EditorScreen> {
         ],
       ),
     );
+  }
+
+  /// Applies a native pre-render (Motion Blur or LockSteady)
+  /// to the target clip — the same targeting as the Speed panel
+  /// (selected clip, else the playhead's). The pass reads the
+  /// clip's EFFECTIVE source (so it composes with reverse: a
+  /// pre-render applied to a reversed clip blurs/stabilises the
+  /// reversed picture), renders a derived file for exactly the
+  /// clip's span, and stores it on the clip
+  /// ([EditClip.preRenderPath]) — from then on the clip's
+  /// effective source IS that file, like reverse. Applying one
+  /// pre-render replaces any previous one (a clip carries ONE).
+  /// The pass caps spans at 60 seconds, like reverse.
+  Future<void> _applyPreRender(String kind) async {
+    if (_preRendering) return;
+    final int target = _speedTargetIndex;
+    if (target < 0 || target >= _clips.length) return;
+    final EditClip clip = _clips[target];
+    // The cap is on the clip's USED span (what the pass actually
+    // renders), not the whole source file.
+    final int spanMs = clip.effectiveEndMs - clip.effectiveStartMs;
+    if (spanMs > 60000) {
+      _showSnack(
+        context,
+        'This pass works on up to 1 minute of video — this clip '
+        'uses ${_formatDuration(Duration(milliseconds: spanMs))}. '
+        'Trim it first.',
+      );
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final String phase = kind == 'motionBlur' ? 'motionblur' : 'stabilize';
+    final String operationId =
+        'pre-${DateTime.now().microsecondsSinceEpoch}';
+    setState(() {
+      _preRendering = true;
+      _preRenderProgress = null;
+    });
+    _preRenderSub = _exporter.progressEvents.listen(
+      (Map<Object?, Object?> event) {
+        if (event['phase'] != phase || event['jobId'] != operationId) {
+          return;
+        }
+        final Object? progress = event['progress'];
+        if (progress is num && mounted) {
+          setState(() {
+            _preRenderProgress = progress.toDouble();
+          });
+        }
+      },
+      onError: (Object _) {},
+    );
+    try {
+      final PreRenderResult result = kind == 'motionBlur'
+          ? await MobileVideoNative.motionBlurClip(
+              sourcePath: clip.effectiveSourcePath,
+              startMs: clip.effectiveStartMs,
+              endMs: clip.effectiveEndMs,
+              shutter: _motionShutter,
+              operationId: operationId,
+            )
+          : await MobileVideoNative.stabilizeClip(
+              sourcePath: clip.effectiveSourcePath,
+              startMs: clip.effectiveStartMs,
+              endMs: clip.effectiveEndMs,
+              operationId: operationId,
+            );
+      if (!mounted) return;
+      if (result.path.isEmpty) {
+        _showSnack(context, 'The render failed — no file was produced');
+        return;
+      }
+      setState(() {
+        _clips = <EditClip>[
+          for (int i = 0; i < _clips.length; i++)
+            i == target
+                ? _clips[i].copyWith(
+                    preRenderPath: result.path,
+                    preRenderKind: kind,
+                    preRenderParam:
+                        kind == 'motionBlur' ? _motionShutter : 0,
+                    preRenderNoAudio: !result.audioCopied,
+                  )
+                : _clips[i],
+        ];
+      });
+      await _persistClips();
+      if (target == _currentClipIndex && !_previewingExport) {
+        await _loadClipAt(target, clip.startMs);
+      }
+      if (mounted) {
+        _showSnack(
+          context,
+          result.audioCopied
+              ? (kind == 'motionBlur'
+                  ? 'Motion blur applied'
+                  : 'LockSteady applied')
+              : (kind == 'motionBlur'
+                      ? 'Motion blur applied'
+                      : 'LockSteady applied') +
+                  ' — the rendered copy has no sound (its audio '
+                      'could not be copied)',
+        );
+      }
+    } on PlatformException catch (err) {
+      if (mounted) {
+        _showSnack(context, 'Render failed: ${err.message ?? err.code}');
+      }
+    } catch (err) {
+      if (mounted) {
+        _showSnack(context, 'Render failed: $err');
+      }
+    } finally {
+      await _preRenderSub?.cancel();
+      _preRenderSub = null;
+      if (mounted) {
+        setState(() {
+          _preRendering = false;
+          _preRenderProgress = null;
+        });
+      }
+    }
+  }
+
+  /// Removes the target clip's pre-render: the clip goes back
+  /// to its previous effective source (its source, or its
+  /// reversed file). The derived file stays in the cache, so
+  /// re-applying the same settings is instant.
+  Future<void> _removePreRender() async {
+    final int target = _speedTargetIndex;
+    if (target < 0 || target >= _clips.length) return;
+    final EditClip clip = _clips[target];
+    if (!clip.hasPreRender) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _clips = <EditClip>[
+        for (int i = 0; i < _clips.length; i++)
+          i == target ? _clips[i].copyWith(clearPreRender: true) : _clips[i],
+      ];
+    });
+    await _persistClips();
+    if (target == _currentClipIndex && !_previewingExport) {
+      await _loadClipAt(target, clip.startMs);
+    }
+    if (mounted) _showSnack(context, 'Pre-render removed');
+  }
+
+  /// Smart Continuity's "Match clips": analyse each V1 clip's
+  /// mid-range frame and store a per-clip correction grade that
+  /// matches it toward the FIRST clip (the reference — it is
+  /// never itself corrected). Corrections follow
+  /// continuity_tools.py's semantics via
+  /// [continuityCorrectionGrade]: exposure from the median-luma
+  /// ratio, cast from the channel-mean ratios projected onto
+  /// temperature/tint, contrast from the percentile spread.
+  Future<void> _applyContinuity() async {
+    if (_continuityBusy) return;
+    if (!Platform.isAndroid) {
+      _showSnack(
+        context,
+        'Smart Continuity is not available in the iOS build yet',
+      );
+      return;
+    }
+    if (_clips.length < 2) {
+      _showSnack(context, 'Add at least two clips to match them');
+      return;
+    }
+    setState(() {
+      _continuityBusy = true;
+    });
+    try {
+      final List<FrameAnalysis?> analyses = <FrameAnalysis?>[];
+      for (final EditClip clip in _clips) {
+        final int midMs = clip.effectiveStartMs +
+            (clip.effectiveEndMs - clip.effectiveStartMs) ~/ 2;
+        final List<String?> frames = await MobileVideoFrames.extractFrames(
+          clip.effectiveSourcePath,
+          <int>[midMs],
+          heightPx: 480,
+        );
+        final String? framePath =
+            frames.isEmpty ? null : frames.first;
+        analyses.add(
+          framePath == null
+              ? null
+              : await MobileVideoGrade.analyzeImage(framePath),
+        );
+      }
+      if (!mounted) return;
+      final FrameAnalysis? reference = analyses.first;
+      if (reference == null || analyses.any((FrameAnalysis? a) => a == null)) {
+        _showSnack(context, 'Some clips could not be analysed');
+        return;
+      }
+      final List<String> summary = <String>[];
+      setState(() {
+        _clips = <EditClip>[
+          for (int i = 0; i < _clips.length; i++)
+            if (i == 0)
+              _clips[i].copyWith(clearGrade: true)
+            else
+              () {
+                final GradeSettings correction = continuityCorrectionGrade(
+                  reference,
+                  analyses[i]!,
+                );
+                summary.add(
+                  correction.isNeutral
+                      ? 'Clip ${i + 1}: already matches the reference'
+                      : 'Clip ${i + 1}: exposure '
+                          '${correction.exposure >= 0 ? '+' : ''}'
+                          '${correction.exposure} · contrast '
+                          '${correction.contrast >= 0 ? '+' : ''}'
+                          '${correction.contrast} · temperature '
+                          '${correction.temperature >= 0 ? '+' : ''}'
+                          '${correction.temperature} · tint '
+                          '${correction.tint >= 0 ? '+' : ''}'
+                          '${correction.tint}',
+                );
+                return correction.isNeutral
+                    ? _clips[i].copyWith(clearGrade: true)
+                    : _clips[i].copyWith(grade: correction);
+              }(),
+        ];
+        _continuitySummary = <String>[
+          'Clip 1: reference — unchanged',
+          ...summary,
+        ];
+      });
+      await _persistClips();
+      _scheduleGradedStill();
+      if (mounted) _showSnack(context, 'Clips matched to clip 1');
+    } on PlatformException catch (err) {
+      if (mounted) {
+        _showSnack(context, 'Match failed: ${err.message ?? err.code}');
+      }
+    } catch (err) {
+      if (mounted) {
+        _showSnack(context, 'Match failed: $err');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _continuityBusy = false;
+        });
+      }
+    }
+  }
+
+  /// Smart Continuity's "Clear matches": every per-clip
+  /// correction comes off; the project grade is untouched.
+  Future<void> _clearContinuity() async {
+    setState(() {
+      _clips = <EditClip>[
+        for (final EditClip c in _clips) c.copyWith(clearGrade: true),
+      ];
+      _continuitySummary = <String>[];
+    });
+    await _persistClips();
+    _scheduleGradedStill();
+    if (mounted) _showSnack(context, 'Matches cleared');
   }
 
   void _toggleTextPanel() {
@@ -4918,11 +5515,13 @@ class _EditorScreenState extends State<EditorScreen> {
     _GradeSliderRow slider(
       String label,
       int value,
-      GradeSettings Function(GradeSettings g, int v) apply,
-    ) {
+      GradeSettings Function(GradeSettings g, int v) apply, {
+      int min = -100,
+    }) {
       return _GradeSliderRow(
         label: label,
         value: value,
+        min: min,
         onChanged: (double v) => _setGrade(apply(_grade, v.round())),
         onChangeEnd: () => _persistGrade(),
         onReset: () {
@@ -4932,15 +5531,46 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     }
 
-    Widget groupLabel(String text) {
+    Widget groupLabel(String text, [String? group]) {
       return Padding(
+        key: group == null ? null : _gradeGroupKeys[group],
         padding: const EdgeInsets.only(top: 10, bottom: 2),
         child: Text(
           text,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w600,
-            color: VydraColors.textSecondary,
+            color: group != null && group == _gradeFocus
+                ? VydraColors.silver
+                : VydraColors.textSecondary,
+          ),
+        ),
+      );
+    }
+
+    Widget pickerChip(String label, bool selected, VoidCallback onTap) {
+      return GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? VydraColors.glassSelected
+                : VydraColors.surfaceFrosted,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selected ? VydraColors.silver : VydraColors.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected
+                  ? VydraColors.silver
+                  : VydraColors.textSecondary,
+            ),
           ),
         ),
       );
@@ -4990,7 +5620,7 @@ class _EditorScreenState extends State<EditorScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  groupLabel('Light'),
+                  groupLabel('Light', 'light'),
                   slider(
                     'Exposure',
                     _grade.exposure,
@@ -5031,7 +5661,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     _grade.fade,
                     (GradeSettings g, int v) => g.copyWith(fade: v),
                   ),
-                  groupLabel('Color'),
+                  groupLabel('Color', 'color'),
                   slider(
                     'Saturation',
                     _grade.saturation,
@@ -5052,6 +5682,134 @@ class _EditorScreenState extends State<EditorScreen> {
                     _grade.tint,
                     (GradeSettings g, int v) => g.copyWith(tint: v),
                   ),
+                  groupLabel('Color Tools', 'tools'),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4, bottom: 2),
+                    child: Text(
+                      'HSL mixer — pick a colour band, then bend it',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: VydraColors.textTertiary,
+                      ),
+                    ),
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: <Widget>[
+                      for (int b = 0; b < kHslBandNames.length; b++)
+                        pickerChip(
+                          kHslBandNames[b],
+                          _hslBand == b,
+                          () => setState(() {
+                            _hslBand = b;
+                          }),
+                        ),
+                    ],
+                  ),
+                  slider(
+                    'Hue',
+                    _grade.hslAt(_hslBand, 0),
+                    (GradeSettings g, int v) => g.withHsl(_hslBand, 0, v),
+                  ),
+                  slider(
+                    'Saturation',
+                    _grade.hslAt(_hslBand, 1),
+                    (GradeSettings g, int v) => g.withHsl(_hslBand, 1, v),
+                  ),
+                  slider(
+                    'Luminance',
+                    _grade.hslAt(_hslBand, 2),
+                    (GradeSettings g, int v) => g.withHsl(_hslBand, 2, v),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 8, bottom: 2),
+                    child: Text(
+                      'Tone curves — pick a channel, then bend its '
+                      'shadows, midtones and highlights',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: VydraColors.textTertiary,
+                      ),
+                    ),
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: <Widget>[
+                      for (int c = 0; c < kCurveChannelNames.length; c++)
+                        pickerChip(
+                          kCurveChannelNames[c],
+                          _curveChannel == c,
+                          () => setState(() {
+                            _curveChannel = c;
+                          }),
+                        ),
+                    ],
+                  ),
+                  slider(
+                    'Shadows',
+                    _grade.curveAt(_curveChannel, 0),
+                    (GradeSettings g, int v) =>
+                        g.withCurve(_curveChannel, 0, v),
+                  ),
+                  slider(
+                    'Midtones',
+                    _grade.curveAt(_curveChannel, 1),
+                    (GradeSettings g, int v) =>
+                        g.withCurve(_curveChannel, 1, v),
+                  ),
+                  slider(
+                    'Highlights',
+                    _grade.curveAt(_curveChannel, 2),
+                    (GradeSettings g, int v) =>
+                        g.withCurve(_curveChannel, 2, v),
+                  ),
+                  groupLabel('Effects', 'effects'),
+                  slider(
+                    'Vignette',
+                    _grade.vignette,
+                    (GradeSettings g, int v) => g.copyWith(vignette: v),
+                    min: 0,
+                  ),
+                  slider(
+                    'Grain',
+                    _grade.grain,
+                    (GradeSettings g, int v) => g.copyWith(grain: v),
+                    min: 0,
+                  ),
+                  slider(
+                    'Clarity',
+                    _grade.clarity,
+                    (GradeSettings g, int v) => g.copyWith(clarity: v),
+                    min: 0,
+                  ),
+                  slider(
+                    'Noise Reduction',
+                    _grade.noiseReduction,
+                    (GradeSettings g, int v) =>
+                        g.copyWith(noiseReduction: v),
+                    min: 0,
+                  ),
+                  slider(
+                    'Sharpen',
+                    _grade.sharpen,
+                    (GradeSettings g, int v) => g.copyWith(sharpen: v),
+                    min: 0,
+                  ),
+                  groupLabel('Geometry', 'geometry'),
+                  slider(
+                    'Perspective V',
+                    _grade.perspectiveV,
+                    (GradeSettings g, int v) =>
+                        g.copyWith(perspectiveV: v),
+                  ),
+                  slider(
+                    'Perspective H',
+                    _grade.perspectiveH,
+                    (GradeSettings g, int v) =>
+                        g.copyWith(perspectiveH: v),
+                  ),
                 ],
               ),
             ),
@@ -5059,7 +5817,9 @@ class _EditorScreenState extends State<EditorScreen> {
           const SizedBox(height: 6),
           const Text(
             'Preview shows the grade on the frame at the playhead; '
-            'export renders it into the video.',
+            'export renders it into the video. Effects and '
+            'Geometry render in the native grade pass (SDR) at '
+            'export; the preview still uses the same math.',
             style: TextStyle(
               fontSize: 11,
               color: VydraColors.textTertiary,
@@ -5067,6 +5827,571 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         ],
       ),
+    );
+  }
+
+
+  /// Shared chrome for the Color sub-panels (Mask Blur, Color
+  /// Scopes, Motion Blur, LockSteady, Smart Continuity): the
+  /// same floating-glass card as the Adjust panel.
+  Widget _colorPanelCard({
+    required IconData icon,
+    required String title,
+    required List<Widget> children,
+  }) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[VydraColors.surface, VydraColors.surfaceRaised],
+        ),
+        borderRadius: VydraRadii.cardRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(icon, size: 18, color: VydraColors.silver),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+              ),
+              GestureDetector(
+                onTap: () => _toggleColorPanel(_colorPanel ?? ''),
+                child: const Icon(
+                  Icons.close,
+                  size: 18,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  Widget _panelActionChip(
+    String label, {
+    required bool selected,
+    required VoidCallback? onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected
+              ? VydraColors.glassSelected
+              : VydraColors.surfaceFrosted,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: selected ? VydraColors.silver : VydraColors.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: selected
+                ? VydraColors.silver
+                : VydraColors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The open Color sub-panel's card, by [_colorPanel].
+  Widget _buildColorPanel() {
+    switch (_colorPanel) {
+      case 'mask':
+        return _buildMaskCard();
+      case 'scopes':
+        return _buildScopesCard();
+      case 'motion':
+        if (_clips.isEmpty) {
+          return _colorPanelCard(
+            icon: Icons.blur_on,
+            title: 'Motion Blur',
+            children: const <Widget>[
+              Text(
+                'Import a video first.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ],
+          );
+        }
+        return _buildPreRenderCard('motionBlur');
+      case 'stabilize':
+        if (_clips.isEmpty) {
+          return _colorPanelCard(
+            icon: Icons.center_focus_strong,
+            title: 'LockSteady',
+            children: const <Widget>[
+              Text(
+                'Import a video first.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ],
+          );
+        }
+        return _buildPreRenderCard('stabilize');
+      case 'continuity':
+        return _buildContinuityCard();
+      default:
+        return const SizedBox.shrink();
+    }
+  }
+
+  /// The Mask Blur panel: shape toggle, strength + feather
+  /// sliders, the stage draw-mode toggle, and Clear. The region
+  /// itself is set by dragging on the stage in draw mode; the
+  /// stage outlines it whenever the Color tab is active, and
+  /// the graded still shows the blur.
+  Widget _buildMaskCard() {
+    final MaskBlurRegion region = _maskBlur ??
+        const MaskBlurRegion(
+          shape: 'rect',
+          x: 0.25,
+          y: 0.25,
+          w: 0.5,
+          h: 0.5,
+        );
+    void updateRegion(MaskBlurRegion next) {
+      setState(() {
+        _maskBlur = next;
+      });
+      _scheduleGradedStill();
+    }
+
+    return _colorPanelCard(
+      icon: Icons.blur_circular,
+      title: 'Mask Blur',
+      children: <Widget>[
+        if (_maskBlur == null)
+          const Text(
+            'No region yet — turn on Draw region and drag on the '
+            'stage to mark the area to blur.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        const SizedBox(height: 4),
+        Row(
+          children: <Widget>[
+            _panelActionChip(
+              _maskDrawMode ? 'Drawing… tap the stage' : 'Draw region',
+              selected: _maskDrawMode,
+              onTap: () {
+                setState(() {
+                  _maskDrawMode = !_maskDrawMode;
+                });
+              },
+            ),
+            const SizedBox(width: 8),
+            _panelActionChip(
+              'Rect',
+              selected: region.shape == 'rect',
+              onTap: () {
+                updateRegion(region.copyWith(shape: 'rect'));
+                _persistMaskBlur();
+              },
+            ),
+            const SizedBox(width: 8),
+            _panelActionChip(
+              'Oval',
+              selected: region.shape == 'oval',
+              onTap: () {
+                updateRegion(region.copyWith(shape: 'oval'));
+                _persistMaskBlur();
+              },
+            ),
+            const Spacer(),
+            TextButton(
+              onPressed: _maskBlur == null
+                  ? null
+                  : () {
+                      setState(() {
+                        _maskBlur = null;
+                        _maskDrawMode = false;
+                      });
+                      _persistMaskBlur();
+                      _scheduleGradedStill();
+                    },
+              child: const Text('Clear'),
+            ),
+          ],
+        ),
+        _GradeSliderRow(
+          label: 'Strength',
+          value: region.strength,
+          min: 0,
+          onChanged: (double v) =>
+              updateRegion(region.copyWith(strength: v.round())),
+          onChangeEnd: () => _persistMaskBlur(),
+          onReset: () {
+            updateRegion(region.copyWith(strength: 60));
+            _persistMaskBlur();
+          },
+        ),
+        _GradeSliderRow(
+          label: 'Feather',
+          value: region.feather,
+          min: 0,
+          onChanged: (double v) =>
+              updateRegion(region.copyWith(feather: v.round())),
+          onChangeEnd: () => _persistMaskBlur(),
+          onReset: () {
+            updateRegion(region.copyWith(feather: 30));
+            _persistMaskBlur();
+          },
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'The grade pass blurs inside the region with a '
+          'feathered edge; the preview still shows the same blur.',
+          style: TextStyle(
+            fontSize: 11,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The Color Scopes panel: waveform + RGB parade of the
+  /// playhead frame, painted from the native scopes payload.
+  /// Refreshes on scrub (throttled, like the graded still).
+  Widget _buildScopesCard() {
+    return _colorPanelCard(
+      icon: Icons.show_chart,
+      title: 'Color Scopes',
+      children: <Widget>[
+        if (!Platform.isAndroid)
+          const Text(
+            'Color Scopes are not available in the iOS build yet.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          )
+        else if (_scopes == null)
+          Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text(
+                  'Reading the playhead frame…',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ),
+              _panelActionChip(
+                'Refresh',
+                selected: false,
+                onTap: () {
+                  setState(() {
+                    _scopesKey = null;
+                  });
+                  _refreshScopes();
+                },
+              ),
+            ],
+          )
+        else ...<Widget>[
+          const Text(
+            'Waveform (luma)',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          SizedBox(
+            height: 104,
+            width: double.infinity,
+            child: CustomPaint(
+              painter: _ScopesPainter(_scopes!, parade: false),
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'RGB parade',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          SizedBox(
+            height: 104,
+            width: double.infinity,
+            child: CustomPaint(
+              painter: _ScopesPainter(_scopes!, parade: true),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text(
+                  'The frame at the playhead, before the grade. '
+                  'Scrub to refresh.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: VydraColors.textTertiary,
+                  ),
+                ),
+              ),
+              _panelActionChip(
+                'Refresh',
+                selected: false,
+                onTap: () {
+                  setState(() {
+                    _scopesKey = null;
+                  });
+                  _refreshScopes();
+                },
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// The Motion Blur / LockSteady panel (one builder, [kind]
+  /// picks the pass): shutter slider for motion blur, Apply /
+  /// Remove for the target clip's pre-render, progress while
+  /// rendering, and the honest cost/limits copy.
+  Widget _buildPreRenderCard(String kind) {
+    final bool isMotion = kind == 'motionBlur';
+    final int target = _speedTargetIndex;
+    final EditClip clip = _clips[target];
+    final bool hasThis = clip.preRenderKind == kind;
+    final bool hasOther = clip.hasPreRender && !hasThis;
+    return _colorPanelCard(
+      icon: isMotion ? Icons.blur_on : Icons.center_focus_strong,
+      title: isMotion
+          ? 'Motion Blur · clip ${target + 1} of ${_clips.length}'
+          : 'LockSteady · clip ${target + 1} of ${_clips.length}',
+      children: <Widget>[
+        if (isMotion)
+          _GradeSliderRow(
+            label: 'Shutter',
+            value: _motionShutter,
+            min: 0,
+            onChanged: (double v) {
+              setState(() {
+                _motionShutter = v.round();
+              });
+            },
+            onChangeEnd: () {},
+            onReset: () {
+              setState(() {
+                _motionShutter = 50;
+              });
+            },
+          ),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            _panelActionChip(
+              _preRendering
+                  ? 'Rendering…'
+                  : hasThis
+                      ? 'Re-render'
+                      : 'Apply',
+              selected: hasThis,
+              onTap: _preRendering
+                  ? null
+                  : () => _applyPreRender(kind),
+            ),
+            const SizedBox(width: 8),
+            if (clip.hasPreRender)
+              _panelActionChip(
+                'Remove',
+                selected: false,
+                onTap: _preRendering ? null : _removePreRender,
+              ),
+          ],
+        ),
+        if (_preRendering) ...<Widget>[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: _preRenderProgress,
+            color: VydraColors.silver,
+            backgroundColor: VydraColors.surfaceFrosted,
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Rendering a new copy of the clip…',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        ],
+        if (hasOther) ...<Widget>[
+          const SizedBox(height: 8),
+          Text(
+            'This clip already carries a '
+            '${clip.preRenderKind == 'motionBlur' ? 'Motion Blur' : 'LockSteady'} '
+            'render — applying this one replaces it.',
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        ],
+        if (clip.hasPreRender && clip.preRenderNoAudio) ...<Widget>[
+          const SizedBox(height: 8),
+          const Text(
+            'The rendered copy has no sound — its audio could '
+            'not be copied through the render.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        Text(
+          isMotion
+              ? 'Renders a new copy of the clip with neighbouring '
+                  'frames blended over the shutter window. Longer '
+                  'clips take longer — up to 1 minute per clip, '
+                  '1080p max. Trimming or reversing the clip '
+                  'afterwards removes the render.'
+              : 'Renders a new copy of the clip steadied by '
+                  'TRANSLATION ONLY — no rotation, scale or '
+                  'rolling-shutter correction. Up to 1 minute per '
+                  'clip, 1080p max, with a slight crop. Trimming '
+                  'or reversing the clip afterwards removes the '
+                  'render.',
+          style: const TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The Smart Continuity panel: match every clip toward the
+  /// first, list the corrections in plain numbers, clear them.
+  Widget _buildContinuityCard() {
+    final List<String> lines = _continuitySummary.isNotEmpty
+        ? _continuitySummary
+        : <String>[
+            for (int i = 0; i < _clips.length; i++)
+              if (i == 0)
+                'Clip 1: reference — unchanged'
+              else if (_clips[i].grade != null &&
+                  !_clips[i].grade!.isNeutral)
+                'Clip ${i + 1}: exposure '
+                    '${_clips[i].grade!.exposure >= 0 ? '+' : ''}'
+                    '${_clips[i].grade!.exposure} · contrast '
+                    '${_clips[i].grade!.contrast >= 0 ? '+' : ''}'
+                    '${_clips[i].grade!.contrast} · temperature '
+                    '${_clips[i].grade!.temperature >= 0 ? '+' : ''}'
+                    '${_clips[i].grade!.temperature} · tint '
+                    '${_clips[i].grade!.tint >= 0 ? '+' : ''}'
+                    '${_clips[i].grade!.tint}'
+              else
+                'Clip ${i + 1}: no correction',
+          ];
+    final bool anyCorrection = _clips.any(
+      (EditClip c) => c.grade != null && !c.grade!.isNeutral,
+    );
+    return _colorPanelCard(
+      icon: Icons.compare,
+      title: 'Smart Continuity',
+      children: <Widget>[
+        const Text(
+          'Matches every clip toward clip 1 (the reference, '
+          'never changed): exposure and colour cast, measured '
+          'on each clip\'s middle frame. Corrections ride on '
+          'each clip\'s own grade and compose with the project '
+          'grade in preview and export.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            _panelActionChip(
+              _continuityBusy ? 'Matching…' : 'Match clips',
+              selected: false,
+              onTap: (_continuityBusy || _clips.length < 2)
+                  ? null
+                  : _applyContinuity,
+            ),
+            const SizedBox(width: 8),
+            _panelActionChip(
+              'Clear matches',
+              selected: false,
+              onTap: anyCorrection ? _clearContinuity : null,
+            ),
+          ],
+        ),
+        if (_continuityBusy) ...<Widget>[
+          const SizedBox(height: 10),
+          const LinearProgressIndicator(
+            color: VydraColors.silver,
+            backgroundColor: VydraColors.surfaceFrosted,
+          ),
+        ],
+        const SizedBox(height: 10),
+        if (_clips.length < 2)
+          const Text(
+            'Add at least two clips to the timeline to match them.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textTertiary,
+            ),
+          )
+        else
+          for (final String line in lines)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(
+                line,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ),
+      ],
     );
   }
 
@@ -6769,12 +8094,14 @@ class _EditorScreenState extends State<EditorScreen> {
       ];
     }
     if (_tab == 1) {
-      // The Color & Image tab (M3): the grade tools are real —
-      // Adjust opens the slider panel, Auto Grade analyses the
-      // playhead frame, Reset clears the grade. They take the
-      // place of the 'Color Studio' placeholder; the tab's
-      // other tools (clarity, optics, …) stay placeholders
-      // until their phases land.
+      // The Color & Image tab: every tool is real. Color Studio
+      // expands to Adjust / Auto Grade / Reset; Clarity &
+      // Sharpen, Perspective and Color Tools open the Adjust
+      // panel at their group; Mask Blur, Color Scopes, Motion
+      // Blur, LockSteady and Smart Continuity open their own
+      // panels. The video-only tools (Motion Blur, LockSteady,
+      // Smart Continuity) are omitted on photo projects, like
+      // Trim on the Edit tab.
       return <Widget>[
         for (final EditorTool tool in kEditorTabs[1].tools)
           if (tool.name == 'Color Studio') ...<Widget>[
@@ -6794,6 +8121,65 @@ class _EditorScreenState extends State<EditorScreen> {
               label: 'Reset',
               onTap: _grade.isNeutral ? null : _resetGrade,
             ),
+          ] else if (tool.name == 'Clarity & Sharpen') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _gradeOpen && _gradeFocus == 'effects',
+              onTap: () => _openGradePanelAt('effects'),
+            ),
+          ] else if (tool.name == 'Perspective') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _gradeOpen && _gradeFocus == 'geometry',
+              onTap: () => _openGradePanelAt('geometry'),
+            ),
+          ] else if (tool.name == 'Color Tools') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _gradeOpen && _gradeFocus == 'tools',
+              onTap: () => _openGradePanelAt('tools'),
+            ),
+          ] else if (tool.name == 'Mask Blur') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _colorPanel == 'mask',
+              onTap: () => _toggleColorPanel('mask'),
+            ),
+          ] else if (tool.name == 'Color Scopes') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _colorPanel == 'scopes',
+              onTap: () => _toggleColorPanel('scopes'),
+            ),
+          ] else if (tool.name == 'Motion Blur') ...<Widget>[
+            if (!widget.project.isPhoto)
+              _DockTile(
+                icon: tool.icon,
+                label: tool.name,
+                selected: _colorPanel == 'motion',
+                onTap: () => _toggleColorPanel('motion'),
+              ),
+          ] else if (tool.name == 'LockSteady') ...<Widget>[
+            if (!widget.project.isPhoto)
+              _DockTile(
+                icon: tool.icon,
+                label: tool.name,
+                selected: _colorPanel == 'stabilize',
+                onTap: () => _toggleColorPanel('stabilize'),
+              ),
+          ] else if (tool.name == 'Smart Continuity') ...<Widget>[
+            if (!widget.project.isPhoto)
+              _DockTile(
+                icon: tool.icon,
+                label: tool.name,
+                selected: _colorPanel == 'continuity',
+                onTap: () => _toggleColorPanel('continuity'),
+              ),
           ] else
             _toolTile(tool),
       ];
@@ -6862,7 +8248,25 @@ class _EditorScreenState extends State<EditorScreen> {
       photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
       rangeLabel: rangeLabel,
-      gradeNote: _grade.isNeutral ? null : 'Color grade applied',
+      gradeNote: (_grade.isNeutral &&
+              _maskBlur == null &&
+              !_clips.any(
+                (EditClip c) => c.grade != null && !c.grade!.isNeutral,
+              ))
+          ? null
+          : <String>[
+              if (!_grade.isNeutral) 'Color grade applied',
+              if (_clips.any(
+                (EditClip c) => c.grade != null && !c.grade!.isNeutral,
+              ))
+                'Smart Continuity corrections applied',
+              if (_maskBlur != null) 'Mask blur applied',
+              if (Platform.isAndroid && _previewSpatial != null)
+                'Effects pass renders SDR',
+              if (!Platform.isAndroid && _previewSpatial != null)
+                'Effects (spatial grade) are not rendered in the '
+                    'iOS build yet',
+            ].join(' · '),
       presetId: _presetFrames.containsKey(widget.project.exportPreset)
           ? widget.project.exportPreset
           : 'source',
@@ -7074,6 +8478,97 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The mask-blur stage layers (Color tab): the region
+  /// outline over the picture, plus — in draw mode — the drag
+  /// surface that sets the region. [constraints] are the stage
+  /// content's own box, so drag positions map straight to frame
+  /// fractions.
+  List<Widget> _maskStageLayers(BoxConstraints constraints) {
+    if (_tab != 1 || _previewingExport) return const <Widget>[];
+    Offset frac(Offset local) {
+      return Offset(
+        (local.dx / constraints.maxWidth).clamp(0.0, 1.0).toDouble(),
+        (local.dy / constraints.maxHeight).clamp(0.0, 1.0).toDouble(),
+      );
+    }
+
+    return <Widget>[
+      if (_maskBlur != null)
+        Positioned.fill(
+          child: CustomPaint(
+            painter: _MaskRegionPainter(_maskBlur!),
+          ),
+        ),
+      if (_maskDrawMode)
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (DragStartDetails details) {
+              final Offset f = frac(details.localPosition);
+              _maskDragStart = f;
+              setState(() {
+                _maskBlur = MaskBlurRegion(
+                  shape: _maskBlur?.shape ?? 'rect',
+                  x: f.dx,
+                  y: f.dy,
+                  w: 0,
+                  h: 0,
+                  feather: _maskBlur?.feather ?? 30,
+                  strength: _maskBlur?.strength ?? 60,
+                );
+              });
+            },
+            onPanUpdate: (DragUpdateDetails details) {
+              final Offset? start = _maskDragStart;
+              final MaskBlurRegion? region = _maskBlur;
+              if (start == null || region == null) return;
+              final Offset f = frac(details.localPosition);
+              setState(() {
+                _maskBlur = region.copyWith(
+                  x: f.dx < start.dx ? f.dx : start.dx,
+                  y: f.dy < start.dy ? f.dy : start.dy,
+                  w: (f.dx - start.dx).abs(),
+                  h: (f.dy - start.dy).abs(),
+                );
+              });
+            },
+            onPanEnd: (_) {
+              _maskDragStart = null;
+              final MaskBlurRegion? region = _maskBlur;
+              if (region != null && (region.w < 0.03 || region.h < 0.03)) {
+                // A tap, not a drag: drop a default region
+                // centred on the point.
+                setState(() {
+                  _maskBlur = region.copyWith(
+                    x: (region.x - 0.2).clamp(0.0, 0.6).toDouble(),
+                    y: (region.y - 0.2).clamp(0.0, 0.6).toDouble(),
+                    w: 0.4,
+                    h: 0.4,
+                  );
+                });
+              }
+              _persistMaskBlur();
+              _scheduleGradedStill();
+            },
+          ),
+        ),
+    ];
+  }
+
+  /// Wraps a stage picture with the mask layers (photo stage).
+  Widget _withMaskLayers(Widget child) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        return Stack(
+          children: <Widget>[
+            Positioned.fill(child: child),
+            ..._maskStageLayers(constraints),
+          ],
+        );
+      },
+    );
+  }
+
   /// The photo project's preview: the imported still in the same
   /// framed stage — no transport bar, no player. The import and
   /// missing states mirror the video ones.
@@ -7082,12 +8577,13 @@ class _EditorScreenState extends State<EditorScreen> {
     // On the Color tab with a grade set, the photo itself is
     // the graded still: show its natively graded copy (the same
     // LUT route as the video preview).
-    final String? displayPath = (_tab == 1 && !_grade.isNeutral)
+    final String? displayPath = (_tab == 1 && _stillNeeded)
         ? (_gradedStillPath ?? path)
         : path;
     if (displayPath != null && !_videoMissing) {
-      return Image.file(
-        File(displayPath),
+      return _withMaskLayers(
+        Image.file(
+          File(displayPath),
         fit: BoxFit.contain,
         width: double.infinity,
         height: double.infinity,
@@ -7103,6 +8599,7 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           );
         },
+        ),
       );
     }
     if (_videoMissing) {
@@ -7234,7 +8731,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   // stay above it, ungraded, as they are separate
                   // elements composited over the graded picture.
                   if (_tab == 1 &&
-                      !_grade.isNeutral &&
+                      _stillNeeded &&
                       !_previewingExport &&
                       _gradedStillPath != null)
                     Positioned.fill(
@@ -7251,6 +8748,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         },
                       ),
                     ),
+                  ..._maskStageLayers(constraints),
                   ValueListenableBuilder<VideoPlayerValue>(
                     valueListenable: controller,
                     builder: (
@@ -7765,6 +9263,131 @@ class _HistoryButton extends StatelessWidget {
   }
 }
 
+
+/// Paints the Color Scopes payload: the luma waveform (one
+/// column per payload column, brightness = density) or the RGB
+/// parade (the three channels side by side, each in its own
+/// colour). Graticule lines at 25/50/75% like the toolbox's
+/// scope renders.
+class _ScopesPainter extends CustomPainter {
+  const _ScopesPainter(this.data, {required this.parade});
+
+  final ScopesData data;
+  final bool parade;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Paint bg = Paint()..color = const Color(0xFF0A0C0E);
+    canvas.drawRect(Offset.zero & size, bg);
+    final Paint graticule = Paint()
+      ..color = const Color(0x2EFFFFFF)
+      ..strokeWidth = 1;
+    for (final double f in <double>[0.25, 0.5, 0.75]) {
+      final double y = size.height * f;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), graticule);
+    }
+    final Paint paint = Paint();
+    if (!parade) {
+      final double colW = size.width / data.columns;
+      final double binH = size.height / data.lumaBins;
+      for (int c = 0; c < data.columns; c++) {
+        for (int b = 0; b < data.lumaBins; b++) {
+          final int v = data.lumaHist[c * data.lumaBins + b];
+          if (v <= 0) continue;
+          paint.color = Color.fromARGB(
+            v,
+            140,
+            255,
+            170,
+          );
+          canvas.drawRect(
+            Rect.fromLTWH(
+              c * colW,
+              size.height - (b + 1) * binH,
+              colW + 0.5,
+              binH + 0.5,
+            ),
+            paint,
+          );
+        }
+      }
+      return;
+    }
+    final List<(List<int>, Color)> channels = <(List<int>, Color)>[
+      (data.rHist, const Color(0xFFFF5252)),
+      (data.gHist, const Color(0xFF69F0AE)),
+      (data.bHist, const Color(0xFF448AFF)),
+    ];
+    final double sectionW = size.width / 3;
+    final double colW = sectionW / data.columns;
+    final double binH = size.height / data.channelBins;
+    for (int ch = 0; ch < 3; ch++) {
+      final (List<int>, Color) entry = channels[ch];
+      for (int c = 0; c < data.columns; c++) {
+        for (int b = 0; b < data.channelBins; b++) {
+          final int v = entry.$1[c * data.channelBins + b];
+          if (v <= 0) continue;
+          paint.color = entry.$2.withAlpha(v);
+          canvas.drawRect(
+            Rect.fromLTWH(
+              ch * sectionW + c * colW,
+              size.height - (b + 1) * binH,
+              colW + 0.5,
+              binH + 0.5,
+            ),
+            paint,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ScopesPainter oldDelegate) =>
+      oldDelegate.data != data || oldDelegate.parade != parade;
+}
+
+/// Draws the mask-blur region over the stage: the area outside
+/// the region dimmed, the region outlined in silver — an oval
+/// or a rectangle, matching the region's shape.
+class _MaskRegionPainter extends CustomPainter {
+  const _MaskRegionPainter(this.region);
+
+  final MaskBlurRegion region;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Rect rect = Rect.fromLTWH(
+      region.x * size.width,
+      region.y * size.height,
+      region.w * size.width,
+      region.h * size.height,
+    );
+    final Path regionPath = Path();
+    if (region.shape == 'oval') {
+      regionPath.addOval(rect);
+    } else {
+      regionPath.addRect(rect);
+    }
+    final Path dim = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(Offset.zero & size)
+      ..addPath(regionPath, Offset.zero);
+    canvas.drawPath(dim, Paint()..color = const Color(0x59000000));
+    canvas.drawPath(
+      regionPath,
+      Paint()
+        ..color = VydraColors.silver
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_MaskRegionPainter oldDelegate) =>
+      oldDelegate.region.signature != region.signature;
+}
+
 /// One labelled grade slider row (M3 Adjust panel): the
 /// parameter name, a −100..+100 slider in the trim rows'
 /// chrome styling, and the signed value. Long-pressing the
@@ -7776,6 +9399,7 @@ class _GradeSliderRow extends StatelessWidget {
     required this.onChanged,
     required this.onChangeEnd,
     required this.onReset,
+    this.min = -100,
   });
 
   final String label;
@@ -7783,6 +9407,10 @@ class _GradeSliderRow extends StatelessWidget {
   final ValueChanged<double> onChanged;
   final VoidCallback onChangeEnd;
   final VoidCallback onReset;
+
+  /// The slider's lower bound: −100 for the signed grade
+  /// parameters, 0 for the Effects amounts.
+  final int min;
 
   @override
   Widget build(BuildContext context) {
@@ -7818,7 +9446,7 @@ class _GradeSliderRow extends StatelessWidget {
             ),
             child: Slider(
               value: value.toDouble(),
-              min: -100,
+              min: min.toDouble(),
               max: 100,
               onChanged: onChanged,
               onChangeEnd: (_) => onChangeEnd(),
@@ -7828,7 +9456,7 @@ class _GradeSliderRow extends StatelessWidget {
         SizedBox(
           width: 36,
           child: Text(
-            value > 0 ? '+$value' : '$value',
+            (value > 0 && min < 0) ? '+$value' : '$value',
             textAlign: TextAlign.right,
             style: const TextStyle(
               fontSize: 12,
