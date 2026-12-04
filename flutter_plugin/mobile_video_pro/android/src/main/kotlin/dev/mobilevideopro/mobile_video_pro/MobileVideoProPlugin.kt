@@ -246,6 +246,9 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "compositeOverlays" -> compositeOverlays(call, result)
             "gradeVideo" -> gradeVideo(call, result)
             "motionBlurClip" -> motionBlurClip(call, result)
+            "processAudio" -> processAudio(call, result)
+            "analyzeBeats" -> analyzeBeats(call, result)
+            "blendAudio" -> blendAudio(call, result)
             "stabilizeClip" -> stabilizeClip(call, result)
             "analyzeScopes" -> analyzeScopes(call, result)
             "publishToGallery" -> publishToGallery(call.argument<String>("path"), result)
@@ -1448,6 +1451,155 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     result.error(
                         "grade_failed",
                         e.message ?: "The grade render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun processAudio(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val keepVideo = call.argument<Boolean>("keepVideo") ?: false
+        val operationId = call.argument<String>("operationId") ?: ""
+        @Suppress("UNCHECKED_CAST")
+        val specMap = call.argument<Map<String, Any?>>("spec")
+        if (sourcePath.isNullOrBlank() || startMs == null || endMs == null ||
+            specMap == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "processAudio needs sourcePath, startMs, endMs and spec.",
+                null
+            )
+            return
+        }
+        val envelope = ArrayList<Pair<Long, Double>>()
+        val rawEnv = specMap["envelope"] as? List<*>
+        if (rawEnv != null) {
+            for (e in rawEnv) {
+                val m = e as? Map<*, *> ?: continue
+                val tMs = (m["t"] as? Number)?.toLong() ?: continue
+                val db = (m["db"] as? Number)?.toDouble() ?: continue
+                envelope.add(Pair(tMs, db))
+            }
+        }
+        @Suppress("UNCHECKED_CAST")
+        val pump = specMap["beatPump"] as? Map<String, Any?>
+        val spec = NativeMediaEngine.AudioSpec(
+            volume = (specMap["volume"] as? Number)?.toDouble() ?: 1.0,
+            fadeInMs = (specMap["fadeInMs"] as? Number)?.toLong() ?: 0L,
+            fadeOutMs = (specMap["fadeOutMs"] as? Number)?.toLong() ?: 0L,
+            envelope = envelope,
+            pump = pump,
+            gridBpm = (specMap["gridBpm"] as? Number)?.toDouble(),
+            gridOffsetMs = (specMap["gridOffsetMs"] as? Number)?.toLong() ?: 0L,
+            normalize = specMap["normalize"] as? Boolean ?: false,
+            voiceEnhance = specMap["voiceEnhance"] as? Boolean ?: false
+        )
+        val signature = specMap.toString()
+        Thread {
+            try {
+                val outcome = nativeEngine.processAudio(
+                    sourcePath, startMs, endMs, keepVideo, spec, signature, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "durationMs" to outcome.durationMs,
+                            "hasVideo" to outcome.hasVideo,
+                            "normalizeGainDb" to outcome.normalizeGainDb
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "audio_process_failed",
+                        e.message ?: "The audio render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun analyzeBeats(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        if (sourcePath.isNullOrBlank()) {
+            result.error("invalid_arguments", "analyzeBeats needs sourcePath.", null)
+            return
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.analyzeBeats(sourcePath)
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "bpm" to outcome.bpm,
+                            "offsetMs" to outcome.offsetMs
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "beat_analysis_failed",
+                        e.message ?: "Beat analysis failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun blendAudio(call: MethodCall, result: MethodChannel.Result) {
+        val sourceA = call.argument<String>("sourceA")
+        val sourceB = call.argument<String>("sourceB")
+        val beats = call.argument<Number>("beats")?.toInt()
+        val tempoMatch = call.argument<Boolean>("tempoMatch") ?: false
+        val aVolume = call.argument<Number>("aVolume")?.toDouble() ?: 1.0
+        val bVolume = call.argument<Number>("bVolume")?.toDouble() ?: 1.0
+        val operationId = call.argument<String>("operationId") ?: ""
+        if (sourceA.isNullOrBlank() || sourceB.isNullOrBlank() || beats == null) {
+            result.error(
+                "invalid_arguments",
+                "blendAudio needs sourceA, sourceB and beats.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.blendAudio(
+                    sourceA, sourceB, beats, tempoMatch, aVolume, bVolume, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "durationMs" to outcome.durationMs,
+                            "bpmA" to outcome.bpmA,
+                            "bpmB" to outcome.bpmB,
+                            "tempoMatched" to outcome.tempoMatched,
+                            "note" to outcome.note
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "blend_failed",
+                        e.message ?: "The DJ blend failed.",
                         null
                     )
                 }

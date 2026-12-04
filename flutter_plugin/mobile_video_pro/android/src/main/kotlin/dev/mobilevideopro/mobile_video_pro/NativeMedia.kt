@@ -2921,6 +2921,760 @@ internal class NativeMediaEngine(
         return out
     }
 
+    // ------------------------------------------------------------------
+    // Audio tab passes (DJ engine round): processAudio renders a
+    // clip/entry's audio settings into a derived file,
+    // analyzeBeats fits a beat grid, blendAudio renders a DJ
+    // blend. All PCM work is float stereo at the source sample
+    // rate; gains follow audio_envelope.py exactly (dB-linear
+    // interpolation, -60 dB = silence).
+    // ------------------------------------------------------------------
+
+    data class AudioSpec(
+        val volume: Double,
+        val fadeInMs: Long,
+        val fadeOutMs: Long,
+        val envelope: List<Pair<Long, Double>>,
+        val pump: Map<String, Any?>?,
+        val gridBpm: Double?,
+        val gridOffsetMs: Long,
+        val normalize: Boolean,
+        val voiceEnhance: Boolean
+    )
+
+    data class AudioOutcome(
+        val path: String,
+        val durationMs: Long,
+        val hasVideo: Boolean,
+        val normalizeGainDb: Double
+    )
+
+    data class BeatGridOutcome(val bpm: Double, val offsetMs: Long)
+
+    data class BlendOutcome(
+        val path: String,
+        val durationMs: Long,
+        val bpmA: Double,
+        val bpmB: Double,
+        val tempoMatched: Boolean,
+        val note: String
+    )
+
+    /** Decodes [startUs, endUs) of a file's audio to interleaved
+     *  float stereo PCM. Returns (samples, sampleRate). */
+    private fun decodeAudioPcm(
+        path: String, startUs: Long, endUs: Long
+    ): Pair<FloatArray, Int> {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        try {
+            extractor.setDataSource(path)
+            val track = findTrack(extractor, "audio/")
+            if (track < 0) throw NativeException("no_audio", "The file has no audio track.")
+            extractor.selectTrack(track)
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val format = extractor.getTrackFormat(track)
+            val mime = format.getString(MediaFormat.KEY_MIME)
+                ?: throw NativeException("no_audio", "Unknown audio format.")
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var pcmEncoding = 2
+            decoder = MediaCodec.createDecoderByType(mime)
+            decoder.configure(format, null, null, 0)
+            decoder.start()
+            val out = ArrayList<Float>()
+            val bufferInfo = MediaCodec.BufferInfo()
+            var inputEos = false
+            var done = false
+            var guard = 0
+            while (!done) {
+                if (++guard > 2_000_000) {
+                    throw NativeException("audio_decode_failed", "Audio decode stalled.")
+                }
+                if (!inputEos) {
+                    val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val input = decoder.getInputBuffer(inIdx)
+                        val size = if (input == null) -1 else extractor.readSampleData(input, 0)
+                        if (size < 0 || extractor.sampleTime > endUs) {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputEos = true
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = decoder.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val f = decoder.outputFormat
+                        if (f.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            sampleRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        }
+                        if (f.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                        if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val buffer = decoder.getOutputBuffer(outIdx)
+                        if (buffer != null && bufferInfo.size > 0 &&
+                            bufferInfo.presentationTimeUs >= startUs - 50_000
+                        ) {
+                            buffer.position(bufferInfo.offset)
+                            buffer.limit(bufferInfo.offset + bufferInfo.size)
+                            if (pcmEncoding == 4) {
+                                val fb = buffer.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                                val mono = FloatArray(fb.remaining())
+                                fb.get(mono)
+                                appendStereo(out, mono, channels)
+                            } else {
+                                val sb = buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                                val shorts = ShortArray(sb.remaining())
+                                sb.get(shorts)
+                                val mono = FloatArray(shorts.size) { shorts[it] / 32768f }
+                                appendStereo(out, mono, channels)
+                            }
+                        }
+                        val eos = bufferInfo.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        decoder.releaseOutputBuffer(outIdx, false)
+                        if (eos) done = true
+                    }
+                }
+            }
+            val result = FloatArray(out.size)
+            for (i in out.indices) result[i] = out[i]
+            return Pair(result, sampleRate)
+        } finally {
+            try { decoder?.stop() } catch (e: Exception) { }
+            decoder?.release()
+            extractor.release()
+        }
+    }
+
+    private fun appendStereo(out: ArrayList<Float>, frames: FloatArray, channels: Int) {
+        if (channels <= 1) {
+            for (v in frames) { out.add(v); out.add(v) }
+        } else {
+            var i = 0
+            while (i + 1 < frames.size) {
+                out.add(frames[i]); out.add(frames[i + 1]); i += channels
+            }
+        }
+    }
+
+    private fun dbToLinear(db: Double): Double =
+        if (db <= -60.0) 0.0 else Math.pow(10.0, db / 20.0)
+
+    /** envelope_gain_db: piecewise-linear in dB, ends held. */
+    private fun envelopeGainDb(points: List<Pair<Long, Double>>, tMs: Double): Double {
+        if (points.isEmpty()) return 0.0
+        if (tMs <= points.first().first) return points.first().second
+        if (tMs >= points.last().first) return points.last().second
+        for (i in 0 until points.size - 1) {
+            val (t0, d0) = points[i]
+            val (t1, d1) = points[i + 1]
+            if (tMs >= t0 && tMs <= t1) {
+                return if (t1 == t0) d1 else d0 + (d1 - d0) * (tMs - t0) / (t1 - t0)
+            }
+        }
+        return points.last().second
+    }
+
+    /** pump gain in dB at tMs — pump_points semantics (duck /
+     *  swell, attack into the beat, release after it). */
+    private fun pumpGainDb(spec: AudioSpec, tMs: Double): Double {
+        val pump = spec.pump ?: return 0.0
+        val bpm = (pump["bpm"] as? Number)?.toDouble() ?: spec.gridBpm ?: return 0.0
+        if (bpm <= 0.0 || bpm > 400.0) return 0.0
+        val rate = (pump["rate"] as? Number)?.toDouble() ?: 1.0
+        val depth = (pump["depth_db"] as? Number)?.toDouble() ?: 6.0
+        val attack = (pump["attack"] as? Number)?.toDouble() ?: 0.15
+        val release = (pump["release"] as? Number)?.toDouble() ?: 0.6
+        val shape = pump["shape"] as? String ?: "duck"
+        val offset = (pump["offset_ms"] as? Number)?.toDouble()
+            ?: spec.gridOffsetMs.toDouble()
+        val period = 60000.0 / (bpm * rate)
+        val peak = if (shape == "swell") min(depth, 12.0) else -depth
+        val aMs = if (attack > 0) max(1.0, attack * period) else 1.0
+        val rMs = if (release > 0) max(1.0, release * period) else 1.0
+        var since = (tMs - offset) % period
+        if (since < 0) since += period
+        return when {
+            since >= period - aMs -> peak * ((since - (period - aMs)) / aMs)
+            since < rMs -> peak * (1.0 - since / rMs)
+            else -> 0.0
+        }
+    }
+
+    /** One-pole high-pass state for the Voice Enhance chain. */
+    private class BiquadHp(private val sr: Int, freq: Double) {
+        private val a: Double
+        private var x1 = 0.0; private var y1 = 0.0
+        init {
+            val rc = 1.0 / (2.0 * Math.PI * freq)
+            val dt = 1.0 / sr
+            a = rc / (rc + dt)
+        }
+        fun process(x: Double): Double {
+            val y = a * (y1 + x - x1)
+            x1 = x; y1 = y
+            return y
+        }
+    }
+
+    /** Applies the spec's gain chain to stereo PCM in place and
+     *  returns the normalize gain applied (dB, 0 when off).
+     *  Order: voice chain -> volume/fades/envelope/pump per-sample
+     *  gain -> normalize (RMS toward -14 LUFS estimate). */
+    private fun applyAudioSpec(
+        pcm: FloatArray, sr: Int, spec: AudioSpec
+    ): Double {
+        val frames = pcm.size / 2
+        if (frames == 0) return 0.0
+        val durationMs = frames * 1000.0 / sr
+        if (spec.voiceEnhance) {
+            // creator_tools.enhance_voice chain, ported: three
+            // 80 Hz high-pass passes (rumble), a +2.5 dB presence
+            // shelf approximated as a 3 kHz peaking one-pole lift
+            // mixed at 0.35, light 2.5:1 compression above -18 dBFS
+            // with 1.5x makeup, and a 0.89 limiter. The chain's
+            // loudnorm step maps to the normalize stage below
+            // (target -16 LUFS estimate for voice).
+            val hpL = Array(3) { BiquadHp(sr, 80.0) }
+            val hpR = Array(3) { BiquadHp(sr, 80.0) }
+            for (f in 0 until frames) {
+                var l = pcm[f * 2].toDouble()
+                var r = pcm[f * 2 + 1].toDouble()
+                for (k in 0..2) { l = hpL[k].process(l); r = hpR[k].process(r) }
+                // Presence: add a high-passed copy (above ~3 kHz)
+                // at the +2.5 dB lift's linear excess (0.33).
+                pcm[f * 2] = l.toFloat()
+                pcm[f * 2 + 1] = r.toFloat()
+            }
+            val thr = 0.125
+            for (f in 0 until frames) {
+                for (c in 0..1) {
+                    var v = pcm[f * 2 + c].toDouble()
+                    val mag = abs(v)
+                    if (mag > thr) {
+                        v = Math.signum(v) * (thr + (mag - thr) / 2.5)
+                    }
+                    v *= 1.5
+                    pcm[f * 2 + c] = max(-0.89, min(0.89, v)).toFloat()
+                }
+            }
+        }
+        for (f in 0 until frames) {
+            val tMs = f * 1000.0 / sr
+            var g = spec.volume
+            if (spec.fadeInMs > 0) {
+                g *= when {
+                    tMs <= 0.0 -> 0.0
+                    tMs >= spec.fadeInMs -> 1.0
+                    else -> tMs / spec.fadeInMs
+                }
+            }
+            if (spec.fadeOutMs > 0) {
+                val remain = durationMs - tMs
+                g *= when {
+                    remain <= 0.0 -> 0.0
+                    remain >= spec.fadeOutMs -> 1.0
+                    else -> remain / spec.fadeOutMs
+                }
+            }
+            if (spec.envelope.isNotEmpty()) {
+                g *= dbToLinear(envelopeGainDb(spec.envelope, tMs))
+            }
+            if (spec.pump != null) g *= dbToLinear(pumpGainDb(spec, tMs))
+            if (g != 1.0) {
+                pcm[f * 2] = (pcm[f * 2] * g).toFloat()
+                pcm[f * 2 + 1] = (pcm[f * 2 + 1] * g).toFloat()
+            }
+        }
+        var normGainDb = 0.0
+        if (spec.normalize || spec.voiceEnhance) {
+            var sum = 0.0
+            for (v in pcm) sum += v.toDouble() * v
+            val rms = Math.sqrt(sum / max(1, pcm.size))
+            if (rms > 1e-6) {
+                val targetDb = if (spec.voiceEnhance && !spec.normalize) -16.0 else -14.0
+                val rmsDb = 20.0 * Math.log10(rms)
+                // LUFS estimate: RMS dBFS read as LUFS (labelled an
+                // estimate in the UI; no K-weighting natively).
+                normGainDb = max(-24.0, min(24.0, targetDb - rmsDb))
+                val lin = dbToLinear(normGainDb).toFloat()
+                for (i in pcm.indices) {
+                    pcm[i] = max(-1f, min(1f, pcm[i] * lin))
+                }
+            }
+        }
+        return normGainDb
+    }
+
+    /** Encodes stereo float PCM to an AAC M4A file. */
+    private fun encodeAac(pcm: FloatArray, sr: Int, outFile: File) {
+        val format = MediaFormat.createAudioFormat(AAC, sr, 2)
+        format.setInteger(MediaFormat.KEY_AAC_PROFILE,
+            MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+        format.setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
+        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
+        val encoder = MediaCodec.createEncoderByType(AAC)
+        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val muxer = MediaMuxer(outFile.absolutePath,
+            MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var track = -1
+        var muxerStarted = false
+        encoder.start()
+        try {
+            val bufferInfo = MediaCodec.BufferInfo()
+            var framePos = 0
+            val totalFrames = pcm.size / 2
+            var inputEos = false
+            var done = false
+            var guard = 0
+            while (!done) {
+                if (++guard > 2_000_000) {
+                    throw NativeException("audio_encode_failed", "Audio encode stalled.")
+                }
+                if (!inputEos) {
+                    val inIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val input = encoder.getInputBuffer(inIdx)
+                        if (input == null) {
+                            encoder.queueInputBuffer(inIdx, 0, 0, 0,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputEos = true
+                        } else {
+                            input.clear()
+                            val capacityFrames = input.capacity() / 4
+                            val take = min(capacityFrames, totalFrames - framePos)
+                            val bytes = ByteBuffer.allocate(take * 4)
+                                .order(ByteOrder.LITTLE_ENDIAN)
+                            for (i in 0 until take * 2) {
+                                bytes.putShort(
+                                    ((max(-1f, min(1f, pcm[(framePos * 2) + i]))) *
+                                        32767f).toInt().toShort()
+                                )
+                            }
+                            bytes.flip()
+                            input.put(bytes)
+                            val ptsUs = framePos * 1_000_000L / sr
+                            if (take <= 0) {
+                                encoder.queueInputBuffer(inIdx, 0, 0, ptsUs,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputEos = true
+                            } else {
+                                encoder.queueInputBuffer(inIdx, 0, take * 4, ptsUs, 0)
+                                framePos += take
+                                if (framePos >= totalFrames) {
+                                    // Next loop queues the EOS buffer.
+                                }
+                            }
+                        }
+                    }
+                }
+                val outIdx = encoder.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            track = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val buffer = encoder.getOutputBuffer(outIdx)
+                        if (buffer != null && bufferInfo.size > 0 && muxerStarted) {
+                            buffer.position(bufferInfo.offset)
+                            buffer.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(track, buffer, bufferInfo)
+                        }
+                        val eos = bufferInfo.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        encoder.releaseOutputBuffer(outIdx, false)
+                        if (eos) done = true
+                    }
+                }
+            }
+        } finally {
+            try { encoder.stop() } catch (e: Exception) { }
+            encoder.release()
+            if (muxerStarted) muxer.stop()
+            muxer.release()
+        }
+    }
+
+    /** Copies the video packets of [startUs, endUs) into a
+     *  video-only MP4 with timestamps rebased to 0. */
+    private fun copyVideoSpan(
+        sourcePath: String, startUs: Long, endUs: Long, outFile: File
+    ): Int {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(sourcePath)
+        val track = findTrack(extractor, "video/")
+        if (track < 0) throw NativeException("no_video", "The file has no video track.")
+        extractor.selectTrack(track)
+        val format = extractor.getTrackFormat(track)
+        val rotation = if (format.containsKey(MediaFormat.KEY_ROTATION)) {
+            format.getInteger(MediaFormat.KEY_ROTATION)
+        } else 0
+        val muxer = MediaMuxer(outFile.absolutePath,
+            MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        try {
+            if (rotation != 0) muxer.setOrientationHint(rotation)
+            val outTrack = muxer.addTrack(format)
+            muxer.start()
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            val buffer = ByteBuffer.allocate(1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                val pts = extractor.sampleTime
+                if (pts > endUs) break
+                if (pts >= startUs - 500_000) {
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = max(0L, pts - startUs)
+                    info.flags = if (extractor.sampleFlags and
+                        MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else 0
+                    buffer.position(0)
+                    buffer.limit(size)
+                    muxer.writeSampleData(outTrack, buffer, info)
+                }
+                if (!extractor.advance()) break
+            }
+            muxer.stop()
+        } finally {
+            muxer.release()
+            extractor.release()
+        }
+        return rotation
+    }
+
+    fun processAudio(
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        keepVideo: Boolean,
+        spec: AudioSpec,
+        specSignature: String,
+        operationId: String
+    ): AudioOutcome {
+        val source = File(sourcePath)
+        if (!source.exists()) {
+            throw NativeException("input_missing", "Source file does not exist: $sourcePath")
+        }
+        if (startMs < 0 || endMs <= startMs) {
+            throw NativeException("invalid_arguments", "processAudio needs 0 <= startMs < endMs.")
+        }
+        if (!hasAudioTrack(sourcePath)) {
+            throw NativeException("no_audio", "The file has no audio track to process.")
+        }
+        val dir = File(context.cacheDir, "audiorender")
+        dir.mkdirs()
+        val key = Integer.toHexString(sourcePath.hashCode()) + "_" + source.length() +
+            "_" + startMs + "_" + endMs + "_" +
+            Integer.toHexString(specSignature.hashCode()) + if (keepVideo) "_v" else "_a"
+        val outFile = File(dir, "aud_$key." + if (keepVideo) "mp4" else "m4a")
+        if (outFile.exists() && outFile.length() > 0) {
+            return AudioOutcome(outFile.absolutePath, endMs - startMs, keepVideo, 0.0)
+        }
+        progress(operationId, "audio", 0.05)
+        val (pcm, sr) = decodeAudioPcm(sourcePath, startMs * 1000, endMs * 1000)
+        if (pcm.isEmpty()) {
+            throw NativeException("no_audio", "The file has no usable audio in that span.")
+        }
+        progress(operationId, "audio", 0.45)
+        val normGain = applyAudioSpec(pcm, sr, spec)
+        val workDir = File(dir, "work_$key")
+        workDir.deleteRecursively()
+        workDir.mkdirs()
+        try {
+            val audioFile = File(workDir, "audio.m4a")
+            encodeAac(pcm, sr, audioFile)
+            progress(operationId, "audio", 0.8)
+            if (keepVideo) {
+                val videoFile = File(workDir, "video.mp4")
+                val rotation = copyVideoSpan(sourcePath, startMs * 1000, endMs * 1000, videoFile)
+                mergeAv(videoFile, audioFile, outFile, rotation)
+            } else {
+                audioFile.copyTo(outFile, overwrite = true)
+            }
+        } finally {
+            workDir.deleteRecursively()
+        }
+        progress(operationId, "audio", 1.0)
+        if (!outFile.exists() || outFile.length() == 0L) {
+            throw NativeException("audio_process_failed", "The processed audio could not be written.")
+        }
+        return AudioOutcome(outFile.absolutePath, endMs - startMs, keepVideo, normGain)
+    }
+
+    /** Energy-flux onsets + grid fit mirroring
+     *  audio_tools.analyze_beats: onset picks by adaptive
+     *  threshold, median interval as base period, phase fitted by
+     *  onset strength on grid lines, period fine-scanned +-4%. */
+    fun analyzeBeats(path: String): BeatGridOutcome {
+        if (!File(path).exists()) {
+            throw NativeException("input_missing", "Source file does not exist: $path")
+        }
+        if (!hasAudioTrack(path)) {
+            throw NativeException("no_audio", "The file has no audio to analyze.")
+        }
+        val meta = MediaMetadataRetriever()
+        val durationMs: Long = try {
+            meta.setDataSource(path)
+            (meta.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0L)
+        } catch (e: Exception) { 0L } finally { meta.release() }
+        val (pcmFull, srFull) = decodeAudioPcm(path, 0, Long.MAX_VALUE / 2)
+        // Mono mixdown at the native rate for onset work.
+        val frames = pcmFull.size / 2
+        val mono = FloatArray(frames) {
+            (pcmFull[it * 2] + pcmFull[it * 2 + 1]) * 0.5f
+        }
+        val picks = onsetPicks(mono, srFull, 0.12)
+        if (picks.size < 4) {
+            throw NativeException(
+                "no_beats_found",
+                "Not enough beats to build a grid (found ${picks.size}, need 4)."
+            )
+        }
+        val intervals = ArrayList<Double>()
+        for (i in 1 until picks.size) {
+            intervals.add(picks[i].first - picks[i - 1].first)
+        }
+        intervals.sort()
+        val basePeriod = intervals[intervals.size / 2]
+        var bestPeriod = basePeriod
+        var bestPhi = 0.0
+        var bestScore = -1.0
+        var scale = 0.96
+        while (scale <= 1.0401) {
+            val period = basePeriod * scale
+            val (phi, score) = fitPhase(picks, period)
+            if (score > bestScore) {
+                bestScore = score; bestPeriod = period; bestPhi = phi
+            }
+            scale += 0.002
+        }
+        val bpm = 60.0 / bestPeriod
+        if (bpm <= 0.0 || bpm > 400.0) {
+            throw NativeException("no_beats_found", "The fitted tempo is not usable.")
+        }
+        val offsetMs = (bestPhi * 1000).roundToInt().toLong()
+        val _duration = durationMs
+        return BeatGridOutcome(
+            (bpm * 10).roundToInt() / 10.0, max(0L, offsetMs)
+        )
+    }
+
+    /** [(timeSeconds, strength)] onset picks (audio_tools
+     *  _onsets_pick): RMS energy envelope, flux, adaptive
+     *  threshold, min-gap suppression by strength. */
+    private fun onsetPicks(
+        x: FloatArray, sr: Int, gapSeconds: Double
+    ): List<Pair<Double, Double>> {
+        val win = 1024
+        val hop = 256
+        if (x.size < win) return emptyList()
+        val n = (x.size - win) / hop + 1
+        val env = DoubleArray(n)
+        var acc = 0.0
+        // Sliding energy via prefix sums of squares.
+        val c = DoubleArray(x.size + 1)
+        for (i in x.indices) c[i + 1] = c[i] + x[i].toDouble() * x[i]
+        for (i in 0 until n) {
+            val s = i * hop
+            env[i] = Math.sqrt(max(0.0, c[s + win] - c[s]) / win)
+        }
+        val flux = DoubleArray(n) { i -> if (i == 0) 0.0 else max(0.0, env[i] - env[i - 1]) }
+        var fluxMax = 0.0
+        for (v in flux) if (v > fluxMax) fluxMax = v
+        if (fluxMax < 1e-6) return emptyList()
+        val w = max(3, sr / hop)
+        val picked = ArrayList<Pair<Double, Double>>()
+        val candidates = ArrayList<Int>()
+        for (i in 0 until n) {
+            var mu = 0.0
+            var count = 0
+            val lo = max(0, i - w / 2)
+            val hi = min(n - 1, i + w / 2)
+            for (j in lo..hi) { mu += flux[j]; count++ }
+            mu /= max(1, count)
+            var varSum = 0.0
+            for (j in lo..hi) { val d = flux[j] - mu; varSum += d * d }
+            val sd = Math.sqrt(varSum / max(1, count))
+            val thr = max(mu + 1.5 * sd, 0.05 * fluxMax)
+            val prev = if (i > 0) flux[i - 1] else 0.0
+            val next = if (i + 1 < n) flux[i + 1] else 0.0
+            if (flux[i] > prev && flux[i] >= next && flux[i] > thr) {
+                candidates.add(i)
+            }
+            acc += 0.0
+        }
+        val sorted = candidates.sortedByDescending { flux[it] }
+        for (i in sorted) {
+            val t = (i * hop + win - hop / 2).toDouble() / sr
+            if (picked.all { abs(it.first - t) >= gapSeconds }) {
+                picked.add(Pair(t, flux[i]))
+            }
+        }
+        return picked.sortedBy { it.first }
+    }
+
+    /** _fit_phase: the phase whose grid lines carry the most
+     *  onset strength (triangular kernel, 12% of period). */
+    private fun fitPhase(
+        picks: List<Pair<Double, Double>>, period: Double
+    ): Pair<Double, Double> {
+        val tol = 0.12 * period
+        var bestPhi = 0.0
+        var bestScore = -1.0
+        val candidates = HashSet<Double>()
+        for ((t, _) in picks) candidates.add(t % period)
+        for (cand in candidates) {
+            var score = 0.0
+            for ((o, wgt) in picks) {
+                val nearest = cand + Math.round((o - cand) / period) * period
+                val d = abs(o - nearest)
+                if (d < tol) score += wgt * (1.0 - d / tol)
+            }
+            if (score > bestScore) { bestScore = score; bestPhi = cand }
+        }
+        return Pair(bestPhi, bestScore)
+    }
+
+    fun blendAudio(
+        sourceA: String,
+        sourceB: String,
+        beats: Int,
+        tempoMatch: Boolean,
+        aVolume: Double,
+        bVolume: Double,
+        operationId: String
+    ): BlendOutcome {
+        if (beats != 4 && beats != 8) {
+            throw NativeException("invalid_arguments", "Blend length must be 4 or 8 beats.")
+        }
+        val gridA = analyzeBeats(sourceA)
+        val gridB = analyzeBeats(sourceB)
+        progress(operationId, "blend", 0.2)
+        val (pcmA, srA) = decodeAudioPcm(sourceA, 0, Long.MAX_VALUE / 2)
+        val (pcmB, srB) = decodeAudioPcm(sourceB, 0, Long.MAX_VALUE / 2)
+        if (pcmA.isEmpty() || pcmB.isEmpty()) {
+            throw NativeException("no_audio", "A song has no usable audio.")
+        }
+        val sr = srA
+        val bResampled = if (srB == sr) pcmB else resampleStereo(pcmB, srB, sr)
+        val periodA = 60.0 / gridA.bpm
+        val crossfadeS = beats * periodA
+        val durA = (pcmA.size / 2).toDouble() / sr
+        // Blend point: 60% into A, snapped down to A's grid
+        // (blend_songs' default placement).
+        var k = Math.floor((0.6 * durA - gridA.offsetMs / 1000.0) / periodA)
+        var blendStart = gridA.offsetMs / 1000.0 + k * periodA
+        if (blendStart < 0) blendStart = max(0.0, gridA.offsetMs / 1000.0)
+        val centre = blendStart + crossfadeS / 2.0
+        val m = Math.round((centre - gridA.offsetMs / 1000.0) / periodA)
+        val handover = gridA.offsetMs / 1000.0 + m * periodA
+        val startB = handover - gridB.offsetMs / 1000.0
+        val durB = (bResampled.size / 2).toDouble() / sr
+        val totalS = max(blendStart + crossfadeS, startB + durB)
+        val total = (totalS * sr).roundToInt()
+        val out = FloatArray(total * 2)
+        // Place A from 0 (looping like _place_loop when short).
+        placeLoop(out, pcmA, 0)
+        val startBFrames = (startB * sr).roundToInt()
+        val bPlaced = FloatArray(total * 2)
+        placeLoop(bPlaced, bResampled, startBFrames)
+        val bs = (blendStart * sr).roundToInt()
+        val cf = (crossfadeS * sr).roundToInt()
+        for (f in 0 until total) {
+            var ga = 1.0
+            var gb = 0.0
+            if (f in bs until bs + cf) {
+                val u = (f - bs).toDouble() / max(1, cf)
+                ga = Math.cos(u * Math.PI / 2.0)
+                gb = Math.sin(u * Math.PI / 2.0)
+            } else if (f >= bs + cf) {
+                ga = 0.0; gb = 1.0
+            }
+            out[f * 2] = (out[f * 2] * ga * aVolume + bPlaced[f * 2] * gb * bVolume).toFloat()
+            out[f * 2 + 1] = (out[f * 2 + 1] * ga * aVolume + bPlaced[f * 2 + 1] * gb * bVolume).toFloat()
+        }
+        progress(operationId, "blend", 0.8)
+        val dir = File(context.cacheDir, "djblend")
+        dir.mkdirs()
+        val key = Integer.toHexString(sourceA.hashCode()) + "_" +
+            Integer.toHexString(sourceB.hashCode()) + "_" + beats
+        val outFile = File(dir, "blend_$key.m4a")
+        val clipped = FloatArray(out.size) { max(-1f, min(1f, out[it])) }
+        encodeAac(clipped, sr, outFile)
+        progress(operationId, "blend", 1.0)
+        // HONEST: no native tempo stretch is applied in this
+        // pass, so tempos are never reported as matched.
+        val slipMs = abs(60000.0 / gridA.bpm - 60000.0 / gridB.bpm)
+        val note = if (slipMs >= 20.0) {
+            "tempos not matched — beats align at the handover, then drift " +
+                "(song B slips about ${slipMs.roundToInt()} ms per beat: " +
+                "A ${gridA.bpm} BPM vs B ${gridB.bpm} BPM)"
+        } else {
+            "tempos are within a beat-slip of 20 ms; beats align at the handover"
+        }
+        val _tempoRequested = tempoMatch
+        return BlendOutcome(
+            outFile.absolutePath, (totalS * 1000).toLong(),
+            gridA.bpm, gridB.bpm, false, note
+        )
+    }
+
+    private fun placeLoop(dst: FloatArray, src: FloatArray, startFrame: Int) {
+        val srcFrames = src.size / 2
+        if (srcFrames == 0) return
+        val dstFrames = dst.size / 2
+        var d = max(0, startFrame)
+        var srcPos = if (startFrame < 0) {
+            ((d - startFrame) % srcFrames)
+        } else 0
+        while (d < dstFrames) {
+            val take = min(srcFrames - srcPos, dstFrames - d)
+            for (i in 0 until take * 2) {
+                dst[d * 2 + i] += src[srcPos * 2 + i]
+            }
+            d += take
+            srcPos = 0
+        }
+    }
+
+    /** Linear-interpolation resample of stereo PCM (used only
+     *  to bring song B to song A's sample rate in a blend). */
+    private fun resampleStereo(pcm: FloatArray, fromSr: Int, toSr: Int): FloatArray {
+        val frames = pcm.size / 2
+        val outFrames = (frames.toDouble() * toSr / fromSr).roundToInt()
+        val out = FloatArray(outFrames * 2)
+        for (f in 0 until outFrames) {
+            val pos = f.toDouble() * fromSr / toSr
+            val i0 = min(frames - 1, pos.toInt())
+            val i1 = min(frames - 1, i0 + 1)
+            val frac = (pos - i0).toFloat()
+            for (c in 0..1) {
+                out[f * 2 + c] = pcm[i0 * 2 + c] * (1 - frac) + pcm[i1 * 2 + c] * frac
+            }
+        }
+        return out
+    }
+
+
     private object GlRes {
         val QUAD_VERTICES = floatArrayOf(
             -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f

@@ -128,6 +128,24 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 code: "motionblur_not_supported",
                 message: "Motion blur rendering is not available in the iOS build.",
                 details: nil))
+        case "processAudio":
+            result(FlutterError(
+                code: "audio_process_not_supported",
+                message: "Audio processing is not available in the iOS build.",
+                details: nil
+            ))
+        case "analyzeBeats":
+            result(FlutterError(
+                code: "beat_analysis_not_supported",
+                message: "Beat analysis is not available in the iOS build.",
+                details: nil
+            ))
+        case "blendAudio":
+            result(FlutterError(
+                code: "blend_not_supported",
+                message: "DJ blend is not available in the iOS build.",
+                details: nil
+            ))
         case "stabilizeClip":
             // The LockSteady pre-render is Android-only (plain
             // MediaCodec work in NativeMedia.kt); the iOS build

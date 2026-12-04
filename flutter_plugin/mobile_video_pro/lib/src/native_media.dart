@@ -36,6 +36,15 @@ import 'grade.dart';
 class MobileVideoNative {
   static const _methods = MethodChannel('mobile_video_pro/export');
 
+  /// Raw channel access for the top-level audio helpers in this
+  /// file (processAudio / analyzeBeats / blendAudio).
+  static Future<Object?> invokeRaw(
+    String method,
+    Map<String, Object?> arguments,
+  ) {
+    return _methods.invokeMethod<Object?>(method, arguments);
+  }
+
   /// Renders the span [startMs, endMs) of the video at
   /// [sourcePath] BACKWARDS into a new MP4 and returns its
   /// description. The output lives in the app's cache directory
@@ -314,4 +323,202 @@ class CompositeOverlay {
     'width': width,
     'height': height,
   };
+}
+
+/// The audio settings one `processAudio` render bakes, in the
+/// engine's key form (see the app's AudioSettings): static
+/// [volume] 0..2, edge fades in ms, the volume envelope as
+/// {t, db} points, an optional beat pump map, the project
+/// normalize flag, and the Voice Enhance preset flag. The native
+/// pass applies them in order: voice chain (when [voiceEnhance])
+/// -> volume -> fades -> envelope -> pump -> normalize.
+class AudioProcessSpec {
+  const AudioProcessSpec({
+    this.volume = 1.0,
+    this.fadeInMs = 0,
+    this.fadeOutMs = 0,
+    this.envelope = const <Map<String, Object?>>[],
+    this.beatPump,
+    this.gridBpm,
+    this.gridOffsetMs = 0,
+    this.normalize = false,
+    this.voiceEnhance = false,
+  });
+
+  final double volume;
+  final int fadeInMs;
+  final int fadeOutMs;
+  final List<Map<String, Object?>> envelope;
+  final Map<String, Object?>? beatPump;
+  final double? gridBpm;
+  final int gridOffsetMs;
+  final bool normalize;
+  final bool voiceEnhance;
+
+  Map<String, Object?> toMap() {
+    return <String, Object?>{
+      'volume': volume,
+      'fadeInMs': fadeInMs,
+      'fadeOutMs': fadeOutMs,
+      'envelope': envelope,
+      if (beatPump != null) 'beatPump': beatPump,
+      if (gridBpm != null) 'gridBpm': gridBpm,
+      'gridOffsetMs': gridOffsetMs,
+      'normalize': normalize,
+      'voiceEnhance': voiceEnhance,
+    };
+  }
+
+  /// A stable signature of the spec, mirroring the app model's
+  /// signature so cache keys agree across the channel.
+  String get signature {
+    final StringBuffer b = StringBuffer()
+      ..write('v=${volume.toStringAsFixed(3)};fi=$fadeInMs;fo=$fadeOutMs;env=');
+    for (final Map<String, Object?> pt in envelope) {
+      b.write('${pt['t']}:${(pt['db'] as num?)?.toStringAsFixed(2)},');
+    }
+    b.write(';pump=$beatPump;norm=$normalize;voice=$voiceEnhance');
+    return b.toString();
+  }
+}
+
+/// The result of a `processAudio` render: the derived file and
+/// whether it carries video (V1 clip renders do; A-track entry
+/// renders are audio-only M4A files).
+class AudioRenderResult {
+  const AudioRenderResult({
+    required this.path,
+    required this.durationMs,
+    required this.hasVideo,
+    required this.normalizeGainDb,
+  });
+  final String path;
+  final int durationMs;
+  final bool hasVideo;
+  final double normalizeGainDb;
+}
+
+/// A fitted beat grid from `analyzeBeats`.
+class BeatGridResult {
+  const BeatGridResult({required this.bpm, required this.offsetMs});
+  final double bpm;
+  final int offsetMs;
+}
+
+/// The result of a `blendAudio` DJ blend render.
+class BlendResult {
+  const BlendResult({
+    required this.path,
+    required this.durationMs,
+    required this.bpmA,
+    required this.bpmB,
+    required this.tempoMatched,
+    required this.note,
+  });
+  final String path;
+  final int durationMs;
+  final double bpmA;
+  final double bpmB;
+  final bool tempoMatched;
+  final String note;
+}
+
+/// Renders the span [startMs, endMs) of [sourcePath] with its
+/// audio processed by [spec] into a derived file and returns its
+/// description. When [keepVideo] is true the output is a full
+/// MP4 (video carried through, re-encoded like the other
+/// pre-renders); otherwise an audio-only M4A. The output lives
+/// in the app cache (`audiorender/`), keyed by source + span +
+/// spec signature, so re-applying the same settings is a cache
+/// hit. Progress phase: 'audio'. iOS refuses with
+/// `audio_process_not_supported`.
+Future<AudioRenderResult> processAudioClip({
+  required String sourcePath,
+  required int startMs,
+  required int endMs,
+  required AudioProcessSpec spec,
+  required bool keepVideo,
+  required String operationId,
+}) async {
+  final Object? raw = await MobileVideoNative.invokeRaw(
+    'processAudio',
+    <String, Object?>{
+      'sourcePath': sourcePath,
+      'startMs': startMs,
+      'endMs': endMs,
+      'keepVideo': keepVideo,
+      'operationId': operationId,
+      'spec': spec.toMap(),
+    },
+  );
+  if (raw is! Map) throw StateError('Native audio render returned no result.');
+  final Map<Object?, Object?> result = raw;
+  return AudioRenderResult(
+    path: result['path'] as String? ?? '',
+    durationMs: (result['durationMs'] as num?)?.toInt() ?? 0,
+    hasVideo: result['hasVideo'] as bool? ?? false,
+    normalizeGainDb: (result['normalizeGainDb'] as num?)?.toDouble() ?? 0.0,
+  );
+}
+
+/// Fits a beat grid to [sourcePath]'s audio natively (energy-flux
+/// onsets + grid fit mirroring audio_tools.analyze_beats).
+/// Throws a PlatformException with code `no_beats_found` when
+/// fewer than 4 usable onsets are found. iOS refuses with
+/// `beat_analysis_not_supported`.
+Future<BeatGridResult> analyzeBeatsNative({
+  required String sourcePath,
+}) async {
+  final Object? raw = await MobileVideoNative.invokeRaw(
+    'analyzeBeats',
+    <String, Object?>{'sourcePath': sourcePath},
+  );
+  if (raw is! Map) throw StateError('Native beat analysis returned no result.');
+  final Map<Object?, Object?> result = raw;
+  return BeatGridResult(
+    bpm: (result['bpm'] as num?)?.toDouble() ?? 0.0,
+    offsetMs: (result['offsetMs'] as num?)?.toInt() ?? 0,
+  );
+}
+
+/// Renders a DJ blend of two audio sources into one audio-only
+/// M4A: both are beat-analysed natively, B is phase-aligned to
+/// A's grid at the handover, and an equal-power crossfade runs
+/// over [beats] beats of A's tempo (blend_songs semantics).
+/// HONEST LIMIT: no native tempo stretch is applied — when
+/// [tempoMatch] is requested the result still reports
+/// tempoMatched=false and its note states the grids drift after
+/// the handover. Progress phase: 'blend'. iOS refuses with
+/// `blend_not_supported`.
+Future<BlendResult> blendAudioNative({
+  required String sourceA,
+  required String sourceB,
+  required int beats,
+  required bool tempoMatch,
+  required double aVolume,
+  required double bVolume,
+  required String operationId,
+}) async {
+  final Object? raw = await MobileVideoNative.invokeRaw(
+    'blendAudio',
+    <String, Object?>{
+      'sourceA': sourceA,
+      'sourceB': sourceB,
+      'beats': beats,
+      'tempoMatch': tempoMatch,
+      'aVolume': aVolume,
+      'bVolume': bVolume,
+      'operationId': operationId,
+    },
+  );
+  if (raw is! Map) throw StateError('Native blend returned no result.');
+  final Map<Object?, Object?> result = raw;
+  return BlendResult(
+    path: result['path'] as String? ?? '',
+    durationMs: (result['durationMs'] as num?)?.toInt() ?? 0,
+    bpmA: (result['bpmA'] as num?)?.toDouble() ?? 0.0,
+    bpmB: (result['bpmB'] as num?)?.toDouble() ?? 0.0,
+    tempoMatched: result['tempoMatched'] as bool? ?? false,
+    note: result['note'] as String? ?? '',
+  );
 }
