@@ -2752,7 +2752,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The timeline block's transport header: one slim row directly
   /// above the lanes, spanning the block's full width (over the
   /// lane-header column too) — play/pause, the live timecode, and
-  /// on the right the + Track button and the mute toggle. Playback
+  /// on the right the mute toggle. Playback
   /// controls live WITH the timeline because this is an editing
   /// tool, not a player: nothing overlays the picture, and there
   /// is no seek slider here — scrubbing happens on the lanes
@@ -2833,22 +2833,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
               const Spacer(),
-              IconButton(
-                icon: const Icon(
-                  Icons.add,
-                  size: 20,
-                  color: VydraColors.textPrimary,
-                ),
-                tooltip: 'Add track',
-                onPressed:
-                    _previewingExport ? null : _openAddTrackMenu,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(
-                  minWidth: 36,
-                  minHeight: 36,
-                ),
-                visualDensity: VisualDensity.compact,
-              ),
               IconButton(
                 icon: Icon(
                   muted ? Icons.volume_off : Icons.volume_up,
@@ -2997,8 +2981,8 @@ class _EditorScreenState extends State<EditorScreen> {
   /// spanning every lane (knob on top, line through all lanes).
   /// Lane stacking is Premiere's: V2 (overlay video) above V1,
   /// A2 (extra audio) below A1; the extra lanes appear only once
-  /// their track is added from the transport header's + Track
-  /// menu.
+  /// their track is added from the + chip at the bottom of the
+  /// lane-header column (see [_addTrackChip]).
   ///   V2 — overlay clips as blocks at their edit positions. Tap
   ///        selects the entry under the finger (and seeks); drag
   ///        seeks.
@@ -3118,12 +3102,15 @@ class _EditorScreenState extends State<EditorScreen> {
                     ),
                   ),
               ];
-              return Stack(
+              return Column(
+                mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
+                  Stack(
                     children: <Widget>[
-                      for (int i = 0; i < lanes.length; i++) ...<Widget>[
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          for (int i = 0; i < lanes.length; i++) ...<Widget>[
                         if (i > 0) const SizedBox(height: 4),
                         Row(
                           children: <Widget>[
@@ -3242,6 +3229,23 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
                   ),
+                    ],
+                  ),
+                  // The + chip row under the lanes: header column
+                  // only — the lane area beside it stays empty, and
+                  // the playhead overlay above spans only the lanes
+                  // themselves, never this row. The row collapses
+                  // once both extra tracks exist.
+                  if (!(_hasV2 && _hasA2)) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Row(
+                      children: <Widget>[
+                        _addTrackChip(),
+                        const SizedBox(width: headerGap),
+                        const Expanded(child: SizedBox(height: 28)),
+                      ],
+                    ),
+                  ],
                 ],
               );
             },
@@ -3326,6 +3330,38 @@ class _EditorScreenState extends State<EditorScreen> {
     return GestureDetector(
       onLongPress: onLongPress,
       child: chip,
+    );
+  }
+
+  /// The + chip at the bottom of the lane-header column, under
+  /// the bottom-most lane's chip: it adds an extra track (see
+  /// [_openAddTrackMenu]) from beside the tracks themselves, not
+  /// from the transport header. It wears the lane chips' styling
+  /// (same 30px column, surface, border, radius) at a compact
+  /// 28px height, and it hides entirely once both extra tracks
+  /// exist. While an export is previewed it stays visible but
+  /// inert — the extra lanes are hidden then, so there is
+  /// nothing to add to.
+  Widget _addTrackChip() {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _previewingExport ? null : _openAddTrackMenu,
+      child: Container(
+        width: 30,
+        height: 28,
+        decoration: BoxDecoration(
+          color: VydraColors.surfaceRaised,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: const Center(
+          child: Icon(
+            Icons.add,
+            size: 14,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+      ),
     );
   }
 
