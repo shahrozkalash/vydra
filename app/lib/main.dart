@@ -2313,12 +2313,13 @@ class _EditorScreenState extends State<EditorScreen> {
                   borderRadius: BorderRadius.circular(24),
                   border: Border.all(color: VydraColors.border),
                 ),
-                // Height fit, worst case tile: 44 icon + 5 gap +
-                // two-line label (2 x 10 x 1.1 = 22) + 8 tile
-                // padding = 79, inside 106 - 20 ListView padding
-                // = 86 — 7px of slack.
+                // Height fit, worst case tile: 34 icon + 4 gap +
+                // two-line label (2 x 9.5 x 1.1 = 20.9) + 6 tile
+                // padding = 64.9, inside 84 - 16 ListView padding
+                // = 68 — ~3px of slack, so the compact strip keeps
+                // the old strip's no-clipped-labels guarantee.
                 child: SizedBox(
-                  height: 106,
+                  height: 84,
                   child: AnimatedSwitcher(
                     duration: VydraMotion.panel,
                     switchInCurve: VydraMotion.spring,
@@ -2328,7 +2329,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       key: ValueKey<int>(_tab),
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 10),
+                          horizontal: 8, vertical: 8),
                       children: _stripTiles(),
                     ),
                   ),
@@ -3472,7 +3473,7 @@ class _ExportCard extends StatelessWidget {
 }
 
 /// One compact tile in the tools strip: icon in a soft square over
-/// a small label, ~72px wide, in a horizontally scrolling row. The
+/// a small label, ~56px wide, in a horizontally scrolling row. The
 /// selected tile (Trim, while its sliders are expanded) takes the
 /// accent — the design system's "active tool" moment. Premium tools
 /// wear a tiny silver "Pass" tag on the icon square's corner.
@@ -3494,18 +3495,18 @@ class _DockTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Widget iconBox = Container(
-      width: 44,
-      height: 44,
+      width: 34,
+      height: 34,
       decoration: BoxDecoration(
         color: selected || premium
             ? VydraColors.accentSoft
             : VydraColors.surfaceFrosted,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: VydraColors.border),
       ),
       child: Icon(
         icon,
-        size: 21,
+        size: 17,
         color: selected
             ? VydraColors.accent
             : premium
@@ -3515,10 +3516,10 @@ class _DockTile extends StatelessWidget {
     );
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(10),
       child: Container(
-        width: 72,
-        padding: const EdgeInsets.symmetric(vertical: 4),
+        width: 56,
+        padding: const EdgeInsets.symmetric(vertical: 3),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -3554,14 +3555,14 @@ class _DockTile extends StatelessWidget {
               )
             else
               iconBox,
-            const SizedBox(height: 5),
+            const SizedBox(height: 4),
             Text(
               label,
               maxLines: 2,
               textAlign: TextAlign.center,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 10,
+                fontSize: 9.5,
                 height: 1.1,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                 color: selected
