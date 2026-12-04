@@ -59,5 +59,14 @@ List<ExportIssue> validateExportConfig(ExportConfig c) {
   if (!c.includeAudio && c.audioCodec != AudioCodec.aac) {
     warning('unused_audio_codec', 'Audio codec is ignored because audio is disabled.');
   }
+  if (c.trimStart != null && c.trimStart! < Duration.zero) {
+    error('invalid_trim', 'Trim start must not be negative.');
+  }
+  if (c.trimEnd != null && c.trimEnd! <= Duration.zero) {
+    error('invalid_trim', 'Trim end must be after the start of the source.');
+  }
+  if (c.trimStart != null && c.trimEnd != null && c.trimEnd! <= c.trimStart!) {
+    error('invalid_trim', 'Trim end must be after trim start.');
+  }
   return out;
 }
