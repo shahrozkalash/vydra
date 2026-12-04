@@ -2675,7 +2675,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 for (x in 0 until w) {
                     val ox = if (w > 1) x.toDouble() / (w - 1) else 0.0
                     val denom = hom[6] * ox + hom[7] * oy + hom[8]
-                    if (denom == 0f) continue
+                    if (denom == 0.0) continue
                     val sx = ((hom[0] * ox + hom[1] * oy + hom[2]) / denom)
                         .toDouble() * (w - 1)
                     val sy = ((hom[3] * ox + hom[4] * oy + hom[5]) / denom)

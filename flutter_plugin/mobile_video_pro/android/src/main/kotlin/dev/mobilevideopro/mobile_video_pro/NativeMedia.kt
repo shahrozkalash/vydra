@@ -128,6 +128,14 @@ internal class NativeMediaEngine(
     )
 
     companion object {
+        const val MAX_REVERSE_SPAN_MS = 60_000L
+        private const val MAX_LONG_SIDE = 1080
+        private const val TIMEOUT_US = 10_000L
+        private const val AVC = MediaFormat.MIMETYPE_VIDEO_AVC
+        private const val AAC = MediaFormat.MIMETYPE_AUDIO_AAC
+        /** Raw I420 staging budget per reverse chunk (~48 MB). */
+        private const val CHUNK_BUDGET_BYTES = 48L * 1024 * 1024
+
         /** animation_tools.py's ease_out: 1 − (1−t)³. */
         fun animEaseOut(t: Double): Double {
             val c = t.coerceIn(0.0, 1.0)
@@ -213,16 +221,6 @@ internal class NativeMediaEngine(
                 best.second to best.third
             }
         }
-    }
-
-    companion object {
-        const val MAX_REVERSE_SPAN_MS = 60_000L
-        private const val MAX_LONG_SIDE = 1080
-        private const val TIMEOUT_US = 10_000L
-        private const val AVC = MediaFormat.MIMETYPE_VIDEO_AVC
-        private const val AAC = MediaFormat.MIMETYPE_AUDIO_AAC
-        /** Raw I420 staging budget per reverse chunk (~48 MB). */
-        private const val CHUNK_BUDGET_BYTES = 48L * 1024 * 1024
     }
 
     // ------------------------------------------------------------------
