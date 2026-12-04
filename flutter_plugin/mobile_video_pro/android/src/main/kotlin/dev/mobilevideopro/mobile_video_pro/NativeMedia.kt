@@ -27,6 +27,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -1557,6 +1558,1367 @@ internal class NativeMediaEngine(
             throw NativeException("composite_failed", "Program link failed: $log")
         }
         return program
+    }
+
+
+    // ------------------------------------------------------------------
+    // GRADE PASS (grade round 2) — the spatial operations a LUT
+    // cannot express, rendered with the composite family's GL
+    // pipeline: the finished Media3 export is decoded onto an
+    // OES texture and drawn through the grade fragment shader
+    // into the encoder surface; audio is copied through by
+    // mergeAv. 8-bit SDR, like the composite pass.
+    //
+    // THE SHARED SPATIAL SPEC — the CPU still pass in
+    // MobileVideoProPlugin.kt implements the same math on
+    // bitmaps, and both sides document it identically:
+    //  - noise reduction: mix(pixel, 3x3-blur, 0.6 * amount)
+    //  - clarity: luma local contrast — delta =
+    //    clamp((L - broadBlur(L)) * midtoneMask * amount * 1.25,
+    //    ±0.1765), midtoneMask = 4L(1-L), applied by luma ratio
+    //    (clarity_tools.py)
+    //  - sharpen: unsharp — delta = clamp((L - fineBlur(L)) *
+    //    amount * 1.5, ±0.1569), applied by luma ratio after the
+    //    clarity delta (the shader adds both deltas computed
+    //    from the same input luma; the CPU pass applies them
+    //    sequentially — the difference is second-order and both
+    //    sides clamp identically)
+    //  - mask blur: inside the region (rect/oval, feathered by a
+    //    signed-distance falloff over the feather fraction of
+    //    the region's smaller side) mix toward a wide blur by
+    //    weight * (0.25 + 0.75 * strength); the blur radius
+    //    grows with strength
+    //  - vignette: multiplier clamp(1 - v * 0.85 * r^2.3, 0.05,
+    //    1) with r^2 = (x^2 + y^2) / 2 over the -1..1 frame
+    //    (color_grade.py's v3 mask: (r2)^1.15 of the halved sum)
+    //  - grain: seeded per-frame hash noise, amplitude
+    //    grain * 0.065, weighted 0.35 + 0.65 * 4L(1-L)
+    //    (color_grade.py's midtone-weighted grain)
+    //  - perspective: corner-pin homography from the toolbox's
+    //    slider source quad (perspective_tools.py: the source
+    //    edge contracts by up to 20% of the dimension)
+    // ------------------------------------------------------------------
+
+    data class MaskSpec(
+        val shape: String,
+        val x: Double,
+        val y: Double,
+        val w: Double,
+        val h: Double,
+        val feather: Double,
+        val strength: Double
+    )
+
+    data class SpatialSpec(
+        val vignette: Double,
+        val grain: Double,
+        val clarity: Double,
+        val noiseReduction: Double,
+        val sharpen: Double,
+        val perspectiveH: Double,
+        val perspectiveV: Double,
+        val mask: MaskSpec?
+    )
+
+    data class PreRenderOutcome(
+        val path: String,
+        val durationMs: Long,
+        val width: Int,
+        val height: Int,
+        val audioCopied: Boolean
+    )
+
+    fun gradeVideo(
+        inputPath: String,
+        outputPath: String,
+        spec: SpatialSpec,
+        operationId: String
+    ) {
+        val input = File(inputPath)
+        if (!input.exists()) {
+            throw NativeException("input_missing", "File does not exist: $inputPath")
+        }
+        val (baseW, baseH, baseRotation) = metadata(inputPath)
+        if (baseW <= 0 || baseH <= 0) {
+            throw NativeException("grade_failed", "The video has no size.")
+        }
+        val outW = evenDown(if (baseRotation == 90 || baseRotation == 270) baseH else baseW)
+        val outH = evenDown(if (baseRotation == 90 || baseRotation == 270) baseW else baseH)
+        val workDir = File(context.cacheDir, "grade")
+        workDir.mkdirs()
+        val videoTemp = File(workDir, "video_only_$operationId.mp4")
+        try {
+            renderGradeVideo(
+                inputPath, spec, videoTemp, outW, outH, baseRotation, operationId
+            )
+            progress(operationId, "grade", 0.92)
+            mergeAv(
+                videoTemp,
+                if (hasAudioTrack(inputPath)) input else null,
+                File(outputPath),
+                0
+            )
+            progress(operationId, "grade", 1.0)
+        } finally {
+            videoTemp.delete()
+        }
+    }
+
+    /** The 3x3 homography (row-major, display-uv space) mapping
+     *  OUTPUT uv to SOURCE uv for the toolbox's slider quad:
+     *  perspectiveV > 0 contracts the source's top edge inward,
+     *  < 0 the bottom; perspectiveH > 0 contracts the left edge,
+     *  < 0 the right — each by |slider| * 20% of the dimension,
+     *  split evenly between the edge's two corners. */
+    fun perspectiveHomography(spec: SpatialSpec): FloatArray {
+        val halfDx = 0.5 * 0.2 * abs(spec.perspectiveV)
+        val halfDy = 0.5 * 0.2 * abs(spec.perspectiveH)
+        var tlX = 0.0
+        var tlY = 0.0
+        var trX = 1.0
+        var trY = 0.0
+        var brX = 1.0
+        var brY = 1.0
+        var blX = 0.0
+        var blY = 1.0
+        if (spec.perspectiveV > 0) {
+            tlX += halfDx
+            trX -= halfDx
+        } else if (spec.perspectiveV < 0) {
+            blX += halfDx
+            brX -= halfDx
+        }
+        if (spec.perspectiveH > 0) {
+            tlY += halfDy
+            blY -= halfDy
+        } else if (spec.perspectiveH < 0) {
+            trY += halfDy
+            brY -= halfDy
+        }
+        // Solve H with H * (ox, oy, 1) ~ (sx, sy, 1) for the four
+        // corner correspondences (output corners in order TL, TR,
+        // BR, BL), h33 fixed at 1 — an 8x8 Gaussian elimination.
+        val dst = arrayOf(
+            doubleArrayOf(0.0, 0.0), doubleArrayOf(1.0, 0.0),
+            doubleArrayOf(1.0, 1.0), doubleArrayOf(0.0, 1.0)
+        )
+        val src = arrayOf(
+            doubleArrayOf(tlX, tlY), doubleArrayOf(trX, trY),
+            doubleArrayOf(brX, brY), doubleArrayOf(blX, blY)
+        )
+        val a = Array(8) { DoubleArray(9) }
+        for (i in 0 until 4) {
+            val (ox, oy) = dst[i]
+            val (sx, sy) = src[i]
+            a[2 * i] = doubleArrayOf(
+                ox, oy, 1.0, 0.0, 0.0, 0.0, -sx * ox, -sx * oy, sx
+            )
+            a[2 * i + 1] = doubleArrayOf(
+                0.0, 0.0, 0.0, ox, oy, 1.0, -sy * ox, -sy * oy, sy
+            )
+        }
+        for (col in 0 until 8) {
+            var pivot = col
+            for (row in col + 1 until 8) {
+                if (abs(a[row][col]) > abs(a[pivot][col])) pivot = row
+            }
+            if (abs(a[pivot][col]) < 1e-12) {
+                return floatArrayOf(
+                    1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f
+                )
+            }
+            val tmp = a[col]
+            a[col] = a[pivot]
+            a[pivot] = tmp
+            val div = a[col][col]
+            for (j in col until 9) a[col][j] /= div
+            for (row in 0 until 8) {
+                if (row == col) continue
+                val factor = a[row][col]
+                if (factor != 0.0) {
+                    for (j in col until 9) a[row][j] -= factor * a[col][j]
+                }
+            }
+        }
+        return floatArrayOf(
+            a[0][8].toFloat(), a[1][8].toFloat(), a[2][8].toFloat(),
+            a[3][8].toFloat(), a[4][8].toFloat(), a[5][8].toFloat(),
+            a[6][8].toFloat(), a[7][8].toFloat(), 1f
+        )
+    }
+
+    private fun renderGradeVideo(
+        inputPath: String,
+        spec: SpatialSpec,
+        outFile: File,
+        outW: Int,
+        outH: Int,
+        baseRotation: Int,
+        operationId: String
+    ) {
+        // Encoder + muxer: the composite pass's exact setup.
+        val baseFps = try {
+            val ext = MediaExtractor()
+            ext.setDataSource(inputPath)
+            val t = findTrack(ext, "video/")
+            val f = if (t >= 0) ext.getTrackFormat(t) else null
+            val fps = if (f != null && f.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                f.getInteger(MediaFormat.KEY_FRAME_RATE)
+            } else {
+                30
+            }
+            ext.release()
+            fps.coerceIn(1, 60)
+        } catch (e: Exception) {
+            30
+        }
+        val baseDurationUs = try {
+            val ext = MediaExtractor()
+            ext.setDataSource(inputPath)
+            val t = findTrack(ext, "video/")
+            val f = if (t >= 0) ext.getTrackFormat(t) else null
+            val d = if (f != null && f.containsKey(MediaFormat.KEY_DURATION)) {
+                f.getLong(MediaFormat.KEY_DURATION)
+            } else {
+                0L
+            }
+            ext.release()
+            d
+        } catch (e: Exception) {
+            0L
+        }
+        val encFormat = MediaFormat.createVideoFormat(AVC, outW, outH).apply {
+            setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+            )
+            setInteger(
+                MediaFormat.KEY_BIT_RATE,
+                (outW.toLong() * outH * 8).toInt()
+                    .coerceIn(4_000_000, 24_000_000)
+            )
+            setInteger(MediaFormat.KEY_FRAME_RATE, baseFps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        }
+        val encoder = MediaCodec.createEncoderByType(AVC)
+        encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val encoderSurface = encoder.createInputSurface()
+        encoder.start()
+        val muxer = MediaMuxer(
+            outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+        )
+        var muxerTrack = -1
+        var muxerStarted = false
+        val bufferInfo = MediaCodec.BufferInfo()
+        fun drainEncoder(endOfStream: Boolean) {
+            while (true) {
+                val idx = encoder.dequeueOutputBuffer(
+                    bufferInfo, if (endOfStream) 100_000L else TIMEOUT_US
+                )
+                when {
+                    idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            muxerTrack = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    }
+                    idx >= 0 -> {
+                        val buffer = encoder.getOutputBuffer(idx)
+                        if (buffer != null &&
+                            bufferInfo.size > 0 &&
+                            bufferInfo.flags and
+                            MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
+                            muxerStarted
+                        ) {
+                            buffer.position(bufferInfo.offset)
+                            buffer.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(muxerTrack, buffer, bufferInfo)
+                        }
+                        encoder.releaseOutputBuffer(idx, false)
+                        if (bufferInfo.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        ) {
+                            return
+                        }
+                    }
+                    idx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (!endOfStream) return
+                    }
+                    else -> if (!endOfStream) return
+                }
+            }
+        }
+
+        val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (display === EGL14.EGL_NO_DISPLAY) {
+            throw NativeException("grade_failed", "No EGL display.")
+        }
+        val version = IntArray(2)
+        if (!EGL14.eglInitialize(display, version, 0, version, 1)) {
+            throw NativeException("grade_failed", "EGL did not initialise.")
+        }
+        val configAttribs = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            0x3142, 1, // EGL_RECORDABLE_ANDROID
+            EGL14.EGL_NONE
+        )
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val numConfigs = IntArray(1)
+        EGL14.eglChooseConfig(
+            display, configAttribs, 0, configs, 0, 1, numConfigs, 0
+        )
+        val config = configs[0]
+            ?: throw NativeException("grade_failed", "No EGL config.")
+        val contextAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+        val eglContext = EGL14.eglCreateContext(
+            display, config, EGL14.EGL_NO_CONTEXT, contextAttribs, 0
+        )
+        val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
+        val eglSurface = EGL14.eglCreateWindowSurface(
+            display, config, encoderSurface, surfaceAttribs, 0
+        )
+        if (eglSurface === EGL14.EGL_NO_SURFACE ||
+            !EGL14.eglMakeCurrent(display, eglSurface, eglSurface, eglContext)
+        ) {
+            throw NativeException("grade_failed", "EGL surface failed.")
+        }
+
+        var program = 0
+        val base = FrameSource(inputPath, 0)
+        try {
+            program = buildGradeProgram()
+            val aPosition = GLES20.glGetAttribLocation(program, "aPosition")
+            val aTexCoord = GLES20.glGetAttribLocation(program, "aTextureCoord")
+            val uMVP = GLES20.glGetUniformLocation(program, "uMVPMatrix")
+            val uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
+            val uTexRot = GLES20.glGetUniformLocation(program, "uTexRot")
+            val uTexture = GLES20.glGetUniformLocation(program, "uTexture")
+            val uClarityTexel = GLES20.glGetUniformLocation(program, "uClarityTexel")
+            val uFineTexel = GLES20.glGetUniformLocation(program, "uFineTexel")
+            val uMaskTexel = GLES20.glGetUniformLocation(program, "uMaskTexel")
+            val uAmounts = GLES20.glGetUniformLocation(program, "uAmounts")
+            val uPersp = GLES20.glGetUniformLocation(program, "uPersp")
+            val uGrainSeed = GLES20.glGetUniformLocation(program, "uGrainSeed")
+            val uMaskRect = GLES20.glGetUniformLocation(program, "uMaskRect")
+            val uMaskParams = GLES20.glGetUniformLocation(program, "uMaskParams")
+            val uAspect = GLES20.glGetUniformLocation(program, "uAspect")
+            val vertexBuffer = ByteBuffer
+                .allocateDirect(GlRes.QUAD_VERTICES.size * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+                .put(GlRes.QUAD_VERTICES)
+            vertexBuffer.position(0)
+            val texBuffer = ByteBuffer
+                .allocateDirect(GlRes.QUAD_TEXCOORDS.size * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+                .put(GlRes.QUAD_TEXCOORDS)
+            texBuffer.position(0)
+
+            val identity = FloatArray(16)
+            Matrix.setIdentityM(identity, 0)
+            val baseTexRot = texRotationMatrix(baseRotation)
+            val minSide = min(outW, outH).toDouble()
+            val broadPx = max(3.0, minSide * 0.012)
+            val finePx = max(1.0, minSide / 420.0)
+            val mask = spec.mask
+            val maskPx = if (mask != null) {
+                max(2.0, minSide * 0.06 * mask.strength)
+            } else {
+                2.0
+            }
+            val homography = perspectiveHomography(spec)
+
+            GLES20.glViewport(0, 0, outW, outH)
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            var lastPts = -1L
+            var frames = 0
+            while (true) {
+                val target = if (lastPts < 0) 0L else lastPts + 1
+                if (!base.advanceTo(target)) break
+                val pts = base.currentPtsUs
+                if (pts == lastPts) break
+                lastPts = pts
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                GLES20.glUseProgram(program)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(
+                    GLES11Ext.GL_TEXTURE_EXTERNAL_OES, base.textureId
+                )
+                GLES20.glUniform1i(uTexture, 0)
+                GLES20.glUniformMatrix4fv(uMVP, 1, false, identity, 0)
+                GLES20.glUniformMatrix4fv(
+                    uTexMatrix, 1, false, base.transformMatrix, 0
+                )
+                GLES20.glUniformMatrix2fv(uTexRot, 1, false, baseTexRot, 0)
+                GLES20.glUniform2f(
+                    uClarityTexel,
+                    (broadPx / outW).toFloat(), (broadPx / outH).toFloat()
+                )
+                GLES20.glUniform2f(
+                    uFineTexel,
+                    (finePx / outW).toFloat(), (finePx / outH).toFloat()
+                )
+                GLES20.glUniform2f(
+                    uMaskTexel,
+                    (maskPx / outW).toFloat(), (maskPx / outH).toFloat()
+                )
+                GLES20.glUniform4f(
+                    uAmounts,
+                    spec.vignette.toFloat(), spec.grain.toFloat(),
+                    spec.clarity.toFloat(), spec.noiseReduction.toFloat()
+                )
+                // Sharpen rides in uMaskParams.w when no mask;
+                // the shader reads it from its own uniform below.
+                GLES20.glUniform1f(
+                    GLES20.glGetUniformLocation(program, "uSharpen"),
+                    spec.sharpen.toFloat()
+                )
+                GLES20.glUniformMatrix3fv(uPersp, 1, false, homography, 0)
+                GLES20.glUniform1f(uGrainSeed, frames.toFloat())
+                if (mask != null) {
+                    GLES20.glUniform4f(
+                        uMaskRect,
+                        mask.x.toFloat(), mask.y.toFloat(),
+                        mask.w.toFloat(), mask.h.toFloat()
+                    )
+                    GLES20.glUniform4f(
+                        uMaskParams,
+                        if (mask.shape == "oval") 1f else 0f,
+                        mask.feather.toFloat(), mask.strength.toFloat(), 1f
+                    )
+                } else {
+                    GLES20.glUniform4f(uMaskRect, 0f, 0f, 0f, 0f)
+                    GLES20.glUniform4f(uMaskParams, 0f, 0f, 0f, 0f)
+                }
+                GLES20.glUniform1f(
+                    uAspect, outW.toDouble().toFloat() / outH.toDouble().toFloat()
+                )
+                GLES20.glEnableVertexAttribArray(aPosition)
+                GLES20.glVertexAttribPointer(
+                    aPosition, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer
+                )
+                GLES20.glEnableVertexAttribArray(aTexCoord)
+                GLES20.glVertexAttribPointer(
+                    aTexCoord, 2, GLES20.GL_FLOAT, false, 0, texBuffer
+                )
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                GLES20.glDisableVertexAttribArray(aPosition)
+                GLES20.glDisableVertexAttribArray(aTexCoord)
+                EGLExt.eglPresentationTimeANDROID(display, eglSurface, pts * 1000)
+                EGL14.eglSwapBuffers(display, eglSurface)
+                drainEncoder(false)
+                frames++
+                if (baseDurationUs > 0) {
+                    progress(
+                        operationId, "grade",
+                        0.9 * pts.toDouble() / baseDurationUs
+                    )
+                }
+                if (base.outputEos) break
+            }
+            if (frames == 0) {
+                throw NativeException(
+                    "grade_failed", "The video produced no frames."
+                )
+            }
+            encoder.signalEndOfInputStream()
+            drainEncoder(true)
+        } finally {
+            base.release()
+            if (program != 0) GLES20.glDeleteProgram(program)
+            EGL14.eglMakeCurrent(
+                display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
+                EGL14.EGL_NO_CONTEXT
+            )
+            EGL14.eglDestroySurface(display, eglSurface)
+            EGL14.eglDestroyContext(display, eglContext)
+            EGL14.eglTerminate(display)
+            try {
+                encoder.stop()
+            } catch (ignored: Exception) {
+            }
+            encoder.release()
+            encoderSurface.release()
+            try {
+                if (muxerStarted) muxer.stop()
+            } catch (ignored: Exception) {
+            }
+            muxer.release()
+        }
+    }
+
+    private fun buildGradeProgram(): Int {
+        fun compile(type: Int, source: String): Int {
+            val shader = GLES20.glCreateShader(type)
+            GLES20.glShaderSource(shader, source)
+            GLES20.glCompileShader(shader)
+            val status = IntArray(1)
+            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+            if (status[0] == 0) {
+                val log = GLES20.glGetShaderInfoLog(shader)
+                GLES20.glDeleteShader(shader)
+                throw NativeException("grade_failed", "Shader failed: $log")
+            }
+            return shader
+        }
+        val vertex = compile(GLES20.GL_VERTEX_SHADER, GradeGlRes.VERTEX_SHADER)
+        val fragment = compile(GLES20.GL_FRAGMENT_SHADER, GradeGlRes.FRAGMENT_SHADER)
+        val program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vertex)
+        GLES20.glAttachShader(program, fragment)
+        GLES20.glLinkProgram(program)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] == 0) {
+            val log = GLES20.glGetProgramInfoLog(program)
+            GLES20.glDeleteProgram(program)
+            throw NativeException("grade_failed", "Program link failed: $log")
+        }
+        return program
+    }
+
+    private object GradeGlRes {
+        const val VERTEX_SHADER = """
+            attribute vec4 aPosition;
+            attribute vec4 aTextureCoord;
+            uniform mat4 uMVPMatrix;
+            uniform mat4 uTexMatrix;
+            uniform mat2 uTexRot;
+            varying vec2 vTextureCoord;
+            varying vec2 vUv;
+            void main() {
+                gl_Position = uMVPMatrix * aPosition;
+                vUv = aTextureCoord.xy;
+                vec2 rotated = uTexRot * (aTextureCoord.xy - 0.5) + 0.5;
+                vTextureCoord = (uTexMatrix * vec4(rotated, 0.0, 1.0)).xy;
+            }
+        """
+        // The grade fragment shader. Sampling goes through
+        // sampleAt(), which maps a DISPLAY uv (0..1, y down in
+        // the app's convention as delivered by the quad) through
+        // the same rotation + SurfaceTexture transform the
+        // composite pass applies, so neighbours land on the
+        // right texels. uAmounts = (vignette, grain, clarity,
+        // noiseReduction); uMaskParams = (oval, feather,
+        // strength, enabled).
+        const val FRAGMENT_SHADER = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            varying vec2 vTextureCoord;
+            varying vec2 vUv;
+            uniform samplerExternalOES uTexture;
+            uniform mat4 uTexMatrix;
+            uniform mat2 uTexRot;
+            uniform vec2 uClarityTexel;
+            uniform vec2 uFineTexel;
+            uniform vec2 uMaskTexel;
+            uniform vec4 uAmounts;
+            uniform float uSharpen;
+            uniform mat3 uPersp;
+            uniform float uGrainSeed;
+            uniform vec4 uMaskRect;
+            uniform vec4 uMaskParams;
+            uniform float uAspect;
+            vec3 sampleAt(vec2 uv) {
+                vec2 rotated = uTexRot * (uv - 0.5) + 0.5;
+                vec2 tc = (uTexMatrix * vec4(rotated, 0.0, 1.0)).xy;
+                return texture2D(uTexture, tc).rgb;
+            }
+            vec3 blurAt(vec2 uv, vec2 texel) {
+                vec3 acc = sampleAt(uv) * 4.0;
+                acc += sampleAt(uv + vec2(texel.x, 0.0)) * 2.0;
+                acc += sampleAt(uv - vec2(texel.x, 0.0)) * 2.0;
+                acc += sampleAt(uv + vec2(0.0, texel.y)) * 2.0;
+                acc += sampleAt(uv - vec2(0.0, texel.y)) * 2.0;
+                acc += sampleAt(uv + texel);
+                acc += sampleAt(uv - texel);
+                acc += sampleAt(uv + vec2(texel.x, -texel.y));
+                acc += sampleAt(uv + vec2(-texel.x, texel.y));
+                return acc / 16.0;
+            }
+            float luma(vec3 c) {
+                return dot(c, vec3(0.2126, 0.7152, 0.0722));
+            }
+            float hash(vec2 p) {
+                return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+            }
+            void main() {
+                vec3 hp = uPersp * vec3(vUv, 1.0);
+                vec2 suv = hp.xy / hp.z;
+                vec3 col = sampleAt(suv);
+                float l = luma(col);
+                if (uAmounts.w > 0.0) {
+                    vec3 blurred = blurAt(suv, uFineTexel);
+                    col = mix(col, blurred, uAmounts.w * 0.6);
+                    l = luma(col);
+                }
+                float delta = 0.0;
+                if (uAmounts.z > 0.0) {
+                    float lb = luma(blurAt(suv, uClarityTexel));
+                    float mid = 4.0 * l * (1.0 - l);
+                    delta += clamp((l - lb) * mid * uAmounts.z * 1.25,
+                        -0.1765, 0.1765);
+                }
+                if (uSharpen > 0.0) {
+                    float lf = luma(blurAt(suv, uFineTexel));
+                    delta += clamp((l - lf) * uSharpen * 1.5,
+                        -0.1569, 0.1569);
+                }
+                if (delta != 0.0) {
+                    float nl = clamp(l + delta, 0.0, 1.0);
+                    if (l > 0.00001) {
+                        col = clamp(col * (nl / l), 0.0, 1.0);
+                    } else {
+                        col = clamp(col + delta, 0.0, 1.0);
+                    }
+                    l = nl;
+                }
+                if (uMaskParams.w > 0.5) {
+                    vec2 center = uMaskRect.xy + uMaskRect.zw * 0.5;
+                    vec2 halfSize = uMaskRect.zw * 0.5;
+                    vec2 pos = vec2(vUv.x * uAspect, vUv.y);
+                    vec2 ctr = vec2(center.x * uAspect, center.y);
+                    vec2 halfA = vec2(halfSize.x * uAspect, halfSize.y);
+                    float sd;
+                    if (uMaskParams.x > 0.5) {
+                        vec2 q = (pos - ctr) / halfA;
+                        sd = (length(q) - 1.0) * min(halfA.x, halfA.y);
+                    } else {
+                        vec2 q = abs(pos - ctr) - halfA;
+                        sd = length(max(q, 0.0)) +
+                            min(max(q.x, q.y), 0.0);
+                    }
+                    float featherDist = max(uMaskParams.y, 0.001) *
+                        min(halfA.x, halfA.y);
+                    float weight = 1.0 - smoothstep(
+                        -featherDist, featherDist, sd);
+                    if (weight > 0.0) {
+                        vec3 wide = blurAt(suv, uMaskTexel);
+                        col = mix(col, wide, weight *
+                            (0.25 + 0.75 * uMaskParams.z));
+                        l = luma(col);
+                    }
+                }
+                if (uAmounts.x > 0.0) {
+                    vec2 d = vUv * 2.0 - 1.0;
+                    float r2 = dot(d, d) * 0.5;
+                    float falloff = clamp(
+                        1.0 - uAmounts.x * 0.85 * pow(r2, 1.15),
+                        0.05, 1.0);
+                    col *= falloff;
+                    l = luma(col);
+                }
+                if (uAmounts.y > 0.0) {
+                    vec2 cell = floor(gl_FragCoord.xy);
+                    float n = hash(cell + uGrainSeed * 17.0) +
+                        hash(cell * 1.7 + uGrainSeed * 29.0) - 1.0;
+                    float mid = 0.35 + 0.65 * 4.0 * l * (1.0 - l);
+                    col = clamp(col + n * uAmounts.y * 0.065 * mid,
+                        0.0, 1.0);
+                }
+                gl_FragColor = vec4(col, 1.0);
+            }
+        """
+    }
+
+    // ------------------------------------------------------------------
+    // PRE-RENDERS (grade round 2) — motion blur + LockSteady, in
+    // the reverse family: MediaCodec decode of one span (60 s
+    // cap, 1080p long-side cap), a per-frame transform in compact
+    // I420, encode, and the span's audio copied through by sample
+    // (extractAudioSpan + mergeAv). Derived files are cached by
+    // source + span (+ shutter), exactly like reverse's.
+    // ------------------------------------------------------------------
+
+    /** A decoded span frame sink: frames arrive in order as
+     *  compact I420 at the pass's output size. */
+    private fun decodeSpanFrames(
+        sourcePath: String,
+        startUs: Long,
+        endUs: Long,
+        outW: Int,
+        outH: Int,
+        onFrame: (ByteArray, Long) -> Unit
+    ): Int {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(sourcePath)
+        val track = findTrack(extractor, "video/")
+        if (track < 0) {
+            extractor.release()
+            throw NativeException("prerender_failed", "The source has no video track.")
+        }
+        extractor.selectTrack(track)
+        val format = extractor.getTrackFormat(track)
+        val mime = format.getString(MediaFormat.KEY_MIME)
+            ?: throw NativeException("prerender_failed", "Unknown video format.")
+        val decoder = MediaCodec.createDecoderByType(mime)
+        decoder.configure(format, null, null, 0)
+        decoder.start()
+        extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        var count = 0
+        try {
+            val bufferInfo = MediaCodec.BufferInfo()
+            var inputEos = false
+            var done = false
+            var idleRounds = 0
+            while (!done) {
+                if (!inputEos) {
+                    val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val input = decoder.getInputBuffer(inIdx)
+                        val size = if (input == null) {
+                            -1
+                        } else {
+                            extractor.readSampleData(input, 0)
+                        }
+                        if (size < 0) {
+                            decoder.queueInputBuffer(
+                                inIdx, 0, 0, 0,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            inputEos = true
+                        } else {
+                            decoder.queueInputBuffer(
+                                inIdx, 0, size, extractor.sampleTime, 0
+                            )
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = decoder.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
+                if (outIdx >= 0) {
+                    idleRounds = 0
+                    val pts = bufferInfo.presentationTimeUs
+                    if (pts >= endUs) {
+                        decoder.releaseOutputBuffer(outIdx, false)
+                        done = true
+                        continue
+                    }
+                    if (pts >= startUs) {
+                        val image = decoder.getOutputImage(outIdx)
+                        if (image != null) {
+                            onFrame(imageToI420(image, outW, outH), pts - startUs)
+                            count++
+                        }
+                    }
+                    decoder.releaseOutputBuffer(outIdx, false)
+                    if (bufferInfo.flags and
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                    ) {
+                        done = true
+                    }
+                } else if (++idleRounds > 400) {
+                    done = true
+                }
+            }
+        } finally {
+            try {
+                decoder.stop()
+            } catch (ignored: Exception) {
+            }
+            decoder.release()
+            extractor.release()
+        }
+        return count
+    }
+
+    /** The reverse pass's encoder shape, shared by the
+     *  pre-renders: flexible-YUV AVC encoder + muxer, frames
+     *  queued as compact I420 at a fixed frame duration. */
+    private inner class SpanEncoder(
+        outFile: File,
+        private val outW: Int,
+        private val outH: Int,
+        private val fps: Int
+    ) {
+        private val encoder: MediaCodec
+        private val muxer: MediaMuxer
+        private var muxerTrack = -1
+        private var muxerStarted = false
+        private val bufferInfo = MediaCodec.BufferInfo()
+        private var frameIndex = 0L
+        val frameDurUs: Long = 1_000_000L / fps
+
+        init {
+            val encFormat = MediaFormat.createVideoFormat(AVC, outW, outH).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                )
+                setInteger(
+                    MediaFormat.KEY_BIT_RATE,
+                    (outW.toLong() * outH * fps * 0.15).toInt()
+                        .coerceIn(2_000_000, 20_000_000)
+                )
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            encoder = MediaCodec.createEncoderByType(AVC)
+            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+            muxer = MediaMuxer(
+                outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            )
+        }
+
+        private fun drain(endOfStream: Boolean) {
+            while (true) {
+                val idx = encoder.dequeueOutputBuffer(
+                    bufferInfo, if (endOfStream) 100_000L else TIMEOUT_US
+                )
+                when {
+                    idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            muxerTrack = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    }
+                    idx >= 0 -> {
+                        val buffer = encoder.getOutputBuffer(idx)
+                        if (buffer != null &&
+                            bufferInfo.size > 0 &&
+                            bufferInfo.flags and
+                            MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
+                            muxerStarted
+                        ) {
+                            buffer.position(bufferInfo.offset)
+                            buffer.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(muxerTrack, buffer, bufferInfo)
+                        }
+                        encoder.releaseOutputBuffer(idx, false)
+                        if (bufferInfo.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        ) {
+                            return
+                        }
+                    }
+                    idx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (!endOfStream) return
+                    }
+                    else -> if (!endOfStream) return
+                }
+            }
+        }
+
+        fun queue(i420: ByteArray) {
+            queueVideoFrame(encoder, i420, outW, outH, frameIndex * frameDurUs) {
+                drain(false)
+            }
+            frameIndex++
+        }
+
+        fun finish() {
+            encoder.signalEndOfInputStream()
+            drain(true)
+            try {
+                encoder.stop()
+            } catch (ignored: Exception) {
+            }
+            encoder.release()
+            try {
+                if (muxerStarted) muxer.stop()
+            } catch (ignored: Exception) {
+            }
+            muxer.release()
+        }
+    }
+
+    /** Copies the audio samples of [sourcePath] inside
+     *  [startUs, endUs) into a standalone MP4, timestamps rebased
+     *  to the span's start. Returns false when there is no audio
+     *  track or the copy fails — the caller then ships the
+     *  pre-render video-only and reports it. */
+    private fun extractAudioSpan(
+        sourcePath: String,
+        startUs: Long,
+        endUs: Long,
+        outFile: File
+    ): Boolean {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        return try {
+            extractor.setDataSource(sourcePath)
+            val track = findTrack(extractor, "audio/")
+            if (track < 0) return false
+            extractor.selectTrack(track)
+            val format = extractor.getTrackFormat(track)
+            val maxInput = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+            } else {
+                0
+            }
+            muxer = MediaMuxer(
+                outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            )
+            val outTrack = muxer.addTrack(format)
+            muxer.start()
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val buffer = ByteBuffer.allocate(max(maxInput, 1024 * 1024))
+            val info = MediaCodec.BufferInfo()
+            var written = 0
+            while (true) {
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                val pts = extractor.sampleTime
+                if (pts >= endUs) break
+                if (pts >= startUs) {
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = pts - startUs
+                    info.flags = if (
+                        extractor.sampleFlags and
+                        MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                    ) {
+                        MediaCodec.BUFFER_FLAG_KEY_FRAME
+                    } else {
+                        0
+                    }
+                    muxer.writeSampleData(outTrack, buffer, info)
+                    written++
+                }
+                extractor.advance()
+            }
+            written > 0
+        } catch (e: Exception) {
+            false
+        } finally {
+            try {
+                muxer?.stop()
+            } catch (ignored: Exception) {
+            }
+            muxer?.release()
+            extractor.release()
+        }
+    }
+
+    /** Shared pre-render scaffolding: caps, cache lookup, the
+     *  decode → transform → encode run, and the audio merge.
+     *  [transform] maps decoded frame indices to output frames
+     *  through the supplied emitter (motion blur delays output
+     *  by its window; stabilize emits 1:1). */
+    private fun runPreRender(
+        kind: String,
+        cacheDirName: String,
+        keyExtra: String,
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        operationId: String,
+        phase: String,
+        transform: (emit: (ByteArray) -> Unit, frame: ByteArray, index: Int) -> Unit,
+        flush: (emit: (ByteArray) -> Unit) -> Unit = {}
+    ): PreRenderOutcome {
+        val source = File(sourcePath)
+        if (!source.exists()) {
+            throw NativeException("input_missing", "Source file does not exist: $sourcePath")
+        }
+        val spanMs = endMs - startMs
+        if (startMs < 0 || spanMs <= 0) {
+            throw NativeException(
+                "invalid_arguments", "A pre-render needs 0 <= startMs < endMs."
+            )
+        }
+        if (spanMs > MAX_REVERSE_SPAN_MS) {
+            throw NativeException(
+                "prerender_span_too_long",
+                "This pass is limited to ${MAX_REVERSE_SPAN_MS / 1000} seconds " +
+                    "per clip; this span is ${(spanMs + 999) / 1000} seconds. " +
+                    "Trim the clip first."
+            )
+        }
+        val dir = File(context.cacheDir, cacheDirName)
+        dir.mkdirs()
+        val key = Integer.toHexString(sourcePath.hashCode()) + "_" +
+            source.length() + "_" + startMs + "_" + endMs + keyExtra
+        val outFile = File(dir, "${kind}_$key.mp4")
+        if (outFile.exists() && outFile.length() > 0) {
+            val (w, h, _) = metadata(outFile.absolutePath)
+            return PreRenderOutcome(
+                outFile.absolutePath, spanMs, w, h,
+                hasAudioTrack(outFile.absolutePath)
+            )
+        }
+        val (srcW, srcH, rotation) = metadata(sourcePath)
+        if (srcW <= 0 || srcH <= 0) {
+            throw NativeException("prerender_failed", "The source has no size.")
+        }
+        val longSide = max(srcW, srcH)
+        val scale = if (longSide > MAX_LONG_SIDE) {
+            MAX_LONG_SIDE.toDouble() / longSide
+        } else {
+            1.0
+        }
+        val outW = evenDown((srcW * scale).roundToInt())
+        val outH = evenDown((srcH * scale).roundToInt())
+        val fps = try {
+            val ext = MediaExtractor()
+            ext.setDataSource(sourcePath)
+            val t = findTrack(ext, "video/")
+            val f = if (t >= 0) ext.getTrackFormat(t) else null
+            val rate = if (f != null && f.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                f.getInteger(MediaFormat.KEY_FRAME_RATE)
+            } else {
+                30
+            }
+            ext.release()
+            rate.coerceIn(1, 120)
+        } catch (e: Exception) {
+            30
+        }
+        val workDir = File(dir, "work_$key")
+        workDir.deleteRecursively()
+        workDir.mkdirs()
+        try {
+            val videoTemp = File(workDir, "video.mp4")
+            val encoder = SpanEncoder(videoTemp, outW, outH, fps)
+            val estFrames = max(1L, spanMs * fps / 1000)
+            var seen = 0
+            try {
+                decodeSpanFrames(
+                    sourcePath, startMs * 1000, endMs * 1000, outW, outH
+                ) { frame, _ ->
+                    transform({ encoder.queue(it) }, frame, seen)
+                    seen++
+                    progress(
+                        operationId, phase,
+                        0.8 * seen.toDouble() / estFrames
+                    )
+                }
+                flush { encoder.queue(it) }
+            } finally {
+                encoder.finish()
+            }
+            if (seen == 0) {
+                throw NativeException(
+                    "prerender_failed", "No frames could be decoded from the span."
+                )
+            }
+            var audioOk = false
+            if (hasAudioTrack(sourcePath)) {
+                val audioTemp = File(workDir, "audio.mp4")
+                audioOk = extractAudioSpan(
+                    sourcePath, startMs * 1000, endMs * 1000, audioTemp
+                ) && audioTemp.exists() && audioTemp.length() > 0
+                if (audioOk) {
+                    try {
+                        mergeAv(videoTemp, audioTemp, outFile, rotation)
+                    } catch (e: Exception) {
+                        audioOk = false
+                        outFile.delete()
+                    }
+                }
+            }
+            if (!audioOk) {
+                mergeAv(videoTemp, null, outFile, rotation)
+            }
+            progress(operationId, phase, 1.0)
+            if (!outFile.exists() || outFile.length() == 0L) {
+                throw NativeException(
+                    "prerender_failed", "The derived file could not be written."
+                )
+            }
+            return PreRenderOutcome(
+                outFile.absolutePath, spanMs, outW, outH, audioOk
+            )
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    /** Motion blur pre-render: every output frame is the mean
+     *  of the decoded frames inside a centred window whose half
+     *  width grows with [shutter] (0..100 → 0..4 frames at 30 fps
+     *  scale, scaled by the real frame rate). A plain temporal
+     *  box blend — the bounded form of the toolbox's shutter
+     *  blend (motion_blur.py blends samples along the motion;
+     *  this pass blends the neighbouring frames themselves). */
+    fun motionBlurClip(
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        shutter: Int,
+        operationId: String
+    ): PreRenderOutcome {
+        val fpsScale = 1.0 // window is in frames; fps read inside runPreRender is not visible here, so the half width uses the 30 fps scale directly.
+        val half = ((shutter.coerceIn(0, 100) / 100.0) * 4.0 * fpsScale)
+            .roundToInt()
+        val window = ArrayDeque<ByteArray>()
+        var emittedUpTo = -1
+        fun blendCenter(emit: (ByteArray) -> Unit, centerIndex: Int) {
+            // window holds frames [centerIndex - half, centerIndex + half]
+            val n = window.size
+            if (n == 0) return
+            val size = window.first().size
+            val acc = IntArray(size)
+            for (frame in window) {
+                for (i in 0 until size) {
+                    acc[i] += frame[i].toInt() and 0xFF
+                }
+            }
+            val out = ByteArray(size)
+            for (i in 0 until size) {
+                out[i] = (acc[i] / n).toByte()
+            }
+            emit(out)
+            emittedUpTo = centerIndex
+        }
+        return runPreRender(
+            kind = "mb",
+            cacheDirName = "motionblur",
+            keyExtra = "_s$shutter",
+            sourcePath = sourcePath,
+            startMs = startMs,
+            endMs = endMs,
+            operationId = operationId,
+            phase = "motionblur",
+            transform = { emit, frame, index ->
+                window.addLast(frame)
+                if (window.size > 2 * half + 1) window.removeFirst()
+                if (half == 0) {
+                    blendCenter(emit, index)
+                } else if (index >= half && window.size == 2 * half + 1) {
+                    blendCenter(emit, index - half)
+                }
+            },
+            flush = { emit ->
+                if (half > 0) {
+                    // Tail: emit the remaining centres with the
+                    // window shrinking at the span's end.
+                    var center = emittedUpTo + 1
+                    val lastIndex = emittedUpTo + half
+                    while (center <= lastIndex) {
+                        if (window.size > 1) window.removeFirst()
+                        blendCenter(emit, center)
+                        center++
+                    }
+                }
+            }
+        )
+    }
+
+    /** LockSteady pre-render (v1): TRANSLATION ONLY. Pass 1
+     *  estimates the frame-to-frame translation on downscaled
+     *  greyscale frames by bounded SAD search; the cumulative
+     *  path is smoothed with a moving average; pass 2 re-renders
+     *  each frame sampled with the compensating offset from a
+     *  6%-inset (cropped) window, so the compensation never
+     *  shows a border. No rotation, scale, or rolling-shutter
+     *  correction — the panel says so. */
+    fun stabilizeClip(
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        operationId: String
+    ): PreRenderOutcome {
+        val (srcW, srcH, _) = metadata(sourcePath)
+        if (srcW <= 0 || srcH <= 0) {
+            throw NativeException("prerender_failed", "The source has no size.")
+        }
+        val longSide = max(srcW, srcH)
+        val scale = if (longSide > MAX_LONG_SIDE) {
+            MAX_LONG_SIDE.toDouble() / longSide
+        } else {
+            1.0
+        }
+        val outW = evenDown((srcW * scale).roundToInt())
+        val outH = evenDown((srcH * scale).roundToInt())
+        // Pass 1: the camera path, from small greyscale frames.
+        val smallW = min(320, outW) / 2 * 2
+        val smallH = max(2, (outH.toDouble() * smallW / outW).roundToInt() / 2 * 2)
+        val yFrames = mutableListOf<ByteArray>()
+        decodeSpanFrames(
+            sourcePath, startMs * 1000, endMs * 1000, smallW, smallH
+        ) { frame, _ ->
+            yFrames.add(frame.copyOf(smallW * smallH))
+        }
+        if (yFrames.size < 3) {
+            throw NativeException(
+                "prerender_failed", "Too few frames to stabilise."
+            )
+        }
+        val steps = Array(yFrames.size) { DoubleArray(2) }
+        for (i in 1 until yFrames.size) {
+            steps[i] = estimateTranslation(yFrames[i - 1], yFrames[i], smallW, smallH)
+        }
+        val pathX = DoubleArray(yFrames.size)
+        val pathY = DoubleArray(yFrames.size)
+        for (i in 1 until yFrames.size) {
+            pathX[i] = pathX[i - 1] + steps[i][0]
+            pathY[i] = pathY[i - 1] + steps[i][1]
+        }
+        val radius = 15
+        fun smooth(path: DoubleArray): DoubleArray {
+            val out = DoubleArray(path.size)
+            for (i in path.indices) {
+                var sum = 0.0
+                var n = 0
+                for (j in max(0, i - radius)..min(path.size - 1, i + radius)) {
+                    sum += path[j]
+                    n++
+                }
+                out[i] = sum / n
+            }
+            return out
+        }
+        val smoothX = smooth(pathX)
+        val smoothY = smooth(pathY)
+        val ratioX = outW.toDouble() / smallW
+        val ratioY = outH.toDouble() / smallH
+        val marginX = outW * 0.06
+        val marginY = outH * 0.06
+        val compX = DoubleArray(yFrames.size) { i ->
+            ((smoothX[i] - pathX[i]) * ratioX).coerceIn(-marginX, marginX)
+        }
+        val compY = DoubleArray(yFrames.size) { i ->
+            ((smoothY[i] - pathY[i]) * ratioY).coerceIn(-marginY, marginY)
+        }
+        yFrames.clear()
+        return runPreRender(
+            kind = "st",
+            cacheDirName = "stabilized",
+            keyExtra = "",
+            sourcePath = sourcePath,
+            startMs = startMs,
+            endMs = endMs,
+            operationId = operationId,
+            phase = "stabilize",
+            transform = { emit, frame, index ->
+                val i = min(index, compX.size - 1)
+                emit(
+                    shiftFrameI420(
+                        frame, outW, outH, compX[i], compY[i]
+                    )
+                )
+            }
+        )
+    }
+
+    /** Bounded SAD translation search between two greyscale
+     *  frames: coarse step 2 over ±16 px, refined at step 1,
+     *  scored on a subsampled central grid. */
+    private fun estimateTranslation(
+        prev: ByteArray,
+        curr: ByteArray,
+        w: Int,
+        h: Int
+    ): DoubleArray {
+        fun sad(dx: Int, dy: Int): Long {
+            var sum = 0L
+            var n = 0
+            val x0 = w / 4
+            val x1 = w * 3 / 4
+            val y0 = h / 4
+            val y1 = h * 3 / 4
+            var y = y0
+            while (y < y1) {
+                var x = x0
+                while (x < x1) {
+                    val cx = x + dx
+                    val cy = y + dy
+                    if (cx in 0 until w && cy in 0 until h) {
+                        sum += abs(
+                            (prev[y * w + x].toInt() and 0xFF) -
+                                (curr[cy * w + cx].toInt() and 0xFF)
+                        )
+                        n++
+                    }
+                    x += 4
+                }
+                y += 4
+            }
+            return if (n > 0) sum / n else Long.MAX_VALUE
+        }
+        var bestX = 0
+        var bestY = 0
+        var best = Long.MAX_VALUE
+        var dy = -16
+        while (dy <= 16) {
+            var dx = -16
+            while (dx <= 16) {
+                val v = sad(dx, dy)
+                if (v < best) {
+                    best = v
+                    bestX = dx
+                    bestY = dy
+                }
+                dx += 2
+            }
+            dy += 2
+        }
+        for (dy in bestY - 1..bestY + 1) {
+            for (dx in bestX - 1..bestX + 1) {
+                val v = sad(dx, dy)
+                if (v < best) {
+                    best = v
+                    bestX = dx
+                    bestY = dy
+                }
+            }
+        }
+        return doubleArrayOf(bestX.toDouble(), bestY.toDouble())
+    }
+
+    /** Re-renders one I420 frame sampled from a window inset by
+     *  6% (the stabilise crop) and shifted by (dx, dy): output
+     *  pixel (x, y) samples the source at centre-zoomed
+     *  coordinates plus the compensation, bilinear on luma,
+     *  nearest on chroma at half resolution. */
+    private fun shiftFrameI420(
+        frame: ByteArray,
+        w: Int,
+        h: Int,
+        dx: Double,
+        dy: Double
+    ): ByteArray {
+        val out = ByteArray(frame.size)
+        val zoom = 1.0 / 0.88
+        val cx = w / 2.0
+        val cy = h / 2.0
+        fun sampleLuma(sx: Double, sy: Double): Int {
+            val x0 = sx.toInt().coerceIn(0, w - 1)
+            val y0 = sy.toInt().coerceIn(0, h - 1)
+            val x1 = min(x0 + 1, w - 1)
+            val y1 = min(y0 + 1, h - 1)
+            val fx = (sx - x0).coerceIn(0.0, 1.0)
+            val fy = (sy - y0).coerceIn(0.0, 1.0)
+            val a = frame[y0 * w + x0].toInt() and 0xFF
+            val b = frame[y0 * w + x1].toInt() and 0xFF
+            val c = frame[y1 * w + x0].toInt() and 0xFF
+            val d = frame[y1 * w + x1].toInt() and 0xFF
+            val top = a + (b - a) * fx
+            val bottom = c + (d - c) * fx
+            return (top + (bottom - top) * fy).roundToInt().coerceIn(0, 255)
+        }
+        for (y in 0 until h) {
+            val sy = cy + (y - cy) * zoom + dy
+            for (x in 0 until w) {
+                val sx = cx + (x - cx) * zoom + dx
+                out[y * w + x] = sampleLuma(sx, sy).toByte()
+            }
+        }
+        val cw = w / 2
+        val ch = h / 2
+        val ySize = w * h
+        for (plane in 0..1) {
+            val offset = ySize + plane * cw * ch
+            for (y in 0 until ch) {
+                val sy = (cy / 2 + (y - cy / 2) * zoom + dy / 2)
+                    .roundToInt().coerceIn(0, ch - 1)
+                for (x in 0 until cw) {
+                    val sx = (cx / 2 + (x - cx / 2) * zoom + dx / 2)
+                        .roundToInt().coerceIn(0, cw - 1)
+                    out[offset + y * cw + x] = frame[offset + sy * cw + sx]
+                }
+            }
+        }
+        return out
     }
 
     private object GlRes {

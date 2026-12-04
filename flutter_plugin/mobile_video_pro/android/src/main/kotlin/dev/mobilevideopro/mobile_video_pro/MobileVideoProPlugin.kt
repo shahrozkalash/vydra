@@ -96,7 +96,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val startMs: Long,
         val endMs: Long,
         val speed: Double,
-        val muted: Boolean
+        val muted: Boolean,
+        val lut: SingleColorLut? = null
     )
 
     /** A [SpeedProvider] holding one constant rate for a whole
@@ -134,7 +135,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val sourceStartMs: Long?,
         val sourceEndMs: Long?,
         val speed: Double,
-        val muted: Boolean = false
+        val muted: Boolean = false,
+        val lut: SingleColorLut? = null
     )
 
     /** One parsed extra-audio-track entry: the source range
@@ -242,6 +244,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "analyzeImage" -> analyzeImage(call, result)
             "reverseClip" -> reverseClip(call, result)
             "compositeOverlays" -> compositeOverlays(call, result)
+            "gradeVideo" -> gradeVideo(call, result)
+            "motionBlurClip" -> motionBlurClip(call, result)
+            "stabilizeClip" -> stabilizeClip(call, result)
+            "analyzeScopes" -> analyzeScopes(call, result)
             "publishToGallery" -> publishToGallery(call.argument<String>("path"), result)
             "shareFile" -> shareFile(call.argument<String>("path"), result)
             else -> result.notImplemented()
@@ -400,6 +406,24 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             )
             return
         }
+        // Builds Media3's nested-cube LUT from the flat
+        // R-major transport (shared by the config-wide grade
+        // below and the per-clip grades in the clips parsing).
+        fun buildLut(flatCube: List<*>, size: Int): SingleColorLut {
+            val cube = Array(size) { Array(size) { IntArray(size) } }
+            var flat = 0
+            for (r in 0 until size) {
+                for (g in 0 until size) {
+                    for (b in 0 until size) {
+                        cube[r][g][b] =
+                            (flatCube[flat] as? Number)?.toInt() ?: 0
+                        flat++
+                    }
+                }
+            }
+            return SingleColorLut.createFromCube(cube)
+        }
+
         // Colour grade: the Dart side sends a 3D LUT as a flat
         // list of packed ARGB ints in R-major order
         // (index = (r × size + g) × size + b). Media3's
@@ -421,18 +445,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 )
                 return
             }
-            val cube = Array(size) { Array(size) { IntArray(size) } }
-            var flat = 0
-            for (r in 0 until size) {
-                for (g in 0 until size) {
-                    for (b in 0 until size) {
-                        cube[r][g][b] =
-                            (lutCubeArg[flat] as? Number)?.toInt() ?: 0
-                        flat++
-                    }
-                }
-            }
-            SingleColorLut.createFromCube(cube)
+            buildLut(lutCubeArg, size)
         }
 
         // --- Typed boundaries: never silently produce a lesser file. ---
@@ -624,6 +637,28 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 // audio removed; the rest of the composition is
                 // unaffected.
                 val muted = map?.get("muted") as? Boolean ?: false
+                // Per-clip LUT (Smart Continuity, absent = the
+                // clip uses the config-wide grade): the app sends
+                // the COMPOSED cube (project grade, then the
+                // clip's correction) for clips that carry one.
+                val clipLutCube = map?.get("lutCube") as? List<*>
+                val clipLutSize = (map?.get("lutSize") as? Number)?.toInt() ?: 0
+                val clipLut: SingleColorLut? = if (clipLutCube == null) {
+                    null
+                } else {
+                    if (clipLutSize < 2 ||
+                        clipLutCube.size != clipLutSize * clipLutSize * clipLutSize
+                    ) {
+                        result.error(
+                            "invalid_grade",
+                            "A per-clip colour LUT cube must hold exactly " +
+                                "size³ entries with a size of at least 2.",
+                            null
+                        )
+                        return
+                    }
+                    buildLut(clipLutCube, clipLutSize)
+                }
                 if (clipPath.isNullOrBlank() || startMs == null || endMs == null) {
                     result.error(
                         "invalid_clips",
@@ -664,7 +699,9 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     )
                     return
                 }
-                parsedClips.add(ClipSpec(clipPath, startMs, endMs, speed, muted))
+                parsedClips.add(
+                    ClipSpec(clipPath, startMs, endMs, speed, muted, clipLut)
+                )
             }
             clips = parsedClips
         }
@@ -866,7 +903,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             endMs: Long?,
             speed: Double = 1.0,
             activeTexts: List<TextSpec> = emptyList(),
-            removeAudio: Boolean = false
+            removeAudio: Boolean = false,
+            lut: SingleColorLut? = gradeLut
         ): EditedMediaItem {
             val mediaItemBuilder = androidx.media3.common.MediaItem.Builder()
                 .setUri(Uri.fromFile(File(sourcePath)))
@@ -896,8 +934,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             // colour they were authored in. Every timeline
             // shape funnels through this builder, so one
             // insertion grades the whole V1 composition.
-            if (gradeLut != null) {
-                videoEffects.add(gradeLut)
+            if (lut != null) {
+                videoEffects.add(lut)
             }
             if (speed != 1.0) {
                 val speedPair = Effects.createExperimentalSpeedChangingEffect(
@@ -941,7 +979,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             clips?.map { spec ->
                 ItemSpec(
                     spec.sourcePath, spec.startMs, spec.endMs,
-                    spec.speed, spec.muted
+                    spec.speed, spec.muted, spec.lut
                 )
             }
                 ?: segments?.map { (startMs, endMs) ->
@@ -961,7 +999,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             itemSpecs.map { spec ->
                 editedItemFor(
                     spec.sourcePath, spec.sourceStartMs, spec.sourceEndMs,
-                    spec.speed, removeAudio = spec.muted
+                    spec.speed, removeAudio = spec.muted, lut = spec.lut
                 )
             }
         } else {
@@ -1020,7 +1058,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     built.add(
                         editedItemFor(
                             spec.sourcePath, subSrcStartMs, subSrcEndMs,
-                            spec.speed, active, removeAudio = spec.muted
+                            spec.speed, active, removeAudio = spec.muted,
+                            lut = spec.lut
                         )
                     )
                 }
@@ -1369,6 +1408,232 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }.start()
     }
 
+
+    // ------------------------------------------------------------------
+    // Grade pass + pre-renders (grade round 2) — the native
+    // engine's GL grade pass and the motion-blur / LockSteady
+    // pre-renders, on background threads like reverse/composite,
+    // with progress on the shared progress channel under the
+    // caller's operationId (phases "grade" / "motionblur" /
+    // "stabilize").
+    // ------------------------------------------------------------------
+
+    private fun gradeVideo(call: MethodCall, result: MethodChannel.Result) {
+        val inputPath = call.argument<String>("inputPath")
+        val outputPath = call.argument<String>("outputPath")
+        val operationId = call.argument<String>("operationId") ?: ""
+        val spatial = parseSpatial(call.argument<Map<*, *>>("spatial"))
+        if (inputPath.isNullOrBlank() || outputPath.isNullOrBlank() ||
+            spatial == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "gradeVideo needs inputPath, outputPath and spatial.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                nativeEngine.gradeVideo(inputPath, outputPath, spatial, operationId)
+                mainHandler.post {
+                    result.success(
+                        mapOf("outputPath" to outputPath, "status" to "completed")
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "grade_failed",
+                        e.message ?: "The grade render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun motionBlurClip(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val shutter = call.argument<Number>("shutter")?.toInt()
+        val operationId = call.argument<String>("operationId") ?: ""
+        if (sourcePath.isNullOrBlank() || startMs == null || endMs == null ||
+            shutter == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "motionBlurClip needs sourcePath, startMs, endMs and shutter.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.motionBlurClip(
+                    sourcePath, startMs, endMs, shutter, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "durationMs" to outcome.durationMs,
+                            "width" to outcome.width,
+                            "height" to outcome.height,
+                            "audioCopied" to outcome.audioCopied
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "prerender_failed",
+                        e.message ?: "The motion blur render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun stabilizeClip(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val operationId = call.argument<String>("operationId") ?: ""
+        if (sourcePath.isNullOrBlank() || startMs == null || endMs == null) {
+            result.error(
+                "invalid_arguments",
+                "stabilizeClip needs sourcePath, startMs and endMs.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.stabilizeClip(
+                    sourcePath, startMs, endMs, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "durationMs" to outcome.durationMs,
+                            "width" to outcome.width,
+                            "height" to outcome.height,
+                            "audioCopied" to outcome.audioCopied
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "prerender_failed",
+                        e.message ?: "The stabilize render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    // ------------------------------------------------------------------
+    // Colour scopes — per-column luma + RGB histograms of one
+    // still, the data form of color_scopes.py's waveform / RGB
+    // parade renders. 96 columns; counts normalised to 0..255
+    // against each histogram's own peak, so the app paints
+    // density directly as brightness.
+    // ------------------------------------------------------------------
+
+    private fun analyzeScopes(call: MethodCall, result: MethodChannel.Result) {
+        val path = call.argument<String>("imagePath")
+        if (path.isNullOrBlank() || !File(path).exists()) {
+            result.error("input_missing", "No file exists at path: $path", null)
+            return
+        }
+        Thread {
+            val scopes = try {
+                computeScopes(path)
+            } catch (e: Exception) {
+                null
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (scopes == null) {
+                    result.error(
+                        "analysis_failed",
+                        "Could not decode the image for scopes.",
+                        null
+                    )
+                } else {
+                    result.success(scopes)
+                }
+            }
+        }.start()
+    }
+
+    private fun computeScopes(path: String): Map<String, Any>? {
+        val bitmap = BitmapFactory.decodeFile(path) ?: return null
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) {
+            bitmap.recycle()
+            return null
+        }
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        bitmap.recycle()
+        val columns = 96
+        val lumaBins = 32
+        val channelBins = 16
+        val lumaHist = IntArray(columns * lumaBins)
+        val rHist = IntArray(columns * channelBins)
+        val gHist = IntArray(columns * channelBins)
+        val bHist = IntArray(columns * channelBins)
+        // Stride rows so a full-resolution still costs a bounded
+        // number of samples per column (~512).
+        var rowStride = 1
+        while (h / rowStride > 512 && rowStride < 64) rowStride++
+        var y = 0
+        while (y < h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val px = pixels[row + x]
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                val col = (x * columns / w).coerceIn(0, columns - 1)
+                val luma = (0.2126 * r + 0.7152 * g + 0.0722 * b)
+                    .toInt().coerceIn(0, 255)
+                lumaHist[col * lumaBins + luma * lumaBins / 256]++
+                rHist[col * channelBins + r * channelBins / 256]++
+                gHist[col * channelBins + g * channelBins / 256]++
+                bHist[col * channelBins + b * channelBins / 256]++
+            }
+            y += rowStride
+        }
+        fun normalised(hist: IntArray): List<Int> {
+            var peak = 1
+            for (v in hist) if (v > peak) peak = v
+            return hist.map { (it * 255 / peak) }
+        }
+        return mapOf(
+            "columns" to columns,
+            "lumaBins" to lumaBins,
+            "channelBins" to channelBins,
+            "lumaHist" to normalised(lumaHist),
+            "rHist" to normalised(rHist),
+            "gHist" to normalised(gHist),
+            "bHist" to normalised(bHist)
+        )
+    }
+
     // ------------------------------------------------------------------
     // Frame extraction — MediaMetadataRetriever stills for the
     // timeline filmstrip. One batched call: every requested
@@ -1493,6 +1758,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val paths = call.argument<List<String>>("imagePaths") ?: emptyList()
         val cubeArg = call.argument<List<Number>>("lutCube")
         val size = call.argument<Int>("lutSize") ?: 0
+        val spatial = parseSpatial(call.argument<Map<*, *>>("spatial"))
         if (cubeArg == null || size < 2 || cubeArg.size != size * size * size) {
             result.error(
                 "invalid_grade",
@@ -1504,18 +1770,83 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }
         val cube = IntArray(cubeArg.size) { cubeArg[it].toInt() }
         Thread {
-            val outputs = paths.map { path -> gradeStill(path, cube, size) }
+            val outputs = paths.map { path -> gradeStill(path, cube, size, spatial) }
             Handler(Looper.getMainLooper()).post { result.success(outputs) }
         }.start()
     }
 
+    /** Parses the flat spatial map (GradeSpatial.toMap on the
+     *  Dart side) into the engine's spec; null map → null spec
+     *  (nothing spatial active). */
+    private fun parseSpatial(
+        map: Map<*, *>?
+    ): NativeMediaEngine.SpatialSpec? {
+        if (map == null) return null
+        fun dbl(key: String): Double =
+            (map[key] as? Number)?.toDouble() ?: 0.0
+        val maskMap = map["mask"] as? Map<*, *>
+        val mask = if (maskMap == null) {
+            null
+        } else {
+            fun mdbl(key: String): Double =
+                (maskMap[key] as? Number)?.toDouble() ?: 0.0
+            NativeMediaEngine.MaskSpec(
+                shape = maskMap["shape"] as? String ?: "rect",
+                x = mdbl("x"), y = mdbl("y"),
+                w = mdbl("w"), h = mdbl("h"),
+                feather = mdbl("feather"), strength = mdbl("strength")
+            )
+        }
+        return NativeMediaEngine.SpatialSpec(
+            vignette = dbl("vignette"),
+            grain = dbl("grain"),
+            clarity = dbl("clarity"),
+            noiseReduction = dbl("noiseReduction"),
+            sharpen = dbl("sharpen"),
+            perspectiveH = dbl("perspectiveH"),
+            perspectiveV = dbl("perspectiveV"),
+            mask = mask
+        )
+    }
+
+    /** A short stable key for a spatial spec, folded into the
+     *  graded-still cache directory so differently-graded copies
+     *  of one still never collide. */
+    private fun spatialKey(spec: NativeMediaEngine.SpatialSpec?): String {
+        if (spec == null) return "plain"
+        val m = spec.mask
+        val maskPart = if (m == null) {
+            "nomask"
+        } else {
+            "${m.shape}_${(m.x * 1000).toInt()}_${(m.y * 1000).toInt()}_" +
+                "${(m.w * 1000).toInt()}_${(m.h * 1000).toInt()}_" +
+                "${(m.feather * 100).toInt()}_${(m.strength * 100).toInt()}"
+        }
+        return "sp_${(spec.vignette * 100).toInt()}_${(spec.grain * 100).toInt()}_" +
+            "${(spec.clarity * 100).toInt()}_${(spec.noiseReduction * 100).toInt()}_" +
+            "${(spec.sharpen * 100).toInt()}_${(spec.perspectiveH * 100).toInt()}_" +
+            "${(spec.perspectiveV * 100).toInt()}_$maskPart"
+    }
+
     /** Grades one still through the LUT and returns the graded
      *  copy's path (cached under cacheDir/graded/<lutHash>/), or
-     *  null when the image cannot be decoded or written. */
-    private fun gradeStill(sourcePath: String, cube: IntArray, size: Int): String? {
+     *  null when the image cannot be decoded or written. When
+     *  [spatial] is given, the CPU spatial pass runs over the
+     *  LUT-graded pixels too — the same math spec as the GL
+     *  grade pass (see NativeMedia.kt's grade section), so the
+     *  preview still matches the export's spatial render. */
+    private fun gradeStill(
+        sourcePath: String,
+        cube: IntArray,
+        size: Int,
+        spatial: NativeMediaEngine.SpatialSpec? = null
+    ): String? {
         val source = File(sourcePath)
         if (!source.exists()) return null
-        val cacheDir = File(appContext.cacheDir, "graded/${lutHash(cube)}")
+        val cacheDir = File(
+            appContext.cacheDir,
+            "graded/${lutHash(cube)}_${spatialKey(spatial)}"
+        )
         if (!cacheDir.exists()) cacheDir.mkdirs()
         val outFile = File(
             cacheDir,
@@ -1545,6 +1876,9 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 Color.green(px) / 255.0 * span,
                 Color.blue(px) / 255.0 * span
             )
+        }
+        if (spatial != null) {
+            applySpatialStill(pixels, w, h, spatial)
         }
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         out.setPixels(pixels, 0, w, 0, 0, w, h)
@@ -1588,6 +1922,270 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             return (c0 * (1 - tr) + c1 * tr).roundToInt().coerceIn(0, 255)
         }
         return (0xFF shl 24) or (blend(16) shl 16) or (blend(8) shl 8) or blend(0)
+    }
+
+
+    // ------------------------------------------------------------------
+    // CPU spatial still pass — the preview twin of the GL grade
+    // pass in NativeMedia.kt, implementing the SAME math spec
+    // (documented identically in both places): perspective warp
+    // first (bilinear, through the engine's homography), then
+    // noise reduction (mix toward a fine blur by 0.6 * amount),
+    // clarity (broad-blur luma local contrast, midtone-masked,
+    // clamped ±0.1765, luma-ratio applied), sharpen (fine-blur
+    // unsharp, clamped ±0.1569, applied after clarity — the CPU
+    // pass is the sequential reference the shader approximates),
+    // mask blur (feathered signed-distance weight, wide blur),
+    // vignette (1 - v*0.85*r^2.3 clamped at 0.05), and seeded
+    // grain (midtone-weighted, amplitude 0.065 * amount; the
+    // seed is fixed, so a still's grain is stable across
+    // refreshes — the GL pass seeds per frame instead).
+    // ------------------------------------------------------------------
+
+    /** Separable box blur of a single-channel double image. */
+    private fun boxBlurPlane(
+        src: DoubleArray,
+        w: Int,
+        h: Int,
+        radius: Int
+    ): DoubleArray {
+        if (radius <= 0) return src.copyOf()
+        val tmp = DoubleArray(src.size)
+        val out = DoubleArray(src.size)
+        val win = 2 * radius + 1
+        for (y in 0 until h) {
+            var acc = 0.0
+            val row = y * w
+            for (x in -radius..radius) {
+                acc += src[row + x.coerceIn(0, w - 1)]
+            }
+            for (x in 0 until w) {
+                tmp[row + x] = acc / win
+                val outX = (x - radius).coerceIn(0, w - 1)
+                val inX = (x + radius + 1).coerceIn(0, w - 1)
+                acc += src[row + inX] - src[row + outX]
+            }
+        }
+        for (x in 0 until w) {
+            var acc = 0.0
+            for (y in -radius..radius) {
+                acc += tmp[y.coerceIn(0, h - 1) * w + x]
+            }
+            for (y in 0 until h) {
+                out[y * w + x] = acc / win
+                val outY = (y - radius).coerceIn(0, h - 1)
+                val inY = (y + radius + 1).coerceIn(0, h - 1)
+                acc += tmp[inY * w + x] - tmp[outY * w + x]
+            }
+        }
+        return out
+    }
+
+    private fun applySpatialStill(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        spec: NativeMediaEngine.SpatialSpec
+    ) {
+        val n = w * h
+        val r = DoubleArray(n)
+        val g = DoubleArray(n)
+        val b = DoubleArray(n)
+        for (i in 0 until n) {
+            val px = pixels[i]
+            r[i] = Color.red(px) / 255.0
+            g[i] = Color.green(px) / 255.0
+            b[i] = Color.blue(px) / 255.0
+        }
+        fun lumaAt(i: Int): Double =
+            0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i]
+
+        // 1. Perspective warp (inverse-mapped, bilinear).
+        if (spec.perspectiveH != 0.0 || spec.perspectiveV != 0.0) {
+            val hom = nativeEngine.perspectiveHomography(spec)
+            val sr = r.copyOf()
+            val sg = g.copyOf()
+            val sb = b.copyOf()
+            fun samplePlane(
+                plane: DoubleArray,
+                sx: Double,
+                sy: Double
+            ): Double {
+                val x0 = sx.toInt().coerceIn(0, w - 1)
+                val y0 = sy.toInt().coerceIn(0, h - 1)
+                val x1 = minOf(x0 + 1, w - 1)
+                val y1 = minOf(y0 + 1, h - 1)
+                val fx = (sx - x0).coerceIn(0.0, 1.0)
+                val fy = (sy - y0).coerceIn(0.0, 1.0)
+                val top = plane[y0 * w + x0] +
+                    (plane[y0 * w + x1] - plane[y0 * w + x0]) * fx
+                val bottom = plane[y1 * w + x0] +
+                    (plane[y1 * w + x1] - plane[y1 * w + x0]) * fx
+                return top + (bottom - top) * fy
+            }
+            for (y in 0 until h) {
+                val oy = if (h > 1) y.toDouble() / (h - 1) else 0.0
+                for (x in 0 until w) {
+                    val ox = if (w > 1) x.toDouble() / (w - 1) else 0.0
+                    val denom = hom[6] * ox + hom[7] * oy + hom[8]
+                    if (denom == 0f) continue
+                    val sx = ((hom[0] * ox + hom[1] * oy + hom[2]) / denom)
+                        .toDouble() * (w - 1)
+                    val sy = ((hom[3] * ox + hom[4] * oy + hom[5]) / denom)
+                        .toDouble() * (h - 1)
+                    val i = y * w + x
+                    r[i] = samplePlane(sr, sx, sy)
+                    g[i] = samplePlane(sg, sx, sy)
+                    b[i] = samplePlane(sb, sx, sy)
+                }
+            }
+        }
+
+        val minSide = minOf(w, h).toDouble()
+        val broadRadius = maxOf(3.0, minSide * 0.012).toInt()
+        val fineRadius = maxOf(1.0, minSide / 420.0).toInt()
+
+        // 2. Noise reduction: mix toward the fine blur.
+        if (spec.noiseReduction > 0.0) {
+            val mixAmt = spec.noiseReduction * 0.6
+            val br = boxBlurPlane(r, w, h, fineRadius)
+            val bg = boxBlurPlane(g, w, h, fineRadius)
+            val bb = boxBlurPlane(b, w, h, fineRadius)
+            for (i in 0 until n) {
+                r[i] += (br[i] - r[i]) * mixAmt
+                g[i] += (bg[i] - g[i]) * mixAmt
+                b[i] += (bb[i] - b[i]) * mixAmt
+            }
+        }
+
+        // 3. Clarity, then sharpen — sequential luma deltas.
+        if (spec.clarity > 0.0 || spec.sharpen > 0.0) {
+            var luma = DoubleArray(n) { lumaAt(it) }
+            if (spec.clarity > 0.0) {
+                val broad = boxBlurPlane(luma, w, h, broadRadius)
+                val next = DoubleArray(n)
+                for (i in 0 until n) {
+                    val l = luma[i]
+                    val mid = 4.0 * l * (1.0 - l)
+                    val delta = ((l - broad[i]) * mid * spec.clarity * 1.25)
+                        .coerceIn(-0.1765, 0.1765)
+                    next[i] = (l + delta).coerceIn(0.0, 1.0)
+                }
+                luma = next
+            }
+            if (spec.sharpen > 0.0) {
+                val fine = boxBlurPlane(luma, w, h, fineRadius)
+                val next = DoubleArray(n)
+                for (i in 0 until n) {
+                    val l = luma[i]
+                    val delta = ((l - fine[i]) * spec.sharpen * 1.5)
+                        .coerceIn(-0.1569, 0.1569)
+                    next[i] = (l + delta).coerceIn(0.0, 1.0)
+                }
+                luma = next
+            }
+            for (i in 0 until n) {
+                val l = lumaAt(i)
+                val nl = luma[i]
+                if (l > 1e-5) {
+                    val scale = nl / l
+                    r[i] = (r[i] * scale).coerceIn(0.0, 1.0)
+                    g[i] = (g[i] * scale).coerceIn(0.0, 1.0)
+                    b[i] = (b[i] * scale).coerceIn(0.0, 1.0)
+                } else {
+                    val d = nl - l
+                    r[i] = (r[i] + d).coerceIn(0.0, 1.0)
+                    g[i] = (g[i] + d).coerceIn(0.0, 1.0)
+                    b[i] = (b[i] + d).coerceIn(0.0, 1.0)
+                }
+            }
+        }
+
+        // 4. Mask blur: feathered region, wide blur inside.
+        val mask = spec.mask
+        if (mask != null && mask.strength > 0.0) {
+            val maskRadius = maxOf(2.0, minSide * 0.06 * mask.strength).toInt()
+            val br = boxBlurPlane(r, w, h, maskRadius)
+            val bg = boxBlurPlane(g, w, h, maskRadius)
+            val bb = boxBlurPlane(b, w, h, maskRadius)
+            val aspect = w.toDouble() / h
+            val cx = (mask.x + mask.w / 2) * aspect
+            val cy = mask.y + mask.h / 2
+            val hx = mask.w / 2 * aspect
+            val hy = mask.h / 2
+            val featherDist = maxOf(mask.feather, 0.001) * minOf(hx, hy)
+            val blendScale = 0.25 + 0.75 * mask.strength
+            for (y in 0 until h) {
+                val oy = if (h > 1) y.toDouble() / (h - 1) else 0.0
+                for (x in 0 until w) {
+                    val ox = if (w > 1) x.toDouble() / (w - 1) else 0.0
+                    val px = ox * aspect
+                    val sd: Double = if (mask.shape == "oval") {
+                        val qx = (px - cx) / hx
+                        val qy = (oy - cy) / hy
+                        (kotlin.math.sqrt(qx * qx + qy * qy) - 1.0) *
+                            minOf(hx, hy)
+                    } else {
+                        val qx = kotlin.math.abs(px - cx) - hx
+                        val qy = kotlin.math.abs(oy - cy) - hy
+                        val ax = maxOf(qx, 0.0)
+                        val ay = maxOf(qy, 0.0)
+                        kotlin.math.sqrt(ax * ax + ay * ay) +
+                            minOf(maxOf(qx, qy), 0.0)
+                    }
+                    // Smoothstep falloff across the feather band.
+                    val t = ((sd + featherDist) / (2 * featherDist))
+                        .coerceIn(0.0, 1.0)
+                    val weight = 1.0 - t * t * (3.0 - 2.0 * t)
+                    if (weight <= 0.0) continue
+                    val i = y * w + x
+                    val amt = weight * blendScale
+                    r[i] += (br[i] - r[i]) * amt
+                    g[i] += (bg[i] - g[i]) * amt
+                    b[i] += (bb[i] - b[i]) * amt
+                }
+            }
+        }
+
+        // 5. Vignette.
+        if (spec.vignette > 0.0) {
+            for (y in 0 until h) {
+                val dy = if (h > 1) y.toDouble() / (h - 1) * 2 - 1 else 0.0
+                for (x in 0 until w) {
+                    val dx = if (w > 1) x.toDouble() / (w - 1) * 2 - 1 else 0.0
+                    val r2 = (dx * dx + dy * dy) * 0.5
+                    val falloff = (1.0 - spec.vignette * 0.85 *
+                        Math.pow(r2, 1.15)).coerceIn(0.05, 1.0)
+                    val i = y * w + x
+                    r[i] *= falloff
+                    g[i] *= falloff
+                    b[i] *= falloff
+                }
+            }
+        }
+
+        // 6. Grain: seeded, midtone-weighted (fixed seed — a
+        // still's grain is stable across refreshes).
+        if (spec.grain > 0.0) {
+            val random = java.util.Random(1337L)
+            for (i in 0 until n) {
+                val noise = (random.nextGaussian() +
+                    random.nextGaussian()) / 2.0
+                val l = lumaAt(i)
+                val mid = 0.35 + 0.65 * 4.0 * l * (1.0 - l)
+                val d = noise * spec.grain * 0.065 * mid
+                r[i] = (r[i] + d).coerceIn(0.0, 1.0)
+                g[i] = (g[i] + d).coerceIn(0.0, 1.0)
+                b[i] = (b[i] + d).coerceIn(0.0, 1.0)
+            }
+        }
+
+        for (i in 0 until n) {
+            pixels[i] = (0xFF shl 24) or
+                ((r[i] * 255).roundToInt().coerceIn(0, 255) shl 16) or
+                ((g[i] * 255).roundToInt().coerceIn(0, 255) shl 8) or
+                (b[i] * 255).roundToInt().coerceIn(0, 255)
+        }
     }
 
     /** FNV-1a hash of the flat LUT as hex — the cache key that

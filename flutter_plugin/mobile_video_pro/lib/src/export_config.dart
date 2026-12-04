@@ -32,6 +32,8 @@ class ExportClip {
     required this.end,
     this.speed = 1.0,
     this.muted = false,
+    this.lutCube,
+    this.lutSize,
   });
 
   final String sourcePath;
@@ -54,12 +56,29 @@ class ExportClip {
   /// Sent as `muted` only when true.
   final bool muted;
 
+  /// This clip's OWN 3D colour LUT (Smart Continuity): when set,
+  /// the native item builder grades THIS clip with this cube
+  /// instead of the config-wide [ExportConfig.lutCube]. The app
+  /// sends the COMPOSED cube (project grade, then the clip's
+  /// correction), so the native side needs no composition logic.
+  /// Same transport as the config LUT: [lutSize]³ packed ARGB
+  /// ints in R-major order. Sent only when set.
+  final List<int>? lutCube;
+
+  /// The per-clip LUT cube's side length; required whenever
+  /// [lutCube] is set.
+  final int? lutSize;
+
   Map<String, Object?> toMap() => {
     'sourcePath': sourcePath,
     'startMs': start.inMilliseconds,
     'endMs': end.inMilliseconds,
     if (speed != 1.0) 'speed': speed,
     if (muted) 'muted': true,
+    if (lutCube != null) ...{
+      'lutCube': lutCube,
+      'lutSize': lutSize,
+    },
   };
 }
 

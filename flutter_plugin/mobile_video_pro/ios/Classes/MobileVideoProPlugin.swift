@@ -112,6 +112,38 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 code: "composite_not_supported",
                 message: "Overlay compositing is not available in the iOS build.",
                 details: nil))
+        case "gradeVideo":
+            // The spatial GL grade pass is Android-only (OpenGL
+            // ES + MediaCodec in NativeMedia.kt); the iOS build
+            // is parked and the app does not offer the flow here.
+            result(FlutterError(
+                code: "grade_not_supported",
+                message: "Spatial grading is not available in the iOS build.",
+                details: nil))
+        case "motionBlurClip":
+            // The motion-blur pre-render is Android-only (plain
+            // MediaCodec work in NativeMedia.kt); the iOS build
+            // is parked and the app does not offer the flow here.
+            result(FlutterError(
+                code: "motionblur_not_supported",
+                message: "Motion blur rendering is not available in the iOS build.",
+                details: nil))
+        case "stabilizeClip":
+            // The LockSteady pre-render is Android-only (plain
+            // MediaCodec work in NativeMedia.kt); the iOS build
+            // is parked and the app does not offer the flow here.
+            result(FlutterError(
+                code: "stabilize_not_supported",
+                message: "Stabilize rendering is not available in the iOS build.",
+                details: nil))
+        case "analyzeScopes":
+            // The colour scopes analysis is Android-only (plain
+            // bitmap work beside the Media3 grade); the iOS build
+            // is parked and the app does not offer the flow here.
+            result(FlutterError(
+                code: "scopes_not_supported",
+                message: "Colour scopes are not available in the iOS build.",
+                details: nil))
         case "applyLutToImages", "analyzeImage":
             // The colour-grade still pipeline is Android-only
             // (plain bitmap LUT work beside the Media3 grade);

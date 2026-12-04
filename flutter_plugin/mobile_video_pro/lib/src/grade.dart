@@ -45,6 +45,184 @@ class FrameAnalysis {
   }
 }
 
+/// The spatial grade parameters a LUT cannot express
+/// (grade round 2): vignette, grain, clarity, noise reduction
+/// and sharpen as 0..1 amounts, perspective tilts in −1..1, and
+/// an optional mask-blur region. The SAME spec drives the
+/// native GL grade pass at export (NativeMedia.kt) and the CPU
+/// spatial still pass in preview (MobileVideoProPlugin.kt) —
+/// the two implementations share one math spec, documented in
+/// both places: neighbour-blur based local contrast (clarity),
+/// unsharp masking (sharpen), a bounded neighbour blend (noise
+/// reduction), radial darkening (vignette, the toolbox's
+/// 1 − v·0.85·r^2.3 falloff clamped at 0.05), seeded hash grain
+/// (the toolbox's midtone-weighted luminance grain, deterministic
+/// per frame position), a corner-pin homography (perspective),
+/// and a feathered region blur (mask).
+class GradeSpatial {
+  const GradeSpatial({
+    this.vignette = 0,
+    this.grain = 0,
+    this.clarity = 0,
+    this.noiseReduction = 0,
+    this.sharpen = 0,
+    this.perspectiveH = 0,
+    this.perspectiveV = 0,
+    this.mask,
+  });
+
+  final double vignette;
+  final double grain;
+  final double clarity;
+  final double noiseReduction;
+  final double sharpen;
+  final double perspectiveH;
+  final double perspectiveV;
+  final MaskBlurSpec? mask;
+
+  /// Builds a spec from the flat map the app's project model
+  /// produces (GradeSettings.spatialParams). Null when the map
+  /// is null — nothing spatial is active.
+  static GradeSpatial? fromMap(Map<String, Object?>? map) {
+    if (map == null) return null;
+    double read(String key) {
+      final Object? v = map[key];
+      return v is num ? v.toDouble() : 0.0;
+    }
+
+    final Object? maskRaw = map['mask'];
+    return GradeSpatial(
+      vignette: read('vignette'),
+      grain: read('grain'),
+      clarity: read('clarity'),
+      noiseReduction: read('noiseReduction'),
+      sharpen: read('sharpen'),
+      perspectiveH: read('perspectiveH'),
+      perspectiveV: read('perspectiveV'),
+      mask: maskRaw is Map
+          ? MaskBlurSpec.fromMap(maskRaw.cast<String, Object?>())
+          : null,
+    );
+  }
+
+  Map<String, Object?> toMap() => <String, Object?>{
+        'vignette': vignette,
+        'grain': grain,
+        'clarity': clarity,
+        'noiseReduction': noiseReduction,
+        'sharpen': sharpen,
+        'perspectiveH': perspectiveH,
+        'perspectiveV': perspectiveV,
+        if (mask != null) 'mask': mask!.toMap(),
+      };
+}
+
+/// One mask-blur region for the grade passes: a rectangle or
+/// oval of the frame ([x]/[y] top-left, [w]/[h] size, all frame
+/// fractions, y down) blurred with a feathered edge. [feather]
+/// and [strength] are 0..1.
+class MaskBlurSpec {
+  const MaskBlurSpec({
+    required this.shape,
+    required this.x,
+    required this.y,
+    required this.w,
+    required this.h,
+    required this.feather,
+    required this.strength,
+  });
+
+  final String shape;
+  final double x;
+  final double y;
+  final double w;
+  final double h;
+  final double feather;
+  final double strength;
+
+  static MaskBlurSpec fromMap(Map<String, Object?> map) {
+    double read(String key) {
+      final Object? v = map[key];
+      return v is num ? v.toDouble() : 0.0;
+    }
+
+    return MaskBlurSpec(
+      shape: map['shape'] as String? ?? 'rect',
+      x: read('x'),
+      y: read('y'),
+      w: read('w'),
+      h: read('h'),
+      feather: read('feather'),
+      strength: read('strength'),
+    );
+  }
+
+  Map<String, Object?> toMap() => <String, Object?>{
+        'shape': shape,
+        'x': x,
+        'y': y,
+        'w': w,
+        'h': h,
+        'feather': feather,
+        'strength': strength,
+      };
+}
+
+/// Colour scopes data for one still (grade round 2): per-column
+/// histograms the app paints its waveform + RGB parade from.
+/// [columns] vertical slices of the frame; [lumaBins] bins per
+/// column for the luma waveform and [channelBins] per column
+/// per channel for the parade. Histograms are flat lists in
+/// column-major order (index = column × bins + bin), counts
+/// normalised to 0..255 by the native side.
+class ScopesData {
+  const ScopesData({
+    required this.columns,
+    required this.lumaBins,
+    required this.channelBins,
+    required this.lumaHist,
+    required this.rHist,
+    required this.gHist,
+    required this.bHist,
+  });
+
+  final int columns;
+  final int lumaBins;
+  final int channelBins;
+  final List<int> lumaHist;
+  final List<int> rHist;
+  final List<int> gHist;
+  final List<int> bHist;
+
+  static ScopesData? fromMap(Object? value) {
+    if (value is! Map) return null;
+    List<int> readList(String key) {
+      final Object? v = value[key];
+      if (v is List) {
+        return v.map((Object? e) => e is num ? e.toInt() : 0).toList();
+      }
+      return const <int>[];
+    }
+
+    int readInt(String key) {
+      final Object? v = value[key];
+      return v is num ? v.toInt() : 0;
+    }
+
+    final ScopesData data = ScopesData(
+      columns: readInt('columns'),
+      lumaBins: readInt('lumaBins'),
+      channelBins: readInt('channelBins'),
+      lumaHist: readList('lumaHist'),
+      rHist: readList('rHist'),
+      gHist: readList('gHist'),
+      bHist: readList('bHist'),
+    );
+    if (data.columns <= 0 || data.lumaHist.isEmpty) return null;
+    return data;
+  }
+}
+
 /// The colour-grade still pipeline (M3): the same 3D LUT the
 /// export applies through Media3, applied natively to still
 /// images on disk so the editor's preview shows exactly the
@@ -75,6 +253,7 @@ class MobileVideoGrade {
     required List<String> imagePaths,
     required List<int> lutCube,
     required int lutSize,
+    GradeSpatial? spatial,
   }) async {
     final Object? raw = await _channel.invokeMethod<Object?>(
       'applyLutToImages',
@@ -82,6 +261,7 @@ class MobileVideoGrade {
         'imagePaths': imagePaths,
         'lutCube': lutCube,
         'lutSize': lutSize,
+        if (spatial != null) 'spatial': spatial.toMap(),
       },
     );
     if (raw is List) {
@@ -103,5 +283,21 @@ class MobileVideoGrade {
       <String, Object?>{'imagePath': imagePath},
     );
     return FrameAnalysis.fromMap(raw);
+  }
+
+  /// Computes the colour scopes payload for the image at
+  /// [imagePath]: per-column luma and RGB histograms (96
+  /// columns) the app's Color Scopes panel paints its waveform
+  /// and RGB parade from — the data form of the toolbox's
+  /// color_scopes.py renders. Returns null when the platform
+  /// answers with something unparseable; throws a
+  /// [PlatformException] when the image cannot be read or the
+  /// build has no pipeline (iOS: `scopes_not_supported`).
+  static Future<ScopesData?> analyzeScopes(String imagePath) async {
+    final Object? raw = await _channel.invokeMethod<Object?>(
+      'analyzeScopes',
+      <String, Object?>{'imagePath': imagePath},
+    );
+    return ScopesData.fromMap(raw);
   }
 }

@@ -133,6 +133,27 @@ List<ExportIssue> validateExportConfig(ExportConfig c) {
           'Clip speed must be a positive rate no greater than 8x.',
         );
       }
+      // Per-clip LUT (Smart Continuity): same cube contract as
+      // the config-wide LUT.
+      if (clip.lutCube != null) {
+        if (clip.lutSize == null || clip.lutSize! < 2) {
+          error(
+            'invalid_grade',
+            'A per-clip colour LUT needs its cube size (at least 2).',
+          );
+        } else if (clip.lutCube!.length !=
+            clip.lutSize! * clip.lutSize! * clip.lutSize!) {
+          error(
+            'invalid_grade',
+            'A per-clip colour LUT cube must hold exactly size³ entries.',
+          );
+        }
+      } else if (clip.lutSize != null) {
+        error(
+          'invalid_grade',
+          'A per-clip LUT size without a LUT cube is meaningless.',
+        );
+      }
     }
   }
   final List<ExportText>? texts = c.texts;
