@@ -9,6 +9,10 @@ import 'package:flutter/material.dart';
 /// and a MONOCHROME scheme — neutral gray surfaces, white text, and a
 /// white accent reserved for the active tool and premium (Vydra Pass)
 /// moments. No color tint anywhere; primary actions are white on black.
+/// Chrome-silver polish (2026-12-04, from the user's install-screen
+/// reference): the brand wordmark and filled primary buttons wear a
+/// polished-metal silver gradient, and frosted surfaces carry a subtle
+/// top-down sheen — glossy black + chrome silver, no layout change.
 class VydraColors {
   VydraColors._();
 
@@ -39,6 +43,43 @@ class VydraColors {
 
   /// Foreground on an accent fill — black (white button, black text).
   static const Color onAccent = Color(0xFF000000);
+
+  /// Flat chrome-silver — the metallic companion to [accent]: chip
+  /// text/icons, the Pass chip border, anywhere a full gradient would
+  /// be too much.
+  static const Color silver = Color(0xFFD9D9DE);
+
+  /// Polished-chrome gradient: bright at the top, a hard bright band
+  /// through the middle, darker toward the bottom — like the metal
+  /// wordmark on the install screen. Used for the brand wordmark
+  /// (via ShaderMask) and for filled primary buttons.
+  static const LinearGradient silverGradient = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: <Color>[
+      Color(0xFFF5F5F7),
+      Color(0xFFEDEDF0),
+      Color(0xFFC7C7CC),
+      Color(0xFFAEAEB5),
+      Color(0xFF8E8E93),
+    ],
+    stops: <double>[0.0, 0.38, 0.55, 0.78, 1.0],
+  );
+
+  /// A raised surface lit from above: [surface] with a soft white
+  /// sheen at the top edge settling into [surfaceRaised] — the
+  /// glossy-black half of the chrome look, for cards and the
+  /// preview frame.
+  static const LinearGradient surfaceSheen = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: <Color>[
+      Color(0xFF26262B),
+      surface,
+      surfaceRaised,
+    ],
+    stops: <double>[0.0, 0.4, 1.0],
+  );
   static const Color textPrimary = Color(0xFFFFFFFF);
   static const Color textSecondary = Color(0xFF9A9AA0);
   static const Color textTertiary = Color(0xFF636366);
