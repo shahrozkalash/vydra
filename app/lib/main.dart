@@ -1280,6 +1280,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: _buildTrimCard(),
                 ),
+              if (_showTimeline) _buildTimeline(),
             ],
           ),
         ),
@@ -1363,6 +1364,213 @@ class _EditorScreenState extends State<EditorScreen> {
       onEndChanged: _onTrimEndChanged,
       onChangeEnd: _persistTrim,
       onReset: _resetTrim,
+    );
+  }
+
+  /// Whether the timeline bar shows: Edit tab, a video project
+  /// with an imported clip whose player is initialized.
+  bool get _showTimeline =>
+      _tab == 0 &&
+      !widget.project.isPhoto &&
+      _videoReady &&
+      !_videoMissing &&
+      _controller != null &&
+      _durationMs > 0;
+
+  void _seekToFraction(double fraction) {
+    final VideoPlayerController? controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    final int durationMs = controller.value.duration.inMilliseconds;
+    if (durationMs <= 0) return;
+    controller.seekTo(
+      Duration(
+        milliseconds: (fraction.clamp(0.0, 1.0) * durationMs).round(),
+      ),
+    );
+  }
+
+  /// The timeline bar: one track for the whole clip, pinned under
+  /// the preview just above the tools strip. The plugin's timeline
+  /// API is a data model (OTIO/EDL export) with no frame
+  /// extraction, so the track is styled rather than a filmstrip:
+  /// tick marks, the clip's start/end times, a playhead that
+  /// follows playback, and the trim range kept bright while
+  /// everything outside it dims (the sliders stay the trim
+  /// controls; both read the same state). Tap or drag anywhere on
+  /// the track to seek. While an export is being previewed the
+  /// track shows the exported file's full range, undimmed. The
+  /// live position readout lives on the transport bar, so the
+  /// timeline carries only the static end labels.
+  Widget _buildTimeline() {
+    final VideoPlayerController controller = _controller!;
+    final int durationMs = _durationMs;
+    final bool showTrim = !_previewingExport && _hasTrim;
+    final double trimStartFraction =
+        showTrim ? (_trimStartMs ?? 0) / durationMs : 0;
+    final double trimEndFraction =
+        showTrim ? (_trimEndMs ?? durationMs.toDouble()) / durationMs : 1;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final double width = constraints.maxWidth;
+              double xFor(double fraction) =>
+                  (fraction * width).clamp(0.0, width).toDouble();
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (TapUpDetails details) =>
+                    _seekToFraction(details.localPosition.dx / width),
+                onHorizontalDragStart: (DragStartDetails details) =>
+                    _seekToFraction(details.localPosition.dx / width),
+                onHorizontalDragUpdate: (DragUpdateDetails details) =>
+                    _seekToFraction(details.localPosition.dx / width),
+                child: Container(
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: VydraColors.surfaceRaised,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: VydraColors.border),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: ValueListenableBuilder<VideoPlayerValue>(
+                      valueListenable: controller,
+                      builder: (
+                        BuildContext context,
+                        VideoPlayerValue value,
+                        Widget? child,
+                      ) {
+                        final int durMs = value.duration.inMilliseconds;
+                        final double playFraction = durMs > 0
+                            ? (value.position.inMilliseconds / durMs)
+                                .clamp(0.0, 1.0)
+                                .toDouble()
+                            : 0.0;
+                        final double headX = (playFraction * width)
+                            .clamp(6.0, width - 6.0)
+                            .toDouble();
+                        return Stack(
+                          children: <Widget>[
+                            // Tick marks every tenth of the clip.
+                            Positioned.fill(
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: <Widget>[
+                                  for (int i = 0; i < 11; i++)
+                                    Container(
+                                      width: 1,
+                                      height: i % 5 == 0 ? 12 : 7,
+                                      color: VydraColors.border,
+                                    ),
+                                ],
+                              ),
+                            ),
+                            if (showTrim) ...<Widget>[
+                              Positioned(
+                                left: 0,
+                                top: 0,
+                                bottom: 0,
+                                width: xFor(trimStartFraction),
+                                child: const ColoredBox(
+                                  color: Color(0x8C000000),
+                                ),
+                              ),
+                              Positioned(
+                                left: xFor(trimEndFraction),
+                                right: 0,
+                                top: 0,
+                                bottom: 0,
+                                child: const ColoredBox(
+                                  color: Color(0x8C000000),
+                                ),
+                              ),
+                              Positioned(
+                                left: (xFor(trimStartFraction) - 1)
+                                    .clamp(0.0, width - 2)
+                                    .toDouble(),
+                                top: 0,
+                                bottom: 0,
+                                child: Container(
+                                  width: 2,
+                                  color: VydraColors.silver,
+                                ),
+                              ),
+                              Positioned(
+                                left: (xFor(trimEndFraction) - 1)
+                                    .clamp(0.0, width - 2)
+                                    .toDouble(),
+                                top: 0,
+                                bottom: 0,
+                                child: Container(
+                                  width: 2,
+                                  color: VydraColors.silver,
+                                ),
+                              ),
+                            ],
+                            // Playhead: knob on top, line through the
+                            // track, centered on the play position.
+                            Positioned(
+                              left: headX - 6,
+                              top: 0,
+                              bottom: 0,
+                              width: 12,
+                              child: Column(
+                                children: <Widget>[
+                                  Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: const BoxDecoration(
+                                      color: VydraColors.silver,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: Center(
+                                      child: Container(
+                                        width: 2,
+                                        color: VydraColors.silver,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              const Text(
+                '0:00',
+                style: TextStyle(
+                  fontSize: 10,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+              Text(
+                _formatDuration(Duration(milliseconds: durationMs)),
+                style: const TextStyle(
+                  fontSize: 10,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
