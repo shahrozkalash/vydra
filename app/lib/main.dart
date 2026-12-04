@@ -874,15 +874,20 @@ class _TrackPlayer {
 /// One timeline lane's build spec (see _EditorScreenState's
 /// timeline builder): its header chip label, height,
 /// mute-dimming flag, the track widget itself, and its tap /
-/// long-press handlers.
+/// long-press handlers. [muteControl] marks an AUDIO lane: its
+/// header chip carries a speaker glyph (live / muted) and
+/// [onHeaderTap] toggles that lane's own mute — there is no
+/// global mute button anymore.
 typedef _LaneSpec = ({
   String label,
   double height,
   bool muted,
+  bool muteControl,
   Widget track,
   void Function(double fraction) onTap,
   void Function(double fraction) onTapUp,
-  VoidCallback? onLongPress
+  VoidCallback? onLongPress,
+  VoidCallback? onHeaderTap
 });
 
 class EditorScreen extends StatefulWidget {
@@ -1055,6 +1060,21 @@ class _EditorScreenState extends State<EditorScreen> {
   /// empty.
   List<List<OverlayClip>> _vTracks = <List<OverlayClip>>[];
   List<List<OverlayClip>> _aTracks = <List<OverlayClip>>[];
+
+  /// Per-track mute for the extra AUDIO tracks, parallel to
+  /// [_aTracks] (index 0 is A2's mute, …), mirrored from the
+  /// project on load and persisted back on every change: a
+  /// muted track is silent in the preview and left out of
+  /// exports. A1's mute is the project's own [Project.muted]
+  /// (A1 is V1's audio); the video tracks have no mute —
+  /// overlay clips carry no audio in the preview or in exports.
+  List<bool> _aTrackMuted = <bool>[];
+
+  /// Extra audio track [track]'s mute flag, tolerating a short
+  /// list (a project saved before per-track mute, or a list not
+  /// yet fitted to the track count): missing means live.
+  bool _aTrackMutedAt(int track) =>
+      track >= 0 && track < _aTrackMuted.length && _aTrackMuted[track];
 
   /// One preview player per extra track, kept parallel to the
   /// track lists: each follows the main transport (play/pause
@@ -1636,6 +1656,14 @@ class _EditorScreenState extends State<EditorScreen> {
     _aTracks = (widget.project.aTracks ?? const <List<OverlayClip>>[])
         .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
         .toList();
+    // The per-track mute list, fitted to the track count: a
+    // saved list can be shorter (older projects) — the missing
+    // tracks are live.
+    _aTrackMuted = <bool>[
+      for (int i = 0; i < _aTracks.length; i++)
+        i < widget.project.aTrackMuted.length &&
+            widget.project.aTrackMuted[i],
+    ];
     _texts = List<TextItem>.of(widget.project.texts);
     _selectedTextId = null;
     _grade = widget.project.grade;
@@ -1779,7 +1807,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _syncTrackPlayer(_vPlayers[i], _vTracks[i], muted: true);
     }
     for (int i = 0; i < _aTracks.length; i++) {
-      _syncTrackPlayer(_aPlayers[i], _aTracks[i], muted: false);
+      _syncTrackPlayer(_aPlayers[i], _aTracks[i], muted: _aTrackMutedAt(i));
     }
   }
 
@@ -2255,11 +2283,13 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
 
-  /// Mute toggle (timeline transport header): flips the project's
-  /// persisted muted flag, applies it to the live player
-  /// immediately, and saves. Exports read the same flag: a muted
-  /// project renders its MAIN track silent — extra audio tracks
-  /// still render, exactly as they still play in the preview.
+  /// A1's mute toggle (the A1 lane's header chip — there is no
+  /// global mute button): flips the project's persisted muted
+  /// flag, applies it to the live player immediately, and
+  /// saves. Exports read the same flag: a muted project renders
+  /// its MAIN track silent — extra audio tracks still render,
+  /// exactly as they still play in the preview; each of those
+  /// has its own mute (see [_toggleTrackMute]).
   void _toggleMute() {
     final bool muted = !widget.project.muted;
     _pushHistory();
@@ -2269,6 +2299,32 @@ class _EditorScreenState extends State<EditorScreen> {
     _controller?.setVolume(muted ? 0.0 : 1.0);
     widget.store.update(widget.project);
   }
+
+  /// One extra audio track's mute toggle (that track's lane
+  /// header chip): flips the track's persisted flag, applies it
+  /// to the track's live preview player immediately, and saves.
+  /// A muted track is also left out of exports entirely (see
+  /// the export builder). Mirrors [_toggleMute]'s shape,
+  /// including the explicit history push.
+  void _toggleTrackMute(int track) {
+    if (track < 0 || track >= _aTracks.length) return;
+    final bool muted = !_aTrackMutedAt(track);
+    _pushHistory();
+    setState(() {
+      // Rebuild the list fitted to the track count, so the
+      // persisted form is always parallel to the tracks.
+      _aTrackMuted = <bool>[
+        for (int i = 0; i < _aTracks.length; i++)
+          i == track ? muted : _aTrackMutedAt(i),
+      ];
+      widget.project.aTrackMuted = List<bool>.of(_aTrackMuted);
+    });
+    if (track < _aPlayers.length) {
+      _aPlayers[track].controller?.setVolume(muted ? 0.0 : 1.0);
+    }
+    widget.store.update(widget.project);
+  }
+
 
   // ------------------------------------------------------------------
   // Trim (Edit tab).
@@ -2524,6 +2580,7 @@ class _EditorScreenState extends State<EditorScreen> {
       p.a2Clips = restored.a2Clips;
       p.vTracks = restored.vTracks;
       p.aTracks = restored.aTracks;
+      p.aTrackMuted = restored.aTrackMuted;
       p.filmstripColor = restored.filmstripColor;
       p.texts = restored.texts;
       p.exportPreset = restored.exportPreset;
@@ -2549,6 +2606,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _selectedOverlay = null;
         _vTracks = <List<OverlayClip>>[];
         _aTracks = <List<OverlayClip>>[];
+        _aTrackMuted = <bool>[];
         _texts = <TextItem>[];
         _selectedTextId = null;
         _grade = restored.grade;
@@ -2855,6 +2913,7 @@ class _EditorScreenState extends State<EditorScreen> {
     widget.project.aTracks = _aTracks
         .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
         .toList();
+    widget.project.aTrackMuted = List<bool>.of(_aTrackMuted);
     widget.project.hasV2 = _vTracks.isNotEmpty;
     widget.project.hasA2 = _aTracks.isNotEmpty;
     widget.project.v2Clips =
@@ -3234,18 +3293,21 @@ class _EditorScreenState extends State<EditorScreen> {
       // entries, clamped to the edit's span (an entry can
       // outlive the edit after clips shrink; its tail is cut,
       // and an entry starting past the end drops out). Tracks
-      // that end up empty are not sent. Any audio track at all
-      // forces the clips route — the plain single-item path is
-      // a one-sequence export.
+      // that end up empty are not sent — and neither is a MUTED
+      // track: its own mute (see _toggleTrackMute) leaves it out
+      // of the composition entirely, so it contributes nothing.
+      // Any audio track at all forces the clips route — the
+      // plain single-item path is a one-sequence export.
       final List<ExportAudioTrack> exportAudioTracks =
           <ExportAudioTrack>[
-        for (final List<OverlayClip> track in _aTracks)
-          if (track.any(
-            (OverlayClip e) => e.startOffsetMs < editDuration,
-          ))
+        for (int t = 0; t < _aTracks.length; t++)
+          if (!_aTrackMutedAt(t) &&
+              _aTracks[t].any(
+                (OverlayClip e) => e.startOffsetMs < editDuration,
+              ))
             ExportAudioTrack(
               clips: <ExportAudioClip>[
-                for (final OverlayClip e in track)
+                for (final OverlayClip e in _aTracks[t])
                   if (e.startOffsetMs < editDuration)
                     ExportAudioClip(
                       sourcePath: e.sourcePath,
@@ -5147,7 +5209,8 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The timeline block's transport header: one slim row directly
   /// above the lanes, spanning the block's full width (over the
   /// lane-header column too) — play/pause, the live timecode, and
-  /// on the right the mute toggle. Playback
+  /// on the right the undo/redo pair. (Mute is NOT here: every
+  /// audio lane carries its own, on its header chip.) Playback
   /// controls live WITH the timeline because this is an editing
   /// tool, not a player: nothing overlays the picture, and there
   /// is no seek slider here — scrubbing happens on the lanes
@@ -5178,7 +5241,6 @@ class _EditorScreenState extends State<EditorScreen> {
           final int totalMs = editClock
               ? _editDurationMs
               : value.duration.inMilliseconds;
-          final bool muted = widget.project.muted;
           return Row(
             children: <Widget>[
               IconButton(
@@ -5242,22 +5304,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 icon: Icons.redo,
                 tooltip: 'Redo',
                 onPressed: _redoStack.isEmpty ? null : _redo,
-              ),
-              const SizedBox(width: 8),
-              IconButton(
-                icon: Icon(
-                  muted ? Icons.volume_off : Icons.volume_up,
-                  size: 20,
-                  color: VydraColors.textPrimary,
-                ),
-                tooltip: muted ? 'Unmute' : 'Mute',
-                onPressed: _toggleMute,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(
-                  minWidth: 36,
-                  minHeight: 36,
-                ),
-                visualDensity: VisualDensity.compact,
               ),
             ],
           );
@@ -5383,6 +5429,12 @@ class _EditorScreenState extends State<EditorScreen> {
           ..._aTracks,
           <OverlayClip>[],
         ];
+        // A new track starts live; the mute list grows with it
+        // (rebuilt fitted to the new track count — the new last
+        // entry reads as live).
+        _aTrackMuted = <bool>[
+          for (int i = 0; i < _aTracks.length; i++) _aTrackMutedAt(i),
+        ];
         _aPlayers = <_TrackPlayer>[..._aPlayers, _TrackPlayer()];
       }
     });
@@ -5430,6 +5482,13 @@ class _EditorScreenState extends State<EditorScreen> {
         _aTracks = <List<OverlayClip>>[
           ..._aTracks.sublist(0, track),
           ..._aTracks.sublist(track + 1),
+        ];
+        // The removed track's mute flag goes with it; the
+        // tracks above it keep theirs (they shift down a
+        // number, flags and all).
+        _aTrackMuted = <bool>[
+          for (int i = 0; i < _aTrackMuted.length; i++)
+            if (i != track) _aTrackMuted[i],
         ];
         _aPlayers = <_TrackPlayer>[
           ..._aPlayers.sublist(0, track),
@@ -5524,7 +5583,12 @@ class _EditorScreenState extends State<EditorScreen> {
               // audio tracks in order. Each spec carries its own
               // height (V1 grows in filmstrip mode), tap handler
               // (select on the clip lanes, seek-only on A1) and
-              // long-press (extra tracks remove themselves).
+              // long-press (extra tracks remove themselves). The
+              // AUDIO lanes (A1 and the extra A-tracks) are mute
+              // lanes: their header chip carries the speaker
+              // glyph and tapping it toggles that lane's own
+              // mute — the video lanes have no sound of their
+              // own to mute.
               final List<_LaneSpec> lanes = <_LaneSpec>[];
               if (!_previewingExport) {
                 for (int t = _vTracks.length - 1; t >= 0; t--) {
@@ -5532,6 +5596,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     label: _videoTrackLabel(t),
                     height: laneHeight,
                     muted: false,
+                    muteControl: false,
                     track: _buildOverlayTrack(
                       laneWidth,
                       totalMs,
@@ -5548,6 +5613,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         _onOverlayLaneTapUp(true, t, fraction),
                     onLongPress: () =>
                         _removeTrack(video: true, track: t),
+                    onHeaderTap: null,
                   ));
                 }
               }
@@ -5555,31 +5621,37 @@ class _EditorScreenState extends State<EditorScreen> {
                 label: 'V1',
                 height: _v1LaneHeight,
                 muted: false,
+                muteControl: false,
                 track: _buildVideoTrack(laneWidth, totalMs),
                 onTap: _onTimelineTap,
                 onTapUp: _onTimelineTapUp,
                 onLongPress: null,
+                onHeaderTap: null,
               ));
               lanes.add((
                 label: 'A1',
                 height: laneHeight,
                 muted: audioMuted,
+                muteControl: true,
                 track:
                     _buildAudioTrack(laneWidth, totalMs, muted: audioMuted),
                 onTap: _seekToFraction,
                 onTapUp: _seekToFraction,
                 onLongPress: null,
+                onHeaderTap: _toggleMute,
               ));
               if (!_previewingExport) {
                 for (int t = 0; t < _aTracks.length; t++) {
                   lanes.add((
                     label: _audioTrackLabel(t),
                     height: laneHeight,
-                    muted: false,
+                    muted: _aTrackMutedAt(t),
+                    muteControl: true,
                     track: _buildOverlayTrack(
                       laneWidth,
                       totalMs,
                       _aTracks[t],
+                      muted: _aTrackMutedAt(t),
                       selectedIndex: (selectedOverlay != null &&
                               !selectedOverlay.video &&
                               selectedOverlay.track == t)
@@ -5592,6 +5664,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         _onOverlayLaneTapUp(false, t, fraction),
                     onLongPress: () =>
                         _removeTrack(video: false, track: t),
+                    onHeaderTap: () => _toggleTrackMute(t),
                   ));
                 }
               }
@@ -5611,6 +5684,8 @@ class _EditorScreenState extends State<EditorScreen> {
                               lanes[i].label,
                               lanes[i].height,
                               muted: lanes[i].muted,
+                              muteControl: lanes[i].muteControl,
+                              onTap: lanes[i].onHeaderTap,
                               onLongPress: lanes[i].onLongPress,
                             ),
                             const SizedBox(width: headerGap),
@@ -5767,15 +5842,21 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// A lane's fixed header chip (V1, A1, …) in the timeline's
-  /// left column, aligned with its lane. A muted lane (A1, when
-  /// the project is muted) carries a tiny speaker-off mark next
-  /// to its label and a dimmer label colour. The extra tracks'
-  /// chips take [onLongPress] — long-pressing removes the track
-  /// (see [_removeTrack]).
+  /// left column, aligned with its lane. An AUDIO lane's chip
+  /// ([muteControl]) is that lane's own mute switch: it carries
+  /// a tiny speaker glyph next to its label — speaker when live,
+  /// speaker-off when muted — and the whole chip is the tap
+  /// target for [onTap] (the mute toggle). A muted lane also
+  /// gets a dimmer label colour. The extra tracks' chips take
+  /// [onLongPress] as well — long-pressing removes the track
+  /// (see [_removeTrack]). Video lanes get neither: their clips
+  /// carry no audio of their own (V1's sound is A1's).
   Widget _laneHeader(
     String label,
     double height, {
     bool muted = false,
+    bool muteControl = false,
+    VoidCallback? onTap,
     VoidCallback? onLongPress,
   }) {
     final Widget chip = Container(
@@ -5801,20 +5882,24 @@ class _EditorScreenState extends State<EditorScreen> {
                     : VydraColors.textSecondary,
               ),
             ),
-            if (muted) ...<Widget>[
+            if (muteControl) ...<Widget>[
               const SizedBox(width: 2),
-              const Icon(
-                Icons.volume_off,
+              Icon(
+                muted ? Icons.volume_off : Icons.volume_up,
                 size: 9,
-                color: VydraColors.textTertiary,
+                color: muted
+                    ? VydraColors.textTertiary
+                    : VydraColors.textSecondary,
               ),
             ],
           ],
         ),
       ),
     );
-    if (onLongPress == null) return chip;
+    if (onTap == null && onLongPress == null) return chip;
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
       onLongPress: onLongPress,
       child: chip,
     );
@@ -6276,12 +6361,15 @@ class _EditorScreenState extends State<EditorScreen> {
   /// audio track): each entry drawn as a block at its absolute
   /// edit position — these tracks are sparse, so most of the lane
   /// is empty rail. The selected entry is outlined in silver,
-  /// like V1's clips.
+  /// like V1's clips. A muted extra AUDIO track (its own mute,
+  /// see [_toggleTrackMute]) draws its blocks dimmed; video
+  /// tracks never pass [muted].
   Widget _buildOverlayTrack(
     double width,
     int totalMs,
     List<OverlayClip> entries, {
     int? selectedIndex,
+    bool muted = false,
   }) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
@@ -6306,7 +6394,9 @@ class _EditorScreenState extends State<EditorScreen> {
                       xFor(entries[i].startOffsetMs / totalMs),
                   child: Container(
                     decoration: BoxDecoration(
-                      color: const Color(0xFF2E2E35),
+                      color: muted
+                          ? const Color(0xFF1B1B20)
+                          : const Color(0xFF2E2E35),
                       borderRadius: BorderRadius.circular(4),
                       border: Border.all(
                         color: selectedIndex == i
