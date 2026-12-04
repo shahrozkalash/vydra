@@ -41,6 +41,11 @@ class EditClip {
     this.reversedPath,
     this.reversedNoAudio = false,
     this.muted = false,
+    this.preRenderPath,
+    this.preRenderKind,
+    this.preRenderParam = 0,
+    this.preRenderNoAudio = false,
+    this.grade,
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -58,6 +63,19 @@ class EditClip {
       // Projects saved before per-part mute existed have no
       // 'muted' key: the clip plays with sound.
       muted: json['muted'] as bool? ?? false,
+      // Projects saved before the Color & Image pre-renders
+      // (motion blur / LockSteady) existed have no 'preRenderPath'
+      // key: the clip has no pre-render.
+      preRenderPath: json['preRenderPath'] as String?,
+      preRenderKind: json['preRenderKind'] as String?,
+      preRenderParam: (json['preRenderParam'] as num?)?.toInt() ?? 0,
+      preRenderNoAudio: json['preRenderNoAudio'] as bool? ?? false,
+      // Projects saved before Smart Continuity existed have no
+      // per-clip 'grade' key: no correction for this clip.
+      grade: json['grade'] == null
+          ? null
+          : GradeSettings.fromJson(
+              json['grade'] as Map<String, dynamic>?),
     );
   }
 
@@ -99,25 +117,65 @@ class EditClip {
   /// the whole track; the two compose — either one silences.
   final bool muted;
 
+  /// The ONE native pre-render this clip carries besides reverse:
+  /// a derived MP4 (native `motionBlurClip` / `stabilizeClip`
+  /// pass) holding exactly this clip's EFFECTIVE span — the pass
+  /// reads the clip's effective source at apply time, so a
+  /// pre-render applied after a reverse embodies the reverse,
+  /// and a reverse applied after a pre-render embodies the
+  /// pre-render (applying reverse clears the pre-render, which
+  /// the reversed file now contains). [preRenderKind] is
+  /// 'motionBlur' or 'stabilize'; [preRenderParam] is the motion
+  /// blur shutter 0..100 (unused for stabilize). Trimming or
+  /// splitting the clip clears the pre-render, exactly like
+  /// reverse: the derived file no longer matches the range.
+  final String? preRenderPath;
+  final String? preRenderKind;
+  final int preRenderParam;
+
+  /// True when [preRenderPath] carries NO audio: the source had
+  /// no audio track, or its audio span could not be copied
+  /// through the pre-render. The panels say so while the
+  /// pre-render is applied, mirroring [reversedNoAudio].
+  final bool preRenderNoAudio;
+
+  /// This clip's Smart Continuity correction grade (M3 Color &
+  /// Image): a [GradeSettings] computed to match this clip toward
+  /// the timeline's reference clip. Null means no correction.
+  /// In export the clip's LUT is the COMPOSED cube (project grade
+  /// first, then this correction — see grade_lut.dart); in the
+  /// graded-still preview the same composed cube is used for a
+  /// playhead inside this clip.
+  final GradeSettings? grade;
+
   bool get isReversed => reversedPath != null;
+  bool get hasPreRender => preRenderPath != null;
+
+  /// True when any derived file stands in for the source: the
+  /// effective clock is then the derived file's own 0-based one.
+  bool get hasDerived => preRenderPath != null || reversedPath != null;
 
   /// The file the preview and the export must actually read:
+  /// the pre-render when one is set (it was rendered FROM the
+  /// effective source, so it already embodies a reverse), else
   /// the derived reversed file while reversed, else the source.
-  String get effectiveSourcePath => reversedPath ?? sourcePath;
+  String get effectiveSourcePath =>
+      preRenderPath ?? reversedPath ?? sourcePath;
 
   /// The clip's in-point on its EFFECTIVE source's clock: 0 for
-  /// a reversed clip (the derived file starts at the span), else
-  /// [startMs].
-  int get effectiveStartMs => isReversed ? 0 : startMs;
+  /// a clip with a derived file (the derived file starts at the
+  /// span), else [startMs].
+  int get effectiveStartMs => hasDerived ? 0 : startMs;
 
   /// The clip's out-point on its EFFECTIVE source's clock: the
-  /// span length for a reversed clip (the derived file is exactly
-  /// the span long), else [endMs].
-  int get effectiveEndMs => isReversed ? durationMs : endMs;
+  /// span length for a clip with a derived file (the derived
+  /// file is exactly the span long), else [endMs].
+  int get effectiveEndMs => hasDerived ? durationMs : endMs;
 
   /// Maps a position on the clip's ORIGINAL source clock to the
-  /// effective source's clock (identity unless reversed).
-  int toEffectiveMs(int originalMs) => isReversed
+  /// effective source's clock (identity unless a derived file
+  /// stands in for the source).
+  int toEffectiveMs(int originalMs) => hasDerived
       ? (originalMs - startMs).clamp(0, durationMs).toInt()
       : originalMs;
 
@@ -140,7 +198,14 @@ class EditClip {
     String? reversedPath,
     bool? reversedNoAudio,
     bool? muted,
+    String? preRenderPath,
+    String? preRenderKind,
+    int? preRenderParam,
+    bool? preRenderNoAudio,
+    GradeSettings? grade,
     bool clearReversedPath = false,
+    bool clearPreRender = false,
+    bool clearGrade = false,
   }) {
     return EditClip(
       sourcePath: sourcePath ?? this.sourcePath,
@@ -153,6 +218,17 @@ class EditClip {
           ? false
           : (reversedNoAudio ?? this.reversedNoAudio),
       muted: muted ?? this.muted,
+      preRenderPath:
+          clearPreRender ? null : (preRenderPath ?? this.preRenderPath),
+      preRenderKind:
+          clearPreRender ? null : (preRenderKind ?? this.preRenderKind),
+      preRenderParam: clearPreRender
+          ? 0
+          : (preRenderParam ?? this.preRenderParam),
+      preRenderNoAudio: clearPreRender
+          ? false
+          : (preRenderNoAudio ?? this.preRenderNoAudio),
+      grade: clearGrade ? null : (grade ?? this.grade),
     );
   }
 
@@ -173,6 +249,18 @@ class EditClip {
       // Per-part mute follows the same rule: written only while
       // the clip is muted.
       if (muted) 'muted': true,
+      // The pre-render keys follow the same rule: written only
+      // while the clip carries a pre-render.
+      if (preRenderPath != null) 'preRenderPath': preRenderPath,
+      if (preRenderPath != null && preRenderKind != null)
+        'preRenderKind': preRenderKind,
+      if (preRenderPath != null && preRenderParam != 0)
+        'preRenderParam': preRenderParam,
+      if (preRenderPath != null && preRenderNoAudio)
+        'preRenderNoAudio': true,
+      // The Smart Continuity correction: written only while set
+      // and non-neutral.
+      if (grade != null && !grade!.isNeutral) 'grade': grade!.toJson(),
     };
   }
 }
@@ -340,15 +428,46 @@ class TextItem {
   }
 }
 
-/// The project's colour grade (M3, the Color & Image tab):
-/// twelve point-operation parameters, each −100..+100 with 0
-/// neutral. Every one of them is expressible as a 3D LUT, which
-/// is how the grade renders — generated from these values in
-/// Dart (see grade_lut.dart), applied in export by the Media3
-/// pass and in preview by the same LUT over a still frame.
-/// Spatial operations (vignette, grain, clarity, noise
-/// reduction) are deliberately NOT here: a LUT cannot express
-/// them; they belong to a later GL phase.
+/// The eight HSL mixer bands, in the toolbox's order
+/// (color_grade.py HSL_BANDS): red, orange, yellow, green, aqua,
+/// blue, purple, magenta — centre hues 0/30/60/120/180/240/275/315.
+const List<String> kHslBandNames = <String>[
+  'Red', 'Orange', 'Yellow', 'Green', 'Aqua', 'Blue', 'Purple', 'Magenta',
+];
+
+/// The tone-curve channels the Color Tools panel edits, in the
+/// order their triples sit in [GradeSettings.curves]: the master
+/// (RGB) curve first, then one curve per channel.
+const List<String> kCurveChannelNames = <String>[
+  'Master', 'Red', 'Green', 'Blue',
+];
+
+/// The project's colour grade (M3, the Color & Image tab).
+///
+/// The original twelve point-operation parameters, each
+/// −100..+100 with 0 neutral, are expressible as a 3D LUT, which
+/// is how they render — generated from these values in Dart (see
+/// grade_lut.dart), applied in export by the Media3 pass and in
+/// preview by the same LUT over a still frame.
+///
+/// The Color Tools extension (grade round 2) adds two more
+/// LUT-expressible families, following color_grade.py:
+///  - [hsl]: the 8-band HSL mixer — 24 ints (hue/saturation/
+///    luminance per band, each −100..+100), in [kHslBandNames]
+///    order. An empty list reads as all-zero.
+///  - [curves]: four 3-point tone curves (master + R/G/B) — 12
+///    ints (shadows/midtones/highlights per channel, each
+///    −100..+100), in [kCurveChannelNames] order. An empty list
+///    reads as all-zero.
+///
+/// The spatial extension (grade round 2) adds operations a LUT
+/// CANNOT express, each 0..100 with 0 off: [vignette], [grain],
+/// [clarity], [noiseReduction], [sharpen] — plus the geometry
+/// pair [perspectiveH] / [perspectiveV] (−100..+100). These
+/// render in the native GL grade pass at export and in the CPU
+/// spatial still pipeline in preview; the two implementations
+/// share one math spec (see NativeMedia.kt's grade shader and
+/// MobileVideoProPlugin.kt's spatial still pass).
 class GradeSettings {
   const GradeSettings({
     this.exposure = 0,
@@ -363,12 +482,34 @@ class GradeSettings {
     this.vibrance = 0,
     this.temperature = 0,
     this.tint = 0,
+    this.vignette = 0,
+    this.grain = 0,
+    this.clarity = 0,
+    this.noiseReduction = 0,
+    this.sharpen = 0,
+    this.perspectiveH = 0,
+    this.perspectiveV = 0,
+    this.hsl = const <int>[],
+    this.curves = const <int>[],
   });
 
   factory GradeSettings.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const GradeSettings();
     int read(String key) =>
         ((json[key] as num?)?.toInt() ?? 0).clamp(-100, 100);
+    int readAmount(String key) =>
+        ((json[key] as num?)?.toInt() ?? 0).clamp(0, 100);
+    List<int> readList(String key, int length) {
+      final List<dynamic>? raw = json[key] as List<dynamic>?;
+      if (raw == null) return const <int>[];
+      return <int>[
+        for (int i = 0; i < length; i++)
+          i < raw.length
+              ? ((raw[i] as num?)?.toInt() ?? 0).clamp(-100, 100)
+              : 0,
+      ];
+    }
+
     return GradeSettings(
       exposure: read('exposure'),
       contrast: read('contrast'),
@@ -382,6 +523,15 @@ class GradeSettings {
       vibrance: read('vibrance'),
       temperature: read('temperature'),
       tint: read('tint'),
+      vignette: readAmount('vignette'),
+      grain: readAmount('grain'),
+      clarity: readAmount('clarity'),
+      noiseReduction: readAmount('noiseReduction'),
+      sharpen: readAmount('sharpen'),
+      perspectiveH: read('perspectiveH'),
+      perspectiveV: read('perspectiveV'),
+      hsl: readList('hsl', 24),
+      curves: readList('curves', 12),
     );
   }
 
@@ -401,6 +551,77 @@ class GradeSettings {
   final int temperature;
   final int tint;
 
+  // Effects group (spatial, 0..100, GL/CPU grade pass only).
+  final int vignette;
+  final int grain;
+  final int clarity;
+  final int noiseReduction;
+  final int sharpen;
+
+  // Geometry group (−100..+100, GL/CPU grade pass only).
+  final int perspectiveH;
+  final int perspectiveV;
+
+  /// HSL mixer: 24 ints — for each band in [kHslBandNames]
+  /// order, (hue, saturation, luminance), each −100..+100.
+  /// Empty (the default) reads as all-zero via [hslAt].
+  final List<int> hsl;
+
+  /// Tone curves: 12 ints — for each channel in
+  /// [kCurveChannelNames] order, (shadows, midtones, highlights),
+  /// each −100..+100. Empty reads as all-zero via [curveAt].
+  final List<int> curves;
+
+  /// One HSL mixer value: [band] 0..7, [component] 0 = hue,
+  /// 1 = saturation, 2 = luminance.
+  int hslAt(int band, int component) {
+    final int i = band * 3 + component;
+    return (i >= 0 && i < hsl.length) ? hsl[i] : 0;
+  }
+
+  /// One tone-curve value: [channel] 0..3 (master, R, G, B),
+  /// [point] 0 = shadows, 1 = midtones, 2 = highlights.
+  int curveAt(int channel, int point) {
+    final int i = channel * 3 + point;
+    return (i >= 0 && i < curves.length) ? curves[i] : 0;
+  }
+
+  GradeSettings withHsl(int band, int component, int value) {
+    final List<int> next = <int>[
+      for (int b = 0; b < 8; b++)
+        for (int c = 0; c < 3; c++) hslAt(b, c),
+    ];
+    next[band * 3 + component] = value.clamp(-100, 100);
+    return copyWith(hsl: next);
+  }
+
+  GradeSettings withCurve(int channel, int point, int value) {
+    final List<int> next = <int>[
+      for (int ch = 0; ch < 4; ch++)
+        for (int pt = 0; pt < 3; pt++) curveAt(ch, pt),
+    ];
+    next[channel * 3 + point] = value.clamp(-100, 100);
+    return copyWith(curves: next);
+  }
+
+  bool get _hslNeutral {
+    for (int b = 0; b < 8; b++) {
+      for (int c = 0; c < 3; c++) {
+        if (hslAt(b, c) != 0) return false;
+      }
+    }
+    return true;
+  }
+
+  bool get _curvesNeutral {
+    for (int ch = 0; ch < 4; ch++) {
+      for (int pt = 0; pt < 3; pt++) {
+        if (curveAt(ch, pt) != 0) return false;
+      }
+    }
+    return true;
+  }
+
   /// True when every parameter sits at neutral — no grade.
   bool get isNeutral =>
       exposure == 0 &&
@@ -414,13 +635,89 @@ class GradeSettings {
       saturation == 0 &&
       vibrance == 0 &&
       temperature == 0 &&
-      tint == 0;
+      tint == 0 &&
+      vignette == 0 &&
+      grain == 0 &&
+      clarity == 0 &&
+      noiseReduction == 0 &&
+      sharpen == 0 &&
+      perspectiveH == 0 &&
+      perspectiveV == 0 &&
+      _hslNeutral &&
+      _curvesNeutral;
 
-  /// A compact identity of the twelve values, used as the cache
-  /// key for graded preview stills and filmstrip thumbnails.
-  String get signature => '$exposure,$contrast,$highlights,$shadows,'
-      '$whites,$blacks,$brilliance,$fade,$saturation,$vibrance,'
-      '$temperature,$tint';
+  /// True when a LUT-expressible parameter is set (the point
+  /// ops, the HSL mixer, or the tone curves).
+  bool get hasLutEffect =>
+      exposure != 0 ||
+      contrast != 0 ||
+      highlights != 0 ||
+      shadows != 0 ||
+      whites != 0 ||
+      blacks != 0 ||
+      brilliance != 0 ||
+      fade != 0 ||
+      saturation != 0 ||
+      vibrance != 0 ||
+      temperature != 0 ||
+      tint != 0 ||
+      !_hslNeutral ||
+      !_curvesNeutral;
+
+  /// True when a spatial Effect is set (vignette / grain /
+  /// clarity / noise reduction / sharpen) — these need the
+  /// native grade pass, never the LUT.
+  bool get hasSpatial =>
+      vignette > 0 ||
+      grain > 0 ||
+      clarity > 0 ||
+      noiseReduction > 0 ||
+      sharpen > 0;
+
+  /// True when a perspective tilt is set.
+  bool get hasGeometry => perspectiveH != 0 || perspectiveV != 0;
+
+  /// A compact identity of every value, used as the cache key
+  /// for graded preview stills and filmstrip thumbnails.
+  String get signature {
+    final StringBuffer b = StringBuffer()
+      ..write('$exposure,$contrast,$highlights,$shadows,'
+          '$whites,$blacks,$brilliance,$fade,$saturation,$vibrance,'
+          '$temperature,$tint|$vignette,$grain,$clarity,'
+          '$noiseReduction,$sharpen|$perspectiveH,$perspectiveV|');
+    for (int i = 0; i < 8; i++) {
+      for (int c = 0; c < 3; c++) {
+        b.write('${hslAt(i, c)},');
+      }
+    }
+    b.write('|');
+    for (int i = 0; i < 4; i++) {
+      for (int c = 0; c < 3; c++) {
+        b.write('${curveAt(i, c)},');
+      }
+    }
+    return b.toString();
+  }
+
+  /// The spatial/geometry parameters as the flat map the native
+  /// grade passes (GL video pass + CPU still pass) consume, in
+  /// unit space: amounts 0..1, perspective −1..1. [mask] is the
+  /// project's mask-blur region, when one is set. Returns null
+  /// when nothing spatial, geometric, or masked is active — the
+  /// caller then skips the native grade pass entirely.
+  Map<String, Object?>? spatialParams(MaskBlurRegion? mask) {
+    if (!hasSpatial && !hasGeometry && mask == null) return null;
+    return <String, Object?>{
+      'vignette': vignette / 100.0,
+      'grain': grain / 100.0,
+      'clarity': clarity / 100.0,
+      'noiseReduction': noiseReduction / 100.0,
+      'sharpen': sharpen / 100.0,
+      'perspectiveH': perspectiveH / 100.0,
+      'perspectiveV': perspectiveV / 100.0,
+      if (mask != null) 'mask': mask.toSpatialMap(),
+    };
+  }
 
   GradeSettings copyWith({
     int? exposure,
@@ -435,6 +732,15 @@ class GradeSettings {
     int? vibrance,
     int? temperature,
     int? tint,
+    int? vignette,
+    int? grain,
+    int? clarity,
+    int? noiseReduction,
+    int? sharpen,
+    int? perspectiveH,
+    int? perspectiveV,
+    List<int>? hsl,
+    List<int>? curves,
   }) {
     return GradeSettings(
       exposure: exposure ?? this.exposure,
@@ -449,6 +755,15 @@ class GradeSettings {
       vibrance: vibrance ?? this.vibrance,
       temperature: temperature ?? this.temperature,
       tint: tint ?? this.tint,
+      vignette: vignette ?? this.vignette,
+      grain: grain ?? this.grain,
+      clarity: clarity ?? this.clarity,
+      noiseReduction: noiseReduction ?? this.noiseReduction,
+      sharpen: sharpen ?? this.sharpen,
+      perspectiveH: perspectiveH ?? this.perspectiveH,
+      perspectiveV: perspectiveV ?? this.perspectiveV,
+      hsl: hsl ?? this.hsl,
+      curves: curves ?? this.curves,
     );
   }
 
@@ -466,6 +781,123 @@ class GradeSettings {
       'vibrance': vibrance,
       'temperature': temperature,
       'tint': tint,
+      // The spatial/geometry keys are written only while set, so
+      // a purely-LUT grade keeps its pre-round-2 shape.
+      if (vignette != 0) 'vignette': vignette,
+      if (grain != 0) 'grain': grain,
+      if (clarity != 0) 'clarity': clarity,
+      if (noiseReduction != 0) 'noiseReduction': noiseReduction,
+      if (sharpen != 0) 'sharpen': sharpen,
+      if (perspectiveH != 0) 'perspectiveH': perspectiveH,
+      if (perspectiveV != 0) 'perspectiveV': perspectiveV,
+      if (!_hslNeutral)
+        'hsl': <int>[
+          for (int b = 0; b < 8; b++)
+            for (int c = 0; c < 3; c++) hslAt(b, c),
+        ],
+      if (!_curvesNeutral)
+        'curves': <int>[
+          for (int ch = 0; ch < 4; ch++)
+            for (int pt = 0; pt < 3; pt++) curveAt(ch, pt),
+        ],
+    };
+  }
+}
+
+/// The project's mask-blur region (M3, Color & Image tab): one
+/// rectangle or oval of the frame that the native grade pass
+/// blurs, with a feathered edge. [x] / [y] / [w] / [h] are frame
+/// fractions (the region's top-left corner and size, y down —
+/// the stage's drag coordinates). [strength] 0..100 maps to the
+/// pass's bounded blur radius; [feather] 0..100 is the edge
+/// softness as a fraction of the region's smaller side. Set by
+/// dragging on the stage in the Mask Blur panel's draw mode.
+/// Project-level (one region per project), like the grade.
+class MaskBlurRegion {
+  const MaskBlurRegion({
+    required this.shape,
+    required this.x,
+    required this.y,
+    required this.w,
+    required this.h,
+    this.feather = 30,
+    this.strength = 60,
+  });
+
+  factory MaskBlurRegion.fromJson(Map<String, dynamic>? json) {
+    if (json == null) {
+      return const MaskBlurRegion(
+          shape: 'rect', x: 0.25, y: 0.25, w: 0.5, h: 0.5);
+    }
+    double readD(String key, double fallback) =>
+        ((json[key] as num?)?.toDouble() ?? fallback).clamp(0.0, 1.0);
+    return MaskBlurRegion(
+      shape: json['shape'] as String? == 'oval' ? 'oval' : 'rect',
+      x: readD('x', 0.25),
+      y: readD('y', 0.25),
+      w: readD('w', 0.5),
+      h: readD('h', 0.5),
+      feather: ((json['feather'] as num?)?.toInt() ?? 30).clamp(0, 100),
+      strength: ((json['strength'] as num?)?.toInt() ?? 60).clamp(0, 100),
+    );
+  }
+
+  /// 'rect' or 'oval'.
+  final String shape;
+  final double x;
+  final double y;
+  final double w;
+  final double h;
+  final int feather;
+  final int strength;
+
+  String get signature =>
+      '$shape,${x.toStringAsFixed(3)},${y.toStringAsFixed(3)},'
+      '${w.toStringAsFixed(3)},${h.toStringAsFixed(3)},$feather,$strength';
+
+  MaskBlurRegion copyWith({
+    String? shape,
+    double? x,
+    double? y,
+    double? w,
+    double? h,
+    int? feather,
+    int? strength,
+  }) {
+    return MaskBlurRegion(
+      shape: shape ?? this.shape,
+      x: x ?? this.x,
+      y: y ?? this.y,
+      w: w ?? this.w,
+      h: h ?? this.h,
+      feather: feather ?? this.feather,
+      strength: strength ?? this.strength,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'shape': shape,
+      'x': x,
+      'y': y,
+      'w': w,
+      'h': h,
+      'feather': feather,
+      'strength': strength,
+    };
+  }
+
+  /// The region as the native grade passes consume it: fractions
+  /// as-is, feather/strength in unit space.
+  Map<String, Object?> toSpatialMap() {
+    return <String, Object?>{
+      'shape': shape,
+      'x': x,
+      'y': y,
+      'w': w,
+      'h': h,
+      'feather': feather / 100.0,
+      'strength': strength / 100.0,
     };
   }
 }
@@ -503,6 +935,7 @@ class Project {
     this.texts = const <TextItem>[],
     this.exportPreset = 'source',
     this.grade = const GradeSettings(),
+    this.maskBlur,
   });
 
   /// Parses one saved track list (a list of clip lists) for the
@@ -633,6 +1066,12 @@ class Project {
       grade: GradeSettings.fromJson(
         json['grade'] as Map<String, dynamic>?,
       ),
+      // Projects saved before mask blur existed have no
+      // 'maskBlur' key: no region.
+      maskBlur: json['maskBlur'] == null
+          ? null
+          : MaskBlurRegion.fromJson(
+              json['maskBlur'] as Map<String, dynamic>?),
     );
   }
 
@@ -735,11 +1174,18 @@ class Project {
   /// per project.
   String exportPreset;
 
-  /// The colour grade (M3): twelve point-op parameters, all
-  /// neutral by default. Rendered as a 3D LUT in export and in
-  /// the graded-still preview. Written to JSON only while
-  /// non-neutral, so ungraded projects keep their old shape.
+  /// The colour grade (M3): the point-op parameters render as
+  /// a 3D LUT in export and in the graded-still preview; the
+  /// spatial/geometry parameters render in the native grade
+  /// pass. Written to JSON only while non-neutral, so ungraded
+  /// projects keep their old shape.
   GradeSettings grade;
+
+  /// The mask-blur region (M3), or null when none is set.
+  /// Rendered by the native grade pass at export and by the
+  /// spatial still pipeline in preview. Written to JSON only
+  /// while set.
+  MaskBlurRegion? maskBlur;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -774,6 +1220,7 @@ class Project {
       'texts': texts.map((TextItem t) => t.toJson()).toList(),
       'exportPreset': exportPreset,
       if (!grade.isNeutral) 'grade': grade.toJson(),
+      if (maskBlur != null) 'maskBlur': maskBlur!.toJson(),
     };
   }
 }

@@ -33,6 +33,19 @@ const int kGradeLutSize = 17;
 /// in the toolbox's own units (highlights/shadows ±0.30 of
 /// range, fade lift 0.18, vibrance up to +85% on unsaturated
 /// colours, temperature/tint gains ±0.18/±0.12 per channel).
+///
+/// Grade round 2 adds two more LUT stages, again mirroring
+/// color_grade.py: the TONE CURVES (the toolbox's tone_curve /
+/// channel_curves — here bounded to a 3-point form: each
+/// channel's shadows/midtones/highlights sliders bend a smooth
+/// monotone curve through five control points, endpoints
+/// near-fixed, exactly the shape a 3-slider curve UI can
+/// honestly offer) run after whites/blacks, and the HSL MIXER
+/// (the toolbox's _apply_hsl_mixer, Gaussian hue weights with
+/// sigma 18°, chroma-gated so neutrals never move) runs after
+/// saturation. The spatial fields of [GradeSettings] are NOT
+/// here — a LUT cannot express them; they live in the native
+/// grade pass (see project.dart).
 List<int> buildGradeLut(GradeSettings grade) {
   const int n = kGradeLutSize;
   final List<int> cube = List<int>.filled(n * n * n, 0);
@@ -57,6 +70,28 @@ List<int> buildGradeLut(GradeSettings grade) {
 }
 
 double _clamp01(double v) => v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+
+/// Zero checks for the Color Tools lists, kept here because
+/// the LUT builder is their main consumer.
+extension GradeColorTools on GradeSettings {
+  bool get _hslAllZero {
+    for (int b = 0; b < 8; b++) {
+      for (int c = 0; c < 3; c++) {
+        if (hslAt(b, c) != 0) return false;
+      }
+    }
+    return true;
+  }
+
+  bool get _curvesAllZero {
+    for (int ch = 0; ch < 4; ch++) {
+      for (int pt = 0; pt < 3; pt++) {
+        if (curveAt(ch, pt) != 0) return false;
+      }
+    }
+    return true;
+  }
+}
 
 double _luma(double r, double g, double b) =>
     0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -145,6 +180,17 @@ double _luma(double r, double g, double b) =>
     g = _clamp01((g - blackPt) / span);
     b = _clamp01((b - blackPt) / span);
   }
+  // 6b. Tone curves (Color Tools): master curve on every
+  // channel, then each channel's own curve. Bounded 3-point
+  // form of the toolbox's spline curves — see _applyCurve.
+  if (!grade._curvesAllZero) {
+    r = _applyCurve(r, grade, 0);
+    g = _applyCurve(g, grade, 0);
+    b = _applyCurve(b, grade, 0);
+    r = _applyCurve(r, grade, 1);
+    g = _applyCurve(g, grade, 2);
+    b = _applyCurve(b, grade, 3);
+  }
   // 7. Vibrance (saturation-selective) then plain saturation.
   if (grade.vibrance != 0) {
     final double l = _luma(r, g, b);
@@ -163,6 +209,17 @@ double _luma(double r, double g, double b) =>
     g = _clamp01(l + (g - l) * m);
     b = _clamp01(l + (b - l) * m);
   }
+  // 7b. HSL mixer (Color Tools): the toolbox's 8-band mixer —
+  // Gaussian hue weights (sigma 18 degrees), gated by chroma so
+  // neutral pixels never move; hue shifts up to ±30 degrees,
+  // luminance up to ±0.35, saturation in the toolbox's own
+  // asymmetric form. See _applyHslMixer.
+  if (!grade._hslAllZero) {
+    final (double hr, double hg, double hb) = _applyHslMixer(r, g, b, grade);
+    r = hr;
+    g = hg;
+    b = hb;
+  }
   // 8. Fade: lift the blacks toward grey and pull the whites
   // down a touch — the matte-film look. (The toolbox applies
   // fade for positive amounts; the same remap extends
@@ -176,6 +233,237 @@ double _luma(double r, double g, double b) =>
     b = _clamp01(lift + b * (white - lift));
   }
   return (r, g, b);
+}
+
+/// One channel value through one 3-point tone curve. The
+/// curve is defined by five control points whose y values the
+/// shadows/midtones/highlights sliders bend: x = 0, .25, .5,
+/// .75, 1 with bends 0.15·s, 0.20·s, 0.20·m, 0.20·h, 0.15·h
+/// (sliders in −1..1 units) — endpoints stay near the identity
+/// so a curve cannot invert the range. Points are clamped
+/// monotone (each y at least the previous), and interpolation
+/// between points is smoothstep, a bounded stand-in for the
+/// toolbox's monotone cubic (PCHIP) spline: same control-point
+/// semantics, cheaper closed form.
+double _applyCurve(double v, GradeSettings grade, int channel) {
+  final double sh = grade.curveAt(channel, 0) / 100.0;
+  final double mid = grade.curveAt(channel, 1) / 100.0;
+  final double hi = grade.curveAt(channel, 2) / 100.0;
+  if (sh == 0 && mid == 0 && hi == 0) return v;
+  final List<double> ys = <double>[
+    _clamp01(0.15 * sh),
+    _clamp01(0.25 + 0.20 * sh),
+    _clamp01(0.50 + 0.20 * mid),
+    _clamp01(0.75 + 0.20 * hi),
+    _clamp01(1.0 + 0.15 * hi),
+  ];
+  for (int i = 1; i < ys.length; i++) {
+    if (ys[i] < ys[i - 1]) ys[i] = ys[i - 1];
+  }
+  final double x = _clamp01(v) * 4.0;
+  final int seg = math.min(x.floor(), 3);
+  final double t = x - seg;
+  final double smooth = t * t * (3.0 - 2.0 * t);
+  return _clamp01(ys[seg] + (ys[seg + 1] - ys[seg]) * smooth);
+}
+
+/// RGB (0..1) → HSL (h in degrees 0..360, s/l in 0..1) — the
+/// same conversion the toolbox's _rgb_to_hsl_np performs.
+(double, double, double) _rgbToHsl(double r, double g, double b) {
+  final double cmax = math.max(r, math.max(g, b));
+  final double cmin = math.min(r, math.min(g, b));
+  final double delta = cmax - cmin;
+  final double lum = 0.5 * (cmax + cmin);
+  if (delta <= 1e-7) return (0.0, 0.0, lum);
+  final double denom = 1.0 - (2.0 * lum - 1.0).abs();
+  final double sat = _clamp01(delta / math.max(denom, 1e-7));
+  double hue;
+  if (cmax == r) {
+    hue = 60.0 * (((g - b) / delta) % 6.0);
+  } else if (cmax == g) {
+    hue = 60.0 * (((b - r) / delta) + 2.0);
+  } else {
+    hue = 60.0 * (((r - g) / delta) + 4.0);
+  }
+  return (hue % 360.0, sat, lum);
+}
+
+/// HSL → RGB (0..1) — the toolbox's _hsl_to_rgb_np.
+(double, double, double) _hslToRgb(double hue, double sat, double lum) {
+  final double c = (1.0 - (2.0 * lum - 1.0).abs()) * sat;
+  final double hp = (hue % 360.0) / 60.0;
+  final double x = c * (1.0 - ((hp % 2.0) - 1.0).abs());
+  final double m = lum - 0.5 * c;
+  final int sector = hp.floor() % 6;
+  double r = 0, g = 0, b = 0;
+  switch (sector) {
+    case 0:
+      r = c;
+      g = x;
+    case 1:
+      r = x;
+      g = c;
+    case 2:
+      g = c;
+      b = x;
+    case 3:
+      g = x;
+      b = c;
+    case 4:
+      r = x;
+      b = c;
+    default:
+      r = c;
+      b = x;
+  }
+  return (_clamp01(r + m), _clamp01(g + m), _clamp01(b + m));
+}
+
+/// The toolbox's HSL band centre hues, matching
+/// [kHslBandNames] order.
+const List<double> _hslBandCentres = <double>[
+  0, 30, 60, 120, 180, 240, 275, 315,
+];
+
+/// The HSL mixer stage: a faithful port of color_grade.py's
+/// _apply_hsl_mixer. Each band contributes a Gaussian-weighted
+/// (sigma 18°) hue/saturation/luminance delta, gated by chroma
+/// (a ramp on saturation from 0.02 to 0.10) so neutrals — whose
+/// hue is meaningless — never move.
+(double, double, double) _applyHslMixer(
+  double r,
+  double g,
+  double b,
+  GradeSettings grade,
+) {
+  final (double hue, double sat, double lum) = _rgbToHsl(r, g, b);
+  if (sat <= 1e-5) return (r, g, b);
+  final double gate = _clamp01((sat - 0.02) / 0.08);
+  double hueDelta = 0, satDelta = 0, lumDelta = 0;
+  const double invTwoSigma2 = 1.0 / (2.0 * 18.0 * 18.0);
+  for (int band = 0; band < 8; band++) {
+    final double hs = grade.hslAt(band, 0) / 100.0;
+    final double ss = grade.hslAt(band, 1) / 100.0;
+    final double ls = grade.hslAt(band, 2) / 100.0;
+    if (hs == 0 && ss == 0 && ls == 0) continue;
+    double dist = (hue - _hslBandCentres[band] + 180.0) % 360.0 - 180.0;
+    if (dist < -180.0) dist += 360.0;
+    final double w =
+        math.exp(-(dist * dist) * invTwoSigma2).toDouble() * gate;
+    hueDelta += w * hs * 30.0;
+    satDelta += w * ss;
+    lumDelta += w * ls * 0.35;
+  }
+  final double newHue = (hue + hueDelta) % 360.0;
+  final double satScale = satDelta >= 0 ? (1.0 - sat * 0.35) : sat;
+  final double newSat = _clamp01(sat + satDelta * satScale);
+  final double newLum = _clamp01(lum + lumDelta);
+  return _hslToRgb(newHue, newSat, newLum);
+}
+
+/// Builds the COMPOSED LUT for one clip: the project grade
+/// applied first, then the clip's own correction grade — the
+/// cube the export and the graded-still preview use for a clip
+/// carrying a Smart Continuity correction. Composition is exact
+/// (each lattice colour runs through both pipelines in turn),
+/// not a parameter merge, so the two grades interact exactly as
+/// two sequential renders would.
+List<int> buildComposedGradeLut(
+  GradeSettings projectGrade,
+  GradeSettings clipGrade,
+) {
+  const int n = kGradeLutSize;
+  final List<int> cube = List<int>.filled(n * n * n, 0);
+  int index = 0;
+  for (int ri = 0; ri < n; ri++) {
+    for (int gi = 0; gi < n; gi++) {
+      for (int bi = 0; bi < n; bi++) {
+        final (double r1, double g1, double b1) = _gradeColour(
+          ri / (n - 1),
+          gi / (n - 1),
+          bi / (n - 1),
+          projectGrade,
+        );
+        final (double r, double g, double b) =
+            _gradeColour(r1, g1, b1, clipGrade);
+        cube[index++] = 0xFF000000 |
+            ((r * 255).round() << 16) |
+            ((g * 255).round() << 8) |
+            (b * 255).round();
+      }
+    }
+  }
+  return cube;
+}
+
+/// The Smart Continuity correction for one clip, following
+/// continuity_tools.py's semantics with the statistics
+/// analyzeImage provides: match the clip's exposure (median
+/// luma) and colour cast toward the REFERENCE clip (the first
+/// V1 clip), never the other way round; the reference's own
+/// correction is neutral.
+///
+/// The toolbox builds its correction from grey-world white
+/// balance gains projected onto temperature/tint plus per
+/// channel histogram-match curves. analyzeImage exposes channel
+/// means instead of gains/histograms, so the projection here
+/// uses the channel-mean RATIOS as the relative gains (the same
+/// inversion the toolbox's _project_temperature_tint performs:
+/// the R/B ratio sets temperature through r = 1 + 0.18t /
+/// b = 1 − 0.18t, the green residual then sets tint through
+/// g = 1 − 0.12ti), the median-luma ratio sets exposure, and
+/// the percentile-spread ratio sets contrast in place of the
+/// toolbox's curve-based tone alignment. Bounded adaptation,
+/// stated plainly: same targets and same knob projection, from
+/// summary statistics instead of full histograms.
+GradeSettings continuityCorrectionGrade(
+  FrameAnalysis reference,
+  FrameAnalysis clip,
+) {
+  double clampSlider(double v) =>
+      v < -100.0 ? -100.0 : (v > 100.0 ? 100.0 : v);
+  int exposure = 0;
+  if (clip.medianLuma > 1e-4 && reference.medianLuma > 1e-4) {
+    final double stops =
+        0.85 * (math.log(reference.medianLuma / clip.medianLuma) / math.ln2);
+    exposure = clampSlider(stops * 50).round();
+  }
+  // Relative gains per channel (reference mean / clip mean),
+  // overall scale divided out — exposure owns brightness.
+  double relR = 1, relG = 1, relB = 1;
+  if (clip.meanR > 1e-4 && clip.meanG > 1e-4 && clip.meanB > 1e-4) {
+    relR = reference.meanR / clip.meanR;
+    relG = reference.meanG / clip.meanG;
+    relB = reference.meanB / clip.meanB;
+    final double mean = (relR + relG + relB) / 3.0;
+    if (mean > 1e-6) {
+      relR /= mean;
+      relG /= mean;
+      relB /= mean;
+    }
+  }
+  final double ratioRb = relR / math.max(relB, 1e-6);
+  double temperature = (ratioRb - 1.0) / (0.18 * (ratioRb + 1.0));
+  temperature = temperature.clamp(-1.0, 1.0).toDouble();
+  final double predR = 1.0 + 0.18 * temperature;
+  final double predB = 1.0 - 0.18 * temperature;
+  final double common = 0.5 * (relR / predR + relB / predB);
+  final double greenTarget = common > 1e-6 ? relG / common : 1.0;
+  double tint = (1.0 - greenTarget) / 0.12;
+  tint = tint.clamp(-1.0, 1.0).toDouble();
+  final double refSpread = reference.p95Luma - reference.p5Luma;
+  final double clipSpread = clip.p95Luma - clip.p5Luma;
+  int contrast = 0;
+  if (clipSpread > 0.05) {
+    contrast =
+        clampSlider((refSpread / clipSpread - 1.0) * 70).round();
+  }
+  return GradeSettings(
+    exposure: exposure,
+    contrast: contrast,
+    temperature: clampSlider(temperature * 100).round(),
+    tint: clampSlider(tint * 100).round(),
+  );
 }
 
 /// The Auto Grade heuristic: colour statistics of one frame in,
