@@ -25,7 +25,7 @@ void main() {
 /// of the trimmed clip through the mobile_video_pro engine (Export tab),
 /// with a play-export preview toggle. Projects come in two kinds —
 /// video, and photo (a single still: import and framed display for now;
-/// photo tools land later). The remaining tool panels stay placeholders
+/// photo tools land later). The remaining tools stay placeholders
 /// for later M2 slices, M3 and M4.
 class VydraApp extends StatelessWidget {
   const VydraApp({super.key});
@@ -231,42 +231,6 @@ class VydraPassChip extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Tiny "Vydra Pass" pill carried by premium tool tiles.
-class _PassChip extends StatelessWidget {
-  const _PassChip();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: VydraColors.accentSoft,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: VydraColors.accent),
-      ),
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(
-            Icons.workspace_premium_outlined,
-            size: 11,
-            color: VydraColors.silver,
-          ),
-          SizedBox(width: 4),
-          Text(
-            'Vydra Pass',
-            style: TextStyle(
-              color: VydraColors.silver,
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -765,10 +729,13 @@ class _ProjectCard extends StatelessWidget {
 
 /// The editor shell: the frosted-glass bottom NavigationBar with the
 /// six MODULES.md tabs (restored after a brief pill-bar detour in M2
-/// slice 2 — the user preferred the old navigation). Edit is the main
-/// surface (project header, preview, tools docked at the bottom); the
-/// Export & License tab leads with the export card. Leaving the editor
-/// is the platform back button, back to the project list.
+/// slice 2 — the user preferred the old navigation). The center is
+/// the stage — project header, preview, open space — and the tools
+/// live in ONE strip docked above the navigation bar, showing the
+/// selected tab's tools (CapCut-style; no tool lists in the center).
+/// The Export & License tab adds its export card to the stage.
+/// Leaving the editor is the platform back button, back to the
+/// project list.
 class EditorScreen extends StatefulWidget {
   const EditorScreen({
     super.key,
@@ -1218,7 +1185,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Switches the preview between the source clip and the exported file.
   Future<void> _toggleExportPreview() async {
     if (_exporting) return;
-    // The preview lives on the Edit tab — bring it into view.
+    // Show the result in the preview — switch to Edit, its home tab.
     if (_tab != 0) {
       setState(() {
         _tab = 0;
@@ -1265,24 +1232,22 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         ),
         child: SafeArea(
-          child: AnimatedSwitcher(
-            duration: VydraMotion.panel,
-            switchInCurve: VydraMotion.spring,
-            switchOutCurve: Curves.easeIn,
-            transitionBuilder: (
-              Widget child,
-              Animation<double> animation,
-            ) {
-              final Animation<Offset> slide = Tween<Offset>(
-                begin: const Offset(0.04, 0),
-                end: Offset.zero,
-              ).animate(animation);
-              return FadeTransition(
-                opacity: animation,
-                child: SlideTransition(position: slide, child: child),
-              );
-            },
-            child: _buildPanel(_tab),
+          child: Column(
+            children: <Widget>[
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: VydraMotion.panel,
+                  switchInCurve: VydraMotion.spring,
+                  switchOutCurve: Curves.easeIn,
+                  transitionBuilder: _panelTransition,
+                  child: _buildCenterSection(),
+                ),
+              ),
+              _buildToolsStrip(),
+              // Clears the frosted navigation bar floating over the
+              // extended body.
+              const SizedBox(height: 84),
+            ],
           ),
         ),
       ),
@@ -1290,13 +1255,57 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The panel for [tab]: Edit is the main surface, Export & License
-  /// leads with the export card, and the other four tabs are their
-  /// tool lists.
-  Widget _buildPanel(int tab) {
-    if (tab == 0) return _buildEditSection();
-    if (tab == 5) return _buildExportPanel();
-    return _buildToolPanel(tab);
+  /// The shared fade/slide transition for tab swaps, used by the
+  /// center stage and the tools strip alike.
+  Widget _panelTransition(Widget child, Animation<double> animation) {
+    final Animation<Offset> slide = Tween<Offset>(
+      begin: const Offset(0.04, 0),
+      end: Offset.zero,
+    ).animate(animation);
+    return FadeTransition(
+      opacity: animation,
+      child: SlideTransition(position: slide, child: child),
+    );
+  }
+
+  /// The center stage, the same on every tab: project header, the
+  /// preview, and open space. No tool lists live here — the tools
+  /// are in the strip at the bottom. The only additions are the
+  /// trim sliders on Edit (when Trim is open) and the export card
+  /// on Export & License.
+  Widget _buildCenterSection() {
+    return Column(
+      key: ValueKey<String>('tab-$_tab'),
+      children: <Widget>[
+        _buildEditorHeader(),
+        _buildPreview(),
+        Expanded(child: _buildCenterStage()),
+      ],
+    );
+  }
+
+  /// What fills the open space under the preview: on Edit, the trim
+  /// sliders pinned to its bottom when Trim is open; on Export &
+  /// License, the export card; on the other tabs, nothing.
+  Widget _buildCenterStage() {
+    if (_tab == 0) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          children: <Widget>[
+            const Spacer(),
+            if (_trimOpen && _canTrim) _buildTrimCard(),
+          ],
+        ),
+      );
+    }
+    if (_tab == 5) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        children: <Widget>[_buildExportCard()],
+      );
+    }
+    return const SizedBox.shrink();
   }
 
   /// The frosted-glass bottom bar: the six MODULES.md tabs over a
@@ -1324,41 +1333,11 @@ class _EditorScreenState extends State<EditorScreen> {
   void _onTabSelected(int index) {
     if (index == _tab) return;
     HapticFeedback.selectionClick();
-    // The preview only exists on Edit — don't leave audio running
-    // behind the other tabs.
+    // Don't leave audio running behind a tab switch.
     if (index != 0) _controller?.pause();
     setState(() {
       _tab = index;
     });
-  }
-
-  /// The Edit tab: project header, the preview, an open stage (the
-  /// trim sliders expand at its bottom), and the tools dock pinned at
-  /// the bottom — CapCut-style, tools live in a tools section at the
-  /// bottom, not in a full-screen list in the center. The spacer below
-  /// the dock clears the frosted navigation bar floating over the
-  /// extended body.
-  Widget _buildEditSection() {
-    return Column(
-      key: const ValueKey<String>('section-edit'),
-      children: <Widget>[
-        _buildEditorHeader(),
-        _buildPreview(),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Column(
-              children: <Widget>[
-                const Spacer(),
-                if (_trimOpen && _canTrim) _buildTrimCard(),
-              ],
-            ),
-          ),
-        ),
-        _buildToolsDock(),
-        const SizedBox(height: 84),
-      ],
-    );
   }
 
   bool get _canTrim =>
@@ -1399,12 +1378,14 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The tools dock: a horizontally scrollable row of compact tiles
-  /// (Trim first — video projects only — then Import/Replace, then the
-  /// Edit tab's tools).
-  Widget _buildToolsDock() {
-    final bool hasMedia =
-        widget.project.sourceVideoPath != null && !_videoMissing;
+  /// The tools strip: ONE horizontally scrollable row of compact
+  /// tiles docked at the bottom of the editor body, just above the
+  /// navigation bar, always visible. Its contents are the tools of
+  /// the currently selected tab — switching tabs swaps the strip
+  /// (with the panel transition) and the other categories' tools
+  /// disappear. CapCut-style: tools live in the bottom line, never
+  /// in a list in the center.
+  Widget _buildToolsStrip() {
     return Container(
       decoration: const BoxDecoration(
         color: VydraColors.surface,
@@ -1412,97 +1393,67 @@ class _EditorScreenState extends State<EditorScreen> {
       ),
       child: SizedBox(
         height: 96,
-        child: ListView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-          children: <Widget>[
-            if (!widget.project.isPhoto)
-              _DockTile(
-                icon: Icons.content_cut,
-                label: 'Trim',
-                selected: _trimOpen,
-                onTap: _toggleTrim,
-              ),
-            _DockTile(
-              icon: Icons.file_upload_outlined,
-              label: hasMedia ? 'Replace' : 'Import',
-              onTap: _importing
-                  ? null
-                  : (widget.project.isPhoto ? _importPhoto : _importVideo),
-            ),
-            for (final EditorTool tool in kEditorTabs[0].tools)
-              _DockTile(
-                icon: tool.icon,
-                label: tool.name,
-                onTap: () => _showSnack(
-                  context,
-                  '${tool.name} arrives in a later milestone',
-                ),
-              ),
-          ],
+        child: AnimatedSwitcher(
+          duration: VydraMotion.panel,
+          switchInCurve: VydraMotion.spring,
+          switchOutCurve: Curves.easeIn,
+          transitionBuilder: _panelTransition,
+          child: ListView(
+            key: ValueKey<int>(_tab),
+            scrollDirection: Axis.horizontal,
+            padding:
+                const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            children: _stripTiles(),
+          ),
         ),
       ),
     );
   }
 
-  /// A tool tab's panel (Color & Image, Effects & Tracking, Audio,
-  /// AI Studio): the tab's tagline, then its tool tiles. Bottom
-  /// padding clears the frosted navigation bar floating over the
-  /// extended body.
-  Widget _buildToolPanel(int tab) {
-    final EditorTab data = kEditorTabs[tab];
-    return ListView(
-      key: ValueKey<String>('tab-$tab'),
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 104),
-      children: <Widget>[
-        Text(
-          data.tagline,
-          style: const TextStyle(
-            fontSize: 13,
-            color: VydraColors.textSecondary,
+  /// The strip's tiles for the selected tab. Edit leads with its two
+  /// real actions — Trim (video projects only; its sliders expand in
+  /// the center stage above the strip) and Import/Replace — then the
+  /// tab's tools; every other tab is just its tools.
+  List<Widget> _stripTiles() {
+    if (_tab == 0) {
+      final bool hasMedia =
+          widget.project.sourceVideoPath != null && !_videoMissing;
+      return <Widget>[
+        if (!widget.project.isPhoto)
+          _DockTile(
+            icon: Icons.content_cut,
+            label: 'Trim',
+            selected: _trimOpen,
+            onTap: _toggleTrim,
           ),
+        _DockTile(
+          icon: Icons.file_upload_outlined,
+          label: hasMedia ? 'Replace' : 'Import',
+          onTap: _importing
+              ? null
+              : (widget.project.isPhoto ? _importPhoto : _importVideo),
         ),
-        const SizedBox(height: 12),
-        for (final EditorTool tool in data.tools) _ToolRow(tool: tool),
-        const SizedBox(height: 4),
-        const Text(
-          'These tools land across M2–M4.',
-          style: TextStyle(
-            fontSize: 12,
-            color: VydraColors.textTertiary,
-          ),
-        ),
-      ],
-    );
+        for (final EditorTool tool in kEditorTabs[0].tools)
+          _toolTile(tool),
+      ];
+    }
+    return <Widget>[
+      for (final EditorTool tool in kEditorTabs[_tab].tools)
+        _toolTile(tool),
+    ];
   }
 
-  /// The Export & License tab: the slice-2 export card on top, then
-  /// the tab's tools (Vydra Pass, Quality Inspector, …).
-  Widget _buildExportPanel() {
-    return ListView(
-      key: const ValueKey<String>('section-export'),
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 104),
-      children: <Widget>[
-        _buildExportCard(),
-        Text(
-          kEditorTabs[5].tagline,
-          style: const TextStyle(
-            fontSize: 13,
-            color: VydraColors.textSecondary,
-          ),
-        ),
-        const SizedBox(height: 12),
-        for (final EditorTool tool in kEditorTabs[5].tools)
-          _ToolRow(tool: tool),
-        const SizedBox(height: 4),
-        const Text(
-          'These tools land across M2–M4.',
-          style: TextStyle(
-            fontSize: 12,
-            color: VydraColors.textTertiary,
-          ),
-        ),
-      ],
+  /// One placeholder tool as a strip tile: tapping it keeps the
+  /// "arrives in a later milestone" snackbar.
+  Widget _toolTile(EditorTool tool) {
+    return _DockTile(
+      icon: tool.icon,
+      label: tool.name,
+      premium: tool.premium,
+      onTap: () => _showSnack(
+        context,
+        '${tool.name} arrives in a later milestone',
+      ),
     );
   }
 
@@ -1597,8 +1548,8 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The Edit header: large project name with the import status line
-  /// under it, and the settings gear at the top-right.
+  /// The editor header: large project name with the import status
+  /// line under it, and the settings gear at the top-right.
   Widget _buildEditorHeader() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 8, 2),
@@ -2453,87 +2404,48 @@ class _ExportCard extends StatelessWidget {
   }
 }
 
-/// One tool tile: gradient surface, hairline border, its own icon in a
-/// soft square, the user-facing name, and — for premium tools — the
-/// Vydra Pass chip instead of the chevron.
-class _ToolRow extends StatelessWidget {
-  const _ToolRow({required this.tool});
-
-  final EditorTool tool;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[VydraColors.surface, VydraColors.surfaceRaised],
-        ),
-        borderRadius: VydraRadii.cardRadius,
-        border: Border.all(color: VydraColors.border),
-      ),
-      child: ListTile(
-        leading: Container(
-          width: 38,
-          height: 38,
-          decoration: BoxDecoration(
-            color: tool.premium
-                ? VydraColors.accentSoft
-                : VydraColors.surfaceFrosted,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: VydraColors.border),
-          ),
-          child: Icon(
-            tool.icon,
-            size: 19,
-            color: tool.premium
-                ? VydraColors.accent
-                : VydraColors.textSecondary,
-          ),
-        ),
-        title: Text(
-          tool.name,
-          style: const TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w500,
-            color: VydraColors.textPrimary,
-          ),
-        ),
-        trailing: tool.premium
-            ? const _PassChip()
-            : const Icon(
-                Icons.chevron_right,
-                size: 18,
-                color: VydraColors.textTertiary,
-              ),
-        onTap: () =>
-            _showSnack(context, '${tool.name} arrives in a later milestone'),
-      ),
-    );
-  }
-}
-
-/// One compact tile in the Edit tools dock: icon in a soft square over
+/// One compact tile in the tools strip: icon in a soft square over
 /// a small label, ~72px wide, in a horizontally scrolling row. The
 /// selected tile (Trim, while its sliders are expanded) takes the
-/// accent — the design system's "active tool" moment.
+/// accent — the design system's "active tool" moment. Premium tools
+/// wear a tiny silver "Pass" tag on the icon square's corner.
 class _DockTile extends StatelessWidget {
   const _DockTile({
     required this.icon,
     required this.label,
     this.selected = false,
+    this.premium = false,
     this.onTap,
   });
 
   final IconData icon;
   final String label;
   final bool selected;
+  final bool premium;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final Widget iconBox = Container(
+      width: 44,
+      height: 44,
+      decoration: BoxDecoration(
+        color: selected || premium
+            ? VydraColors.accentSoft
+            : VydraColors.surfaceFrosted,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Icon(
+        icon,
+        size: 21,
+        color: selected
+            ? VydraColors.accent
+            : premium
+                ? VydraColors.silver
+                : VydraColors.textSecondary,
+      ),
+    );
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
@@ -2543,24 +2455,38 @@ class _DockTile extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: selected
-                    ? VydraColors.accentSoft
-                    : VydraColors.surfaceFrosted,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: VydraColors.border),
-              ),
-              child: Icon(
-                icon,
-                size: 21,
-                color: selected
-                    ? VydraColors.accent
-                    : VydraColors.textSecondary,
-              ),
-            ),
+            if (premium)
+              Stack(
+                clipBehavior: Clip.none,
+                children: <Widget>[
+                  iconBox,
+                  Positioned(
+                    top: -5,
+                    right: -10,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: VydraColors.accentSoft,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: VydraColors.silver),
+                      ),
+                      child: const Text(
+                        'Pass',
+                        style: TextStyle(
+                          fontSize: 8,
+                          fontWeight: FontWeight.w700,
+                          color: VydraColors.silver,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else
+              iconBox,
             const SizedBox(height: 5),
             Text(
               label,
