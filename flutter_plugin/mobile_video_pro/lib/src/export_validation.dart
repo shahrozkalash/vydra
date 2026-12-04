@@ -159,5 +159,20 @@ List<ExportIssue> validateExportConfig(ExportConfig c) {
       }
     }
   }
+  if ((c.targetWidth == null) != (c.targetHeight == null)) {
+    error(
+      'invalid_dimensions',
+      'Target width and height must be provided together.',
+    );
+  }
+  if (c.targetWidth != null && c.targetHeight != null) {
+    if (c.targetWidth! <= 0 || c.targetHeight! <= 0 ||
+        c.targetWidth!.isOdd || c.targetHeight!.isOdd) {
+      error(
+        'invalid_dimensions',
+        'Target dimensions must be positive even numbers for broad codec compatibility.',
+      );
+    }
+  }
   return out;
 }

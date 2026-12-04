@@ -285,6 +285,19 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
             return
         }
 
+        // Platform export presets (an explicit target frame) are
+        // part of the ExportConfig contract and the Android build
+        // honours them (Media3 Presentation, crop-to-fill). This
+        // iOS pipeline renders at the profile's frame only, so
+        // refuse rather than silently export the source frame at
+        // the wrong size.
+        if args["targetWidth"] != nil || args["targetHeight"] != nil {
+            fail("preset_not_supported",
+                 "Platform export presets are not connected in the iOS build; " +
+                 "export at the source size or use Android.")
+            return
+        }
+
         _ = stringValue(profile["id"]) // profile id: read per the contract
         let targetWidth = intValue(profile["width"]) ?? 0
         let targetHeight = intValue(profile["height"]) ?? 0

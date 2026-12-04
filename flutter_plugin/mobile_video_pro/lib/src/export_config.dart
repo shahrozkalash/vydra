@@ -124,6 +124,8 @@ class ExportConfig {
     this.muteAudio = false,
     this.clips,
     this.texts,
+    this.targetWidth,
+    this.targetHeight,
   });
 
   final String inputPath;
@@ -188,6 +190,21 @@ class ExportConfig {
   /// inside its window. Null or empty means no overlays.
   final List<ExportText>? texts;
 
+  /// An explicit output frame size, overriding the profile's
+  /// dimensions for the rendered picture (the platform export
+  /// presets: 1080×1920, 1920×1080, 1080×1080). Both null (the
+  /// default) keeps the profile/source frame. When set, Android
+  /// (Media3) presents every item into exactly this frame with
+  /// CROP-TO-FILL semantics (Presentation
+  /// LAYOUT_SCALE_TO_FIT_WITH_CROP): a mismatched aspect fills
+  /// the frame, cropping the overflow — what Reels/TikTok
+  /// uploads expect. The iOS build refuses target sizes with a
+  /// typed `preset_not_supported` error rather than silently
+  /// exporting the source frame. Sent as `targetWidth` /
+  /// `targetHeight` only when both are set.
+  final int? targetWidth;
+  final int? targetHeight;
+
   int get frameRate => customFrameRate ?? profile.frameRate;
   int get videoBitrate => customVideoBitrate ?? profile.videoBitrate;
 
@@ -215,5 +232,9 @@ class ExportConfig {
     if (muteAudio) 'muteAudio': true,
     if (clips != null) 'clips': clips!.map((c) => c.toMap()).toList(),
     if (texts != null) 'texts': texts!.map((t) => t.toMap()).toList(),
+    if (targetWidth != null && targetHeight != null) ...{
+      'targetWidth': targetWidth,
+      'targetHeight': targetHeight,
+    },
   };
 }

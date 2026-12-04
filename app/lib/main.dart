@@ -924,6 +924,16 @@ class _EditorScreenState extends State<EditorScreen> {
   static const List<double> _speedRates = <double>[
     0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0,
   ];
+
+  /// The fixed frames of the platform export presets, by
+  /// [Project.exportPreset] id. 'source' (and any unknown id)
+  /// has no entry: the export keeps the first clip's own frame.
+  static const Map<String, ({int width, int height})> _presetFrames =
+      <String, ({int width, int height})>{
+    'reels': (width: 1080, height: 1920),
+    'youtube': (width: 1920, height: 1080),
+    'square': (width: 1080, height: 1080),
+  };
   final ImagePicker _picker = ImagePicker();
   final MobileVideoExporter _exporter = MobileVideoExporter();
   VideoPlayerController? _controller;
@@ -2475,10 +2485,25 @@ class _EditorScreenState extends State<EditorScreen> {
           exportTexts.isEmpty &&
           firstSourceDuration != null &&
           firstClip.endMs >= firstSourceDuration;
+      // The platform preset: 'source' renders at the first
+      // clip's own frame; a named preset renders into its fixed
+      // frame (crop-to-fill in the engine), with the profile —
+      // and so the bitrate — matched to the TARGET frame.
+      final ({int width, int height})? presetFrame =
+          _presetFrames[widget.project.exportPreset];
       final ExportConfig config = ExportConfig(
         inputPath: firstClip.sourcePath,
         outputPath: outputPath,
-        profile: _profileForSource(profileSize),
+        profile: _profileForSource(
+          presetFrame == null
+              ? profileSize
+              : Size(
+                  presetFrame.width.toDouble(),
+                  presetFrame.height.toDouble(),
+                ),
+        ),
+        targetWidth: presetFrame?.width,
+        targetHeight: presetFrame?.height,
         clips: untouchedSingle
             ? null
             : _clips
@@ -4955,6 +4980,15 @@ class _EditorScreenState extends State<EditorScreen> {
       photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
       rangeLabel: rangeLabel,
+      presetId: _presetFrames.containsKey(widget.project.exportPreset)
+          ? widget.project.exportPreset
+          : 'source',
+      onPresetChanged: (String id) {
+        setState(() {
+          widget.project.exportPreset = id;
+        });
+        widget.store.update(widget.project);
+      },
       extraNote: hasExtraClips
           ? 'Overlay and extra-audio tracks are not included '
               'in export yet'
@@ -5815,6 +5849,8 @@ class _ExportCard extends StatelessWidget {
     required this.photoProject,
     required this.hasVideo,
     required this.rangeLabel,
+    required this.presetId,
+    required this.onPresetChanged,
     required this.exporting,
     required this.progress,
     required this.exportedPath,
@@ -5831,6 +5867,12 @@ class _ExportCard extends StatelessWidget {
   final bool photoProject;
   final bool hasVideo;
   final String rangeLabel;
+
+  /// The selected export frame preset id ('source', 'reels',
+  /// 'youtube', 'square') and its change handler — the chips
+  /// under the range summary.
+  final String presetId;
+  final ValueChanged<String> onPresetChanged;
 
   /// Optional honesty line under the range summary — used to say
   /// which extra tracks are NOT rendered into the export yet.
@@ -5910,6 +5952,73 @@ class _ExportCard extends StatelessWidget {
                 color: VydraColors.textTertiary,
               ),
             ),
+          ],
+          if (!photoProject && hasVideo) ...<Widget>[
+            const SizedBox(height: 12),
+            const Text(
+              'Export size',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final ({String id, String label}) chip
+                    in const <({String id, String label})>[
+                  (id: 'source', label: 'Source'),
+                  (id: 'reels', label: '9:16 · Reels / TikTok'),
+                  (id: 'youtube', label: '16:9 · YouTube'),
+                  (id: 'square', label: '1:1 · Square'),
+                ])
+                  GestureDetector(
+                    onTap: () => onPresetChanged(chip.id),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: presetId == chip.id
+                            ? VydraColors.glassSelected
+                            : VydraColors.surfaceFrosted,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: presetId == chip.id
+                              ? VydraColors.silver
+                              : VydraColors.border,
+                        ),
+                      ),
+                      child: Text(
+                        chip.label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: presetId == chip.id
+                              ? VydraColors.silver
+                              : VydraColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (presetId != 'source')
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                  'The picture fills the chosen frame — edges that '
+                  'do not fit are cropped, never squeezed or barred.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textTertiary,
+                  ),
+                ),
+              ),
           ],
           if (!photoProject) ...<Widget>[
             const SizedBox(height: 12),

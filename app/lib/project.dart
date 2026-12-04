@@ -261,6 +261,7 @@ class Project {
     this.aTracks,
     this.filmstripColor = false,
     this.texts = const <TextItem>[],
+    this.exportPreset = 'source',
   });
 
   /// Parses one saved track list (a list of clip lists) for the
@@ -373,6 +374,10 @@ class Project {
               )
               .toList() ??
           const <TextItem>[],
+      // Projects saved before export presets existed have no
+      // key: they export at the source's own frame ('source').
+      // Unknown ids also fall back to 'source' in the editor.
+      exportPreset: json['exportPreset'] as String? ?? 'source',
     );
   }
 
@@ -457,6 +462,13 @@ class Project {
   /// overlap). Windows are on the EDIT clock — see [TextItem].
   List<TextItem> texts;
 
+  /// The chosen export frame preset: 'source' (the first clip's
+  /// own frame), 'reels' (1080×1920), 'youtube' (1920×1080) or
+  /// 'square' (1080×1080). Non-source presets render into that
+  /// frame with crop-to-fill. Chosen on the Export tab; persists
+  /// per project.
+  String exportPreset;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -487,6 +499,7 @@ class Project {
           .toList(),
       'filmstripColor': filmstripColor,
       'texts': texts.map((TextItem t) => t.toJson()).toList(),
+      'exportPreset': exportPreset,
     };
   }
 }

@@ -330,6 +330,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val segmentsArg = args["segments"] as? List<*>
         val clipsArg = args["clips"] as? List<*>
         val textsArg = args["texts"] as? List<*>
+        val targetWidth = args.int("targetWidth")
+        val targetHeight = args.int("targetHeight")
 
         if (inputPath.isNullOrBlank() || !File(inputPath).exists()) {
             result.error("input_missing", "Input file does not exist: $inputPath", null)
@@ -350,6 +352,28 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val videoBitrate = profile.int("videoBitrate") ?: 10_000_000
         if (width <= 0 || height <= 0) {
             result.error("invalid_arguments", "Profile width/height must be positive.", null)
+            return
+        }
+        // Platform preset frame: both dimensions or neither, and
+        // positive even numbers (the Dart validator enforces the
+        // same; this is the native backstop).
+        if ((targetWidth == null) != (targetHeight == null)) {
+            result.error(
+                "invalid_arguments",
+                "Target width and height must be provided together.",
+                null
+            )
+            return
+        }
+        if (targetWidth != null && targetHeight != null &&
+            (targetWidth <= 0 || targetHeight <= 0 ||
+                targetWidth % 2 != 0 || targetHeight % 2 != 0)
+        ) {
+            result.error(
+                "invalid_arguments",
+                "Target dimensions must be positive even numbers.",
+                null
+            )
             return
         }
 
@@ -686,9 +710,24 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val outputFile = File(outputPath)
         outputFile.parentFile?.mkdirs()
 
-        val presentation = Presentation.createForWidthAndHeight(
-            width, height, Presentation.LAYOUT_SCALE_TO_FIT
-        )
+        // The output frame: the profile's (source-matched) size by
+        // default, or the preset's explicit target size. A target
+        // size uses SCALE_TO_FIT_WITH_CROP — the picture fills the
+        // whole target frame, cropping whatever overflows the
+        // aspect (what a Reels/TikTok upload expects; no bars).
+        // The source path keeps SCALE_TO_FIT into its own frame,
+        // which is a no-op reshape for matched sizes.
+        val outWidth = targetWidth ?: width
+        val outHeight = targetHeight ?: height
+        val presentation = if (targetWidth != null && targetHeight != null) {
+            Presentation.createForWidthAndHeight(
+                outWidth, outHeight, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            )
+        } else {
+            Presentation.createForWidthAndHeight(
+                width, height, Presentation.LAYOUT_SCALE_TO_FIT
+            )
+        }
         // One edited item per kept range of a source. A range is a
         // clipping configuration on the source item; Media3 renders
         // only the [startMs, endMs] window of each item. The source
@@ -742,7 +781,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             if (activeTexts.isNotEmpty()) {
                 videoEffects.add(
                     OverlayEffect(
-                        activeTexts.map { textOverlayFor(it, height) }
+                        activeTexts.map { textOverlayFor(it, outHeight) }
                     )
                 )
             }
