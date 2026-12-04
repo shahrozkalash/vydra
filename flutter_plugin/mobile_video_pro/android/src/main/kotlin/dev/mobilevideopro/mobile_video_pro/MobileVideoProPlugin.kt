@@ -181,6 +181,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
 
     private fun Map<*, *>.str(key: String): String? = this[key] as? String
     private fun Map<*, *>.int(key: String): Int? = (this[key] as? Number)?.toInt()
+    private fun Map<*, *>.long(key: String): Long? = (this[key] as? Number)?.toLong()
     private fun Map<*, *>.bool(key: String, default: Boolean): Boolean =
         (this[key] as? Boolean) ?: default
 
@@ -201,6 +202,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val includeAudio = args.bool("includeAudio", true)
         val watermark = args["watermark"] as? Map<*, *>
         val metadata = args["metadata"] as? Map<*, *> ?: emptyMap<Any, Any>()
+        val trimStartMs = args.long("trimStartMs")
+        val trimEndMs = args.long("trimEndMs")
 
         if (inputPath.isNullOrBlank() || !File(inputPath).exists()) {
             result.error("input_missing", "Input file does not exist: $inputPath", null)
@@ -290,6 +293,22 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             )
             return
         }
+        if (trimStartMs != null && trimStartMs < 0) {
+            result.error("invalid_trim", "Trim start must not be negative.", null)
+            return
+        }
+        if (trimEndMs != null && trimEndMs <= 0) {
+            result.error(
+                "invalid_trim",
+                "Trim end must be after the start of the source.",
+                null
+            )
+            return
+        }
+        if (trimStartMs != null && trimEndMs != null && trimEndMs <= trimStartMs) {
+            result.error("invalid_trim", "Trim end must be after trim start.", null)
+            return
+        }
 
         val videoMime = when (videoCodec) {
             "h264" -> MimeTypes.VIDEO_H264
@@ -330,9 +349,17 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val outputFile = File(outputPath)
         outputFile.parentFile?.mkdirs()
 
-        val mediaItem = androidx.media3.common.MediaItem.Builder()
+        val mediaItemBuilder = androidx.media3.common.MediaItem.Builder()
             .setUri(Uri.fromFile(File(inputPath)))
-            .build()
+        if (trimStartMs != null || trimEndMs != null) {
+            // Trim = a clipping configuration on the source item; Media3
+            // renders only the [trimStartMs, trimEndMs] window.
+            val clipping = androidx.media3.common.MediaItem.ClippingConfiguration.Builder()
+            if (trimStartMs != null) clipping.setStartPositionMs(trimStartMs)
+            if (trimEndMs != null) clipping.setEndPositionMs(trimEndMs)
+            mediaItemBuilder.setClippingConfiguration(clipping.build())
+        }
+        val mediaItem = mediaItemBuilder.build()
         val presentation = Presentation.createForWidthAndHeight(
             width, height, Presentation.LAYOUT_SCALE_TO_FIT
         )
