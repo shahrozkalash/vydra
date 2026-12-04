@@ -3,6 +3,30 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+/// One kept part of a project's source clip: the half-open range
+/// [startMs, endMs) as millisecond offsets into the source. The
+/// editor's cut model is a list of these, in order — what is NOT in
+/// any segment is a deleted part.
+class ClipSegment {
+  const ClipSegment({required this.startMs, required this.endMs});
+
+  factory ClipSegment.fromJson(Map<String, dynamic> json) {
+    return ClipSegment(
+      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+      endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final int startMs;
+  final int endMs;
+
+  int get durationMs => endMs - startMs;
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{'startMs': startMs, 'endMs': endMs};
+  }
+}
+
 /// A single Vydra project (M2 slice 1).
 ///
 /// Deliberately minimal: a name, a creation time, a kind, and the path
@@ -18,9 +42,11 @@ class Project {
     this.sourceVideoPath,
     this.trimStartMs,
     this.trimEndMs,
+    this.segments,
   });
 
   factory Project.fromJson(Map<String, dynamic> json) {
+    final List<dynamic>? rawSegments = json['segments'] as List<dynamic>?;
     return Project(
       id: json['id'] as String,
       name: json['name'] as String,
@@ -32,6 +58,14 @@ class Project {
       sourceVideoPath: json['sourceVideoPath'] as String?,
       trimStartMs: (json['trimStartMs'] as num?)?.toInt(),
       trimEndMs: (json['trimEndMs'] as num?)?.toInt(),
+      // Projects saved before parts existed have no 'segments' key:
+      // null means "fall back to the trim range (or the whole clip)",
+      // which the editor converts on load — old files keep working.
+      segments: rawSegments
+          ?.map(
+            (dynamic e) => ClipSegment.fromJson(e as Map<String, dynamic>),
+          )
+          .toList(),
     );
   }
 
@@ -55,6 +89,14 @@ class Project {
   int? trimStartMs;
   int? trimEndMs;
 
+  /// The kept parts of the source clip (split + delete editing), in
+  /// order. Null means the project is not in "parts" form: a single
+  /// kept range is stored as the trim range above instead, and the
+  /// whole clip as both null. The editor only writes a list here
+  /// when two or more parts are kept; the ranges between them are
+  /// the deleted parts.
+  List<ClipSegment>? segments;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -64,6 +106,7 @@ class Project {
       'sourceVideoPath': sourceVideoPath,
       'trimStartMs': trimStartMs,
       'trimEndMs': trimEndMs,
+      'segments': segments?.map((ClipSegment s) => s.toJson()).toList(),
     };
   }
 }
