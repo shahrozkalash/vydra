@@ -1249,44 +1249,51 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The center stage, the same on every tab: project header, the
-  /// preview, and open space. No tool lists live here — the tools
-  /// are in the strip at the bottom. The only additions are the
-  /// trim sliders on Edit (when Trim is open) and the export card
-  /// on Export & License.
+  /// The center section, the same on every tab: project header and
+  /// the preview stage. No tool lists live here — the tools are in
+  /// the strip at the bottom. On the editing tabs the stage FILLS
+  /// the space down to the strip (no dead black slab under a short
+  /// frame); on Edit the trim sliders pin under the stage when Trim
+  /// is open. Export & License keeps its original layout — the
+  /// aspect-shaped preview over the scrolling export card.
   Widget _buildCenterSection() {
+    if (_tab == 5) {
+      return Column(
+        key: ValueKey<String>('tab-$_tab'),
+        children: <Widget>[
+          _buildEditorHeader(),
+          _buildPreview(),
+          Expanded(child: _buildExportStage()),
+        ],
+      );
+    }
     return Column(
       key: ValueKey<String>('tab-$_tab'),
       children: <Widget>[
         _buildEditorHeader(),
-        _buildPreview(),
-        Expanded(child: _buildCenterStage()),
+        Expanded(
+          child: Column(
+            children: <Widget>[
+              Expanded(child: _buildPreview(fill: true)),
+              if (_tab == 0 && _trimOpen && _canTrim)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: _buildTrimCard(),
+                ),
+            ],
+          ),
+        ),
       ],
     );
   }
 
-  /// What fills the open space under the preview: on Edit, the trim
-  /// sliders pinned to its bottom when Trim is open; on Export &
-  /// License, the export card; on the other tabs, nothing.
-  Widget _buildCenterStage() {
-    if (_tab == 0) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Column(
-          children: <Widget>[
-            const Spacer(),
-            if (_trimOpen && _canTrim) _buildTrimCard(),
-          ],
-        ),
-      );
-    }
-    if (_tab == 5) {
-      return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-        children: <Widget>[_buildExportCard()],
-      );
-    }
-    return const SizedBox.shrink();
+  /// The Export & License tab's scrolling card area under the
+  /// preview.
+  Widget _buildExportStage() {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      children: <Widget>[_buildExportCard()],
+    );
   }
 
   /// The frosted-glass bottom bar: the six MODULES.md tabs over a
@@ -1605,14 +1612,43 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The preview stage: rounded frame (radius 20), thin border, and —
-  /// once a video is loaded — the player with a frosted transport bar
-  /// floating over its bottom edge. The frame follows the loaded
-  /// video's real shape (a vertical 9:16 clip gets a tall frame, not a
-  /// letterboxed 16:9 one), capped at ~55% of the screen height and
-  /// centered; before load — and for photo projects, which have no
-  /// controller — the 16:9 placeholder frame stays.
-  Widget _buildPreview() {
+  /// The preview stage: a rounded frame (radius 20) with a thin
+  /// border and a sheen surface.
+  ///
+  /// With [fill] (the editing tabs) the framed stage expands to
+  /// every bit of height its parent offers, down to just above the
+  /// tools strip — no dead black slab under the content. The
+  /// content centers inside it: the import empty state sits in the
+  /// middle of the tall stage, and a loaded video keeps its own
+  /// aspect ratio, aspect-fit and centered (the frame grows, never
+  /// the picture).
+  ///
+  /// Without [fill] (Export & License) the frame follows the loaded
+  /// video's real shape (a vertical 9:16 clip gets a tall frame,
+  /// not a letterboxed 16:9 one), capped at ~55% of the screen
+  /// height and centered; before load — and for photo projects,
+  /// which have no controller — the 16:9 placeholder frame stays.
+  Widget _buildPreview({bool fill = false}) {
+    const BoxDecoration stageDecoration = BoxDecoration(
+      gradient: VydraColors.surfaceSheen,
+      borderRadius: VydraRadii.sheetRadius,
+      border: Border.fromBorderSide(
+        BorderSide(color: VydraColors.border),
+      ),
+    );
+    if (fill) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        child: Container(
+          width: double.infinity,
+          decoration: stageDecoration,
+          child: ClipRRect(
+            borderRadius: VydraRadii.sheetRadius,
+            child: _buildPreviewContent(),
+          ),
+        ),
+      );
+    }
     final VideoPlayerController? controller = _controller;
     double aspectRatio = 16 / 9;
     if (controller != null &&
@@ -1629,13 +1665,7 @@ class _EditorScreenState extends State<EditorScreen> {
           child: AspectRatio(
             aspectRatio: aspectRatio,
             child: Container(
-              decoration: const BoxDecoration(
-                gradient: VydraColors.surfaceSheen,
-                borderRadius: VydraRadii.sheetRadius,
-                border: Border.fromBorderSide(
-                  BorderSide(color: VydraColors.border),
-                ),
-              ),
+              decoration: stageDecoration,
               child: ClipRRect(
                 borderRadius: VydraRadii.sheetRadius,
                 child: _buildPreviewContent(),
@@ -1762,58 +1792,62 @@ class _EditorScreenState extends State<EditorScreen> {
     if (widget.project.isPhoto) return _buildPhotoPreviewContent();
     final VideoPlayerController? controller = _controller;
     if (_videoReady && controller != null) {
-      return Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          Center(
-            child: GestureDetector(
-              onTap: _togglePlay,
-              child: AspectRatio(
-                aspectRatio: _safeAspectRatio(controller),
+      // The video keeps its own shape: an aspect-fit box centered in
+      // the stage, with the play overlay and the frosted transport
+      // bar riding on the VIDEO box — the bar hugs the picture's
+      // bottom edge, not the (possibly taller) stage's.
+      return Center(
+        child: AspectRatio(
+          aspectRatio: _safeAspectRatio(controller),
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              GestureDetector(
+                onTap: _togglePlay,
                 child: VideoPlayer(controller),
               ),
-            ),
+              IgnorePointer(
+                child: ValueListenableBuilder<VideoPlayerValue>(
+                  valueListenable: controller,
+                  builder: (
+                    BuildContext context,
+                    VideoPlayerValue value,
+                    Widget? child,
+                  ) {
+                    if (value.isPlaying) {
+                      return const SizedBox.shrink();
+                    }
+                    return Center(
+                      child: Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: VydraColors.surfaceFrosted,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: VydraColors.border),
+                        ),
+                        child: const Icon(
+                          Icons.play_arrow,
+                          size: 30,
+                          color: VydraColors.textPrimary,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              Positioned(
+                left: 10,
+                right: 10,
+                bottom: 10,
+                child: _TransportBar(
+                  controller: controller,
+                  onTogglePlay: _togglePlay,
+                ),
+              ),
+            ],
           ),
-          IgnorePointer(
-            child: ValueListenableBuilder<VideoPlayerValue>(
-              valueListenable: controller,
-              builder: (
-                BuildContext context,
-                VideoPlayerValue value,
-                Widget? child,
-              ) {
-                if (value.isPlaying) {
-                  return const SizedBox.shrink();
-                }
-                return Center(
-                  child: Container(
-                    width: 56,
-                    height: 56,
-                    decoration: BoxDecoration(
-                      color: VydraColors.surfaceFrosted,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: VydraColors.border),
-                    ),
-                    child: const Icon(
-                      Icons.play_arrow,
-                      size: 30,
-                      color: VydraColors.textPrimary,
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          Positioned(
-            left: 10,
-            right: 10,
-            bottom: 10,
-            child: _TransportBar(
-              controller: controller,
-              onTogglePlay: _togglePlay,
-            ),
-          ),
-        ],
+        ),
       );
     }
     if (_videoMissing) {
