@@ -1,7 +1,7 @@
 name: vydra
 description: "Vydra — a mobile video editor. Edit by hand, or let your own AI drive the edit."
 publish_to: 'none'
-version: 0.7.0+7
+version: 0.7.0+8
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -29,6 +29,8 @@ flutter:
   uses-material-design: true
   assets:
     # The on-device Finder model (MobileSubjectNet, Phase C
-    # Cutout): bundled so the native cutout pass can load it
-    # from a file; the app copies it to the cache on first use.
-    - assets/models/custom_subject_finder.onnx
+    # Cutout): shipped as a base64 text asset (the binary .onnx
+    # cannot be pushed through text-only routes); the app
+    # decodes it to the cache on first use so the native
+    # cutout pass can load it from a file.
+    - assets/models/custom_subject_finder.onnx.b64
