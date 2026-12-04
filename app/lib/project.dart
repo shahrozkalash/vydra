@@ -43,6 +43,7 @@ class Project {
     this.trimStartMs,
     this.trimEndMs,
     this.segments,
+    this.muted = false,
   });
 
   factory Project.fromJson(Map<String, dynamic> json) {
@@ -66,6 +67,9 @@ class Project {
             (dynamic e) => ClipSegment.fromJson(e as Map<String, dynamic>),
           )
           .toList(),
+      // Projects saved before mute existed have no 'muted' key:
+      // they load unmuted.
+      muted: json['muted'] as bool? ?? false,
     );
   }
 
@@ -97,6 +101,11 @@ class Project {
   /// the deleted parts.
   List<ClipSegment>? segments;
 
+  /// Whether the clip's audio is muted. The preview honours it
+  /// (player volume 0) and exports pass it to the engine so the
+  /// rendered file carries no audio either.
+  bool muted;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -107,6 +116,7 @@ class Project {
       'trimStartMs': trimStartMs,
       'trimEndMs': trimEndMs,
       'segments': segments?.map((ClipSegment s) => s.toJson()).toList(),
+      'muted': muted,
     };
   }
 }
