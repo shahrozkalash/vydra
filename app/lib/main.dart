@@ -1080,12 +1080,138 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   void initState() {
     super.initState();
+    _prepareAndLoad();
+  }
+
+  /// The app's own media directory, <app documents>/media.
+  /// Every imported file is COPIED here and the project stores
+  /// the copy's path: a raw picker path (the picker's cache, or
+  /// another app's storage) can be cleaned up or revoked at any
+  /// time, which used to strand projects on the "file not found"
+  /// screen even though the user never deleted anything.
+  Future<Directory> _mediaDir() async {
+    final Directory docs = await getApplicationDocumentsDirectory();
+    final Directory dir = Directory('${docs.path}/media');
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  /// Copies [sourcePath] into the media directory under a stable
+  /// per-project name (project id + a unique stamp + the original
+  /// extension) and returns the copy's path. A file already in
+  /// the media directory, a missing file, and any copy failure
+  /// all return the original path — the hardening must never
+  /// break an import or a load.
+  Future<String> _copyIntoMediaDir(String sourcePath) async {
+    try {
+      final Directory dir = await _mediaDir();
+      if (sourcePath.startsWith('${dir.path}/')) return sourcePath;
+      final File source = File(sourcePath);
+      if (!await source.exists()) return sourcePath;
+      final String name = '${widget.project.id}_'
+          '${DateTime.now().microsecondsSinceEpoch}'
+          '${_extensionOf(sourcePath)}';
+      final String target = '${dir.path}/$name';
+      await source.copy(target);
+      return target;
+    } catch (_) {
+      return sourcePath;
+    }
+  }
+
+  /// The file extension (with dot, lowercased) of [path], or ''
+  /// when it has none worth keeping.
+  String _extensionOf(String path) {
+    final int dot = path.lastIndexOf('.');
+    final int slash = path.lastIndexOf('/');
+    if (dot > slash && path.length - dot <= 6) {
+      return path.substring(dot).toLowerCase();
+    }
+    return '';
+  }
+
+  /// Self-healing load: any stored media path that still points
+  /// OUTSIDE the app's media directory (projects saved before
+  /// import copying existed) is copied in and the project
+  /// updated, so its media survives cache cleanups. A path whose
+  /// file is already gone comes back unchanged — the existing
+  /// not-found / re-import flow owns that case.
+  Future<void> _prepareAndLoad() async {
+    await _healMediaPaths();
+    if (!mounted) return;
     final String? path = widget.project.sourceVideoPath;
     if (path == null) return;
     if (widget.project.isPhoto) {
       _checkPhotoExists(path);
     } else {
       _loadVideo(path);
+    }
+  }
+
+  Future<void> _healMediaPaths() async {
+    final Project project = widget.project;
+    bool changed = false;
+    Future<String> heal(String path) async {
+      if (path.isEmpty) return path;
+      final String healed = await _copyIntoMediaDir(path);
+      if (healed != path) changed = true;
+      return healed;
+    }
+
+    final String? source = project.sourceVideoPath;
+    if (source != null) {
+      project.sourceVideoPath = await heal(source);
+    }
+    final List<EditClip>? clips = project.clips;
+    if (clips != null) {
+      final List<EditClip> healedClips = <EditClip>[];
+      for (final EditClip clip in clips) {
+        healedClips.add(
+          clip.copyWith(sourcePath: await heal(clip.sourcePath)),
+        );
+      }
+      project.clips = healedClips;
+    }
+    Future<List<OverlayClip>> healEntries(
+      List<OverlayClip> entries,
+    ) async {
+      final List<OverlayClip> out = <OverlayClip>[];
+      for (final OverlayClip entry in entries) {
+        final String healed = await heal(entry.sourcePath);
+        out.add(
+          healed == entry.sourcePath
+              ? entry
+              : OverlayClip(
+                  sourcePath: healed,
+                  startOffsetMs: entry.startOffsetMs,
+                  durationMs: entry.durationMs,
+                  sourceInMs: entry.sourceInMs,
+                ),
+        );
+      }
+      return out;
+    }
+
+    if (project.vTracks != null) {
+      project.vTracks = <List<OverlayClip>>[
+        for (final List<OverlayClip> track in project.vTracks!)
+          await healEntries(track),
+      ];
+    }
+    if (project.aTracks != null) {
+      project.aTracks = <List<OverlayClip>>[
+        for (final List<OverlayClip> track in project.aTracks!)
+          await healEntries(track),
+      ];
+    }
+    if (project.v2Clips != null) {
+      project.v2Clips = await healEntries(project.v2Clips!);
+    }
+    if (project.a2Clips != null) {
+      project.a2Clips = await healEntries(project.a2Clips!);
+    }
+    if (changed) {
+      await widget.store.update(project);
     }
   }
 
@@ -1663,9 +1789,12 @@ class _EditorScreenState extends State<EditorScreen> {
         source: ImageSource.gallery,
       );
       if (picked == null) return;
+      // The project stores the app's own copy, never the raw
+      // picker path (see _copyIntoMediaDir).
+      final String storedPath = await _copyIntoMediaDir(picked.path);
       // A new source invalidates the old clips, trim range, parts
       // and export.
-      widget.project.sourceVideoPath = picked.path;
+      widget.project.sourceVideoPath = storedPath;
       widget.project.trimStartMs = null;
       widget.project.trimEndMs = null;
       widget.project.segments = null;
@@ -1681,7 +1810,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _previewingExport = false;
       });
       await widget.store.update(widget.project);
-      await _loadVideo(picked.path);
+      await _loadVideo(storedPath);
     } finally {
       if (mounted) {
         setState(() {
@@ -1806,8 +1935,11 @@ class _EditorScreenState extends State<EditorScreen> {
         source: ImageSource.gallery,
       );
       if (picked == null) return;
+      // Copy first, then probe the copy: the project only ever
+      // stores media-directory paths (see _copyIntoMediaDir).
+      final String storedPath = await _copyIntoMediaDir(picked.path);
       final ({int durationMs, Size size})? probe =
-          await _probeFile(picked.path);
+          await _probeFile(storedPath);
       if (probe == null || probe.durationMs <= 0) {
         if (mounted) {
           _showSnack(context, 'That clip could not be read');
@@ -1819,7 +1951,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _clips = <EditClip>[
           ..._clips,
           EditClip(
-            sourcePath: picked.path,
+            sourcePath: storedPath,
             startMs: 0,
             endMs: probe.durationMs,
           ),
@@ -1833,7 +1965,7 @@ class _EditorScreenState extends State<EditorScreen> {
       await _persistClips();
       if (wasEmpty) {
         // Nothing was loaded before: show the new first clip.
-        await _loadVideo(picked.path);
+        await _loadVideo(storedPath);
       }
       if (mounted) _showSnack(context, 'Clip added to the end');
     } finally {
@@ -1864,8 +1996,10 @@ class _EditorScreenState extends State<EditorScreen> {
         source: ImageSource.gallery,
       );
       if (picked == null) return;
+      // Copy first, then probe the copy (see _copyIntoMediaDir).
+      final String storedPath = await _copyIntoMediaDir(picked.path);
       final ({int durationMs, Size size})? probe =
-          await _probeFile(picked.path);
+          await _probeFile(storedPath);
       if (probe == null || probe.durationMs <= 0) {
         if (mounted) {
           _showSnack(context, 'That clip could not be read');
@@ -1880,7 +2014,7 @@ class _EditorScreenState extends State<EditorScreen> {
           ? _editPositionMs(controller.value.position.inMilliseconds)
           : 0;
       final OverlayClip entry = OverlayClip(
-        sourcePath: picked.path,
+        sourcePath: storedPath,
         startOffsetMs: offsetMs,
         durationMs: probe.durationMs,
         sourceInMs: 0,
@@ -1929,7 +2063,10 @@ class _EditorScreenState extends State<EditorScreen> {
         source: ImageSource.gallery,
       );
       if (picked == null) return;
-      widget.project.sourceVideoPath = picked.path;
+      // The project stores the app's own copy (see
+      // _copyIntoMediaDir).
+      widget.project.sourceVideoPath =
+          await _copyIntoMediaDir(picked.path);
       widget.project.trimStartMs = null;
       widget.project.trimEndMs = null;
       widget.project.segments = null;
