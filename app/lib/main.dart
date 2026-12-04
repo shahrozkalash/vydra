@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -880,6 +881,7 @@ typedef _LaneSpec = ({
   bool muted,
   Widget track,
   void Function(double fraction) onTap,
+  void Function(double fraction) onTapUp,
   VoidCallback? onLongPress
 });
 
@@ -965,6 +967,19 @@ class _EditorScreenState extends State<EditorScreen> {
   /// keyed like [_gradedFramePaths], so a rebuild doesn't
   /// re-ask for the same batch.
   final Set<String> _gradedFrameLoading = <String>{};
+
+  /// Undo/redo history: JSON snapshots of the project taken
+  /// BEFORE each mutating edit (see [_pushHistory]). Undo
+  /// restores the newest snapshot and moves the current state
+  /// onto the redo stack; redo mirrors it. Capped at
+  /// [_historyCap] entries; a fresh edit clears the redo stack.
+  final List<String> _undoStack = <String>[];
+  final List<String> _redoStack = <String>[];
+  static const int _historyCap = 50;
+
+  /// True while a snapshot restore is running, so the
+  /// restore's own writes never push new history.
+  bool _restoringHistory = false;
 
   /// The rates the Speed panel offers, slowest to fastest.
   static const List<double> _speedRates = <double>[
@@ -1899,7 +1914,9 @@ class _EditorScreenState extends State<EditorScreen> {
       // picker path (see _copyIntoMediaDir).
       final String storedPath = await _copyIntoMediaDir(picked.path);
       // A new source invalidates the old clips, trim range, parts
-      // and export.
+      // and export. (History: this flow writes the project
+      // directly, so the pre-import state is pushed explicitly.)
+      _pushHistory();
       widget.project.sourceVideoPath = storedPath;
       widget.project.trimStartMs = null;
       widget.project.trimEndMs = null;
@@ -2170,7 +2187,9 @@ class _EditorScreenState extends State<EditorScreen> {
       );
       if (picked == null) return;
       // The project stores the app's own copy (see
-      // _copyIntoMediaDir).
+      // _copyIntoMediaDir). (History: direct-write flow — the
+      // pre-import state is pushed explicitly.)
+      _pushHistory();
       widget.project.sourceVideoPath =
           await _copyIntoMediaDir(picked.path);
       widget.project.trimStartMs = null;
@@ -2243,6 +2262,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// still render, exactly as they still play in the preview.
   void _toggleMute() {
     final bool muted = !widget.project.muted;
+    _pushHistory();
     setState(() {
       widget.project.muted = muted;
     });
@@ -2367,6 +2387,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// fields are cleared, and [Project.sourceVideoPath] is kept
   /// mirroring the first clip's source.
   Future<void> _persistClips() async {
+    _pushHistory();
     widget.project.clips = List<EditClip>.of(_clips);
     widget.project.segments = null;
     widget.project.trimStartMs = null;
@@ -2397,14 +2418,174 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// Persists the text overlays on the project.
   Future<void> _persistTexts() async {
+    _pushHistory();
     widget.project.texts = List<TextItem>.of(_texts);
     await widget.store.update(widget.project);
   }
 
   /// Persists the colour grade on the project.
   Future<void> _persistGrade() async {
+    _pushHistory();
     widget.project.grade = _grade;
     await widget.store.update(widget.project);
+  }
+
+  /// The current project state as a history snapshot: the
+  /// project's own JSON form, which round-trips losslessly.
+  String _historySnapshot() => jsonEncode(widget.project.toJson());
+
+  /// Pushes the PRE-edit project state onto the undo stack.
+  ///
+  /// Called at the top of every persist that commits a user
+  /// edit — each persist writes only its own slice of the
+  /// project, so at that moment the project still holds the
+  /// pre-edit state — and explicitly before the flows that
+  /// write the project directly (mute toggle, the imports).
+  /// Consecutive identical snapshots collapse into one entry,
+  /// the stack is capped at [_historyCap], and every push
+  /// clears the redo stack (a new edit invalidates the undone
+  /// future).
+  void _pushHistory() {
+    if (_restoringHistory) return;
+    final String snap = _historySnapshot();
+    if (_undoStack.isNotEmpty && _undoStack.last == snap) return;
+    _undoStack.add(snap);
+    if (_undoStack.length > _historyCap) {
+      _undoStack.removeAt(0);
+    }
+    _redoStack.clear();
+    // The undo/redo buttons read the stacks in build; ensure a
+    // rebuild follows even when this push was the tail of a
+    // gesture (a slider's change-end persist has no setState
+    // of its own after it).
+    Future.microtask(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  /// Undo: restore the newest snapshot, moving the current
+  /// state onto the redo stack.
+  Future<void> _undo() async {
+    if (_undoStack.isEmpty || _restoringHistory) return;
+    if (_previewingExport) {
+      _showSnack(context, 'Switch back to the source to undo');
+      return;
+    }
+    final String current = _historySnapshot();
+    final String snap = _undoStack.removeLast();
+    _redoStack.add(current);
+    await _restoreSnapshot(snap);
+  }
+
+  /// Redo: reapply the newest undone snapshot, moving the
+  /// current state back onto the undo stack.
+  Future<void> _redo() async {
+    if (_redoStack.isEmpty || _restoringHistory) return;
+    if (_previewingExport) {
+      _showSnack(context, 'Switch back to the source to redo');
+      return;
+    }
+    final String current = _historySnapshot();
+    final String snap = _redoStack.removeLast();
+    _undoStack.add(current);
+    await _restoreSnapshot(snap);
+  }
+
+  /// Restores one history snapshot: the project's fields are
+  /// replaced from the snapshot, the editor state re-syncs from
+  /// it through the same routine the load path uses, the
+  /// player reloads with the playhead clamped into the
+  /// restored edit, and the restored state persists. The
+  /// selection does not survive a restore.
+  Future<void> _restoreSnapshot(String snap) async {
+    _restoringHistory = true;
+    try {
+      final Project restored = Project.fromJson(
+        jsonDecode(snap) as Map<String, dynamic>,
+      );
+      final Project p = widget.project;
+      final VideoPlayerController? controller = _controller;
+      final int oldEditMs = (!p.isPhoto &&
+              controller != null &&
+              controller.value.isInitialized &&
+              _clips.isNotEmpty)
+          ? _editPositionMs(controller.value.position.inMilliseconds)
+          : 0;
+      p.name = restored.name;
+      p.sourceVideoPath = restored.sourceVideoPath;
+      p.trimStartMs = restored.trimStartMs;
+      p.trimEndMs = restored.trimEndMs;
+      p.segments = restored.segments;
+      p.muted = restored.muted;
+      p.clips = restored.clips;
+      p.hasV2 = restored.hasV2;
+      p.hasA2 = restored.hasA2;
+      p.v2Clips = restored.v2Clips;
+      p.a2Clips = restored.a2Clips;
+      p.vTracks = restored.vTracks;
+      p.aTracks = restored.aTracks;
+      p.filmstripColor = restored.filmstripColor;
+      p.texts = restored.texts;
+      p.exportPreset = restored.exportPreset;
+      p.grade = restored.grade;
+      if (p.isPhoto) {
+        // Photo projects carry no player or timeline: the
+        // grade mirror is the only editor state to re-sync.
+        _grade = restored.grade;
+        _gradedStillPath = null;
+        _gradedStillKey = null;
+      } else if (p.sourceVideoPath == null) {
+        // The edit itself is gone (undoing the first import):
+        // unload the player and reset the edit state to empty.
+        _controller?.pause();
+        _controller?.dispose();
+        _controller = null;
+        _loadedSourcePath = null;
+        _videoReady = false;
+        _videoMissing = false;
+        _clips = <EditClip>[];
+        _currentClipIndex = 0;
+        _selectedClip = null;
+        _selectedOverlay = null;
+        _vTracks = <List<OverlayClip>>[];
+        _aTracks = <List<OverlayClip>>[];
+        _texts = <TextItem>[];
+        _selectedTextId = null;
+        _grade = restored.grade;
+        _gradedStillPath = null;
+        _gradedStillKey = null;
+        _resetTrackPlayers();
+      } else {
+        // The duration the clip validation needs: the known
+        // probe if we have it, a fresh probe, and as a last
+        // resort the clips' own furthest end (they were probed
+        // when added, so they validate against it).
+        int durationMs = _sourceDurationOf(p.sourceVideoPath!) ?? 0;
+        if (durationMs <= 0) {
+          final ({int durationMs, Size size})? probe =
+              await _probeFile(p.sourceVideoPath!);
+          durationMs = probe?.durationMs ?? 0;
+        }
+        if (durationMs <= 0 && restored.clips != null) {
+          for (final EditClip c in restored.clips!) {
+            if (c.endMs > durationMs) durationMs = c.endMs;
+          }
+        }
+        _initClipsFromProject(durationMs);
+        if (_clips.isNotEmpty) {
+          await _loadClipAt(0, _clips.first.startMs);
+          _controller?.setVolume(p.muted ? 0.0 : 1.0);
+          if (oldEditMs > 0) {
+            _seekToEditMs(oldEditMs.clamp(0, _editDurationMs).toInt());
+          }
+          _syncOverlayPlayers();
+        }
+      }
+      await widget.store.update(widget.project);
+    } finally {
+      _restoringHistory = false;
+    }
+    if (mounted) setState(() {});
   }
 
   /// Applies one slider change to the grade: the state updates
@@ -2667,6 +2848,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// track of each kind, so a project opened by an older build
   /// still shows its V2/A2.
   Future<void> _persistOverlays() async {
+    _pushHistory();
     widget.project.vTracks = _vTracks
         .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
         .toList();
@@ -4347,10 +4529,15 @@ class _EditorScreenState extends State<EditorScreen> {
                     value: selected.size.clamp(0.5, 2.5).toDouble(),
                     min: 0.5,
                     max: 2.5,
+                    // Persist on release only (like the trim and
+                    // grade sliders): one commit per drag, which
+                    // also gives undo a sane one-step granularity.
                     onChanged: (double value) => _updateText(
                       selected.id,
                       (TextItem item) => item.copyWith(size: value),
+                      persist: false,
                     ),
+                    onChangeEnd: (_) => _persistTexts(),
                   ),
                 ),
               ],
@@ -4447,8 +4634,10 @@ class _EditorScreenState extends State<EditorScreen> {
                               )
                               .toInt(),
                         ),
+                        persist: false,
                       );
                     },
+                    onChangeEnd: (_) => _persistTexts(),
                   ),
                 ),
                 Text(
@@ -4493,8 +4682,10 @@ class _EditorScreenState extends State<EditorScreen> {
                               )
                               .toInt(),
                         ),
+                        persist: false,
                       );
                     },
+                    onChangeEnd: (_) => _persistTexts(),
                   ),
                 ),
                 Text(
@@ -4796,10 +4987,71 @@ class _EditorScreenState extends State<EditorScreen> {
     _seekToFraction(fraction);
   }
 
+  /// A completed TAP on the V1 lane — drag starts keep the
+  /// select-always behaviour of [_onTimelineTap]; only a tap
+  /// toggles: tapping the already-selected clip again deselects
+  /// it. With the action row's Cancel button gone, this (and
+  /// tapping empty timeline space, which selects nothing) is
+  /// how a selection is dismissed. Any other tap selects and
+  /// seeks exactly like a drag start.
+  void _onTimelineTapUp(double fraction) {
+    if (!_previewingExport && _editDurationMs > 0) {
+      final int editMs =
+          (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
+      final int? index = _clipIndexAtEditMs(editMs);
+      if (index != null &&
+          index == _selectedClip &&
+          _selectedOverlay == null) {
+        setState(() {
+          _selectedClip = null;
+        });
+        _seekToFraction(fraction);
+        return;
+      }
+    }
+    _onTimelineTap(fraction);
+  }
+
+  /// A completed TAP on an extra track's lane: tapping the
+  /// already-selected entry again deselects it; everything else
+  /// behaves like [_onOverlayLaneTap] — which already clears
+  /// the selection when the tap lands on empty space.
+  void _onOverlayLaneTapUp(bool video, int track, double fraction) {
+    if (!_previewingExport && _editDurationMs > 0) {
+      final int editMs =
+          (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
+      final List<OverlayClip> entries =
+          video ? _vTracks[track] : _aTracks[track];
+      int? found;
+      for (int i = 0; i < entries.length; i++) {
+        if (editMs >= entries[i].startOffsetMs &&
+            editMs < entries[i].endOffsetMs) {
+          found = i;
+        }
+      }
+      final ({bool video, int track, int index})? selection =
+          _selectedOverlay;
+      if (found != null &&
+          selection != null &&
+          selection.video == video &&
+          selection.track == track &&
+          selection.index == found) {
+        setState(() {
+          _selectedOverlay = null;
+        });
+        _seekToFraction(fraction);
+        return;
+      }
+    }
+    _onOverlayLaneTap(video, track, fraction);
+  }
+
   /// The timeline's action row, shown while anything is selected
   /// or the edit holds several clips: the selection's description
-  /// with the delete (dustbin) button / Cancel, plus Reset
-  /// whenever anything is cut away. The selection may be a V1
+  /// with the delete (dustbin) button and the undo/redo pair,
+  /// plus Reset whenever anything is cut away. (There is no
+  /// Cancel button: tapping the selected clip again — or empty
+  /// timeline space — deselects.) The selection may be a V1
   /// clip or an extra-track entry —
   /// the row serves whichever is live.
   Widget _buildSegmentActionRow() {
@@ -4856,24 +5108,30 @@ class _EditorScreenState extends State<EditorScreen> {
           if (overlayClip != null) ...<Widget>[
             _DeleteIconButton(onPressed: _deleteSelectedOverlay),
             const SizedBox(width: 4),
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  _selectedOverlay = null;
-                });
-              },
-              child: const Text('Cancel'),
+            _HistoryButton(
+              icon: Icons.undo,
+              tooltip: 'Undo',
+              onPressed: _undoStack.isEmpty ? null : _undo,
+            ),
+            const SizedBox(width: 4),
+            _HistoryButton(
+              icon: Icons.redo,
+              tooltip: 'Redo',
+              onPressed: _redoStack.isEmpty ? null : _redo,
             ),
           ] else if (clip != null) ...<Widget>[
             _DeleteIconButton(onPressed: _deleteSelectedClip),
             const SizedBox(width: 4),
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  _selectedClip = null;
-                });
-              },
-              child: const Text('Cancel'),
+            _HistoryButton(
+              icon: Icons.undo,
+              tooltip: 'Undo',
+              onPressed: _undoStack.isEmpty ? null : _undo,
+            ),
+            const SizedBox(width: 4),
+            _HistoryButton(
+              icon: Icons.redo,
+              tooltip: 'Redo',
+              onPressed: _redoStack.isEmpty ? null : _redo,
             ),
           ],
           if (_hasCuts)
@@ -4970,6 +5228,22 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
               const Spacer(),
+              // Undo/redo live here too — always visible on the
+              // Edit tab, not just while the selection row is
+              // open (undo matters most right after a delete,
+              // when that row may have closed).
+              _HistoryButton(
+                icon: Icons.undo,
+                tooltip: 'Undo',
+                onPressed: _undoStack.isEmpty ? null : _undo,
+              ),
+              const SizedBox(width: 4),
+              _HistoryButton(
+                icon: Icons.redo,
+                tooltip: 'Redo',
+                onPressed: _redoStack.isEmpty ? null : _redo,
+              ),
+              const SizedBox(width: 8),
               IconButton(
                 icon: Icon(
                   muted ? Icons.volume_off : Icons.volume_up,
@@ -5270,6 +5544,8 @@ class _EditorScreenState extends State<EditorScreen> {
                     ),
                     onTap: (double fraction) =>
                         _onOverlayLaneTap(true, t, fraction),
+                    onTapUp: (double fraction) =>
+                        _onOverlayLaneTapUp(true, t, fraction),
                     onLongPress: () =>
                         _removeTrack(video: true, track: t),
                   ));
@@ -5281,6 +5557,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 muted: false,
                 track: _buildVideoTrack(laneWidth, totalMs),
                 onTap: _onTimelineTap,
+                onTapUp: _onTimelineTapUp,
                 onLongPress: null,
               ));
               lanes.add((
@@ -5290,6 +5567,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 track:
                     _buildAudioTrack(laneWidth, totalMs, muted: audioMuted),
                 onTap: _seekToFraction,
+                onTapUp: _seekToFraction,
                 onLongPress: null,
               ));
               if (!_previewingExport) {
@@ -5310,6 +5588,8 @@ class _EditorScreenState extends State<EditorScreen> {
                     ),
                     onTap: (double fraction) =>
                         _onOverlayLaneTap(false, t, fraction),
+                    onTapUp: (double fraction) =>
+                        _onOverlayLaneTapUp(false, t, fraction),
                     onLongPress: () =>
                         _removeTrack(video: false, track: t),
                   ));
@@ -5338,7 +5618,7 @@ class _EditorScreenState extends State<EditorScreen> {
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onTapUp: (TapUpDetails details) =>
-                                    lanes[i].onTap(
+                                    lanes[i].onTapUp(
                                       details.localPosition.dx / laneWidth,
                                     ),
                                 onHorizontalDragStart:
@@ -7161,6 +7441,51 @@ class _DeleteIconButton extends StatelessWidget {
             Icons.delete_outline,
             size: 17,
             color: VydraColors.error,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A small square icon button in the dustbin button's style,
+/// for undo/redo: neutral chrome, and dimmed right down while
+/// its history stack is empty (the tap is disabled then too).
+/// Lives in the timeline's action row and in the transport
+/// header, both reading the same history state.
+class _HistoryButton extends StatelessWidget {
+  const _HistoryButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool enabled = onPressed != null;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: VydraColors.surfaceFrosted,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: VydraColors.border),
+          ),
+          child: Icon(
+            icon,
+            size: 17,
+            color: enabled
+                ? VydraColors.textSecondary
+                : VydraColors.textTertiary,
           ),
         ),
       ),
