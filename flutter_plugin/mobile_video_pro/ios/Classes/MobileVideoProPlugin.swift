@@ -233,6 +233,18 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
             return
         }
 
+        // Segmented export (several kept ranges of the same input,
+        // concatenated) is part of the ExportConfig contract and the
+        // Android build honours it (Media3 sequence). This iOS
+        // pipeline renders a single pass over one asset, so refuse
+        // rather than silently export only part of the edit.
+        if args["segments"] != nil {
+            fail("segments_not_supported",
+                 "Segmented export is not connected in the iOS build; " +
+                 "export a single range or use Android.")
+            return
+        }
+
         _ = stringValue(profile["id"]) // profile id: read per the contract
         let targetWidth = intValue(profile["width"]) ?? 0
         let targetHeight = intValue(profile["height"]) ?? 0
