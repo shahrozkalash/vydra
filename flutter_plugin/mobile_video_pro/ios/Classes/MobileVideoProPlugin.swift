@@ -298,6 +298,19 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
             return
         }
 
+        // Extra audio tracks are part of the ExportConfig
+        // contract and the Android build honours them (one
+        // gap-led Media3 sequence per track, mixed by the
+        // Composition). This iOS pipeline renders a single
+        // asset's audio only, so refuse rather than silently
+        // export without the extra tracks.
+        if args["audioTracks"] != nil {
+            fail("audio_tracks_not_supported",
+                 "Extra audio tracks are not connected in the iOS build; " +
+                 "export without extra audio tracks or use Android.")
+            return
+        }
+
         _ = stringValue(profile["id"]) // profile id: read per the contract
         let targetWidth = intValue(profile["width"]) ?? 0
         let targetHeight = intValue(profile["height"]) ?? 0

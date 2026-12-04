@@ -1991,8 +1991,9 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// Mute toggle (timeline transport header): flips the project's
   /// persisted muted flag, applies it to the live player
-  /// immediately, and saves. Exports read the same flag, so a
-  /// muted project renders a silent file.
+  /// immediately, and saves. Exports read the same flag: a muted
+  /// project renders its MAIN track silent — extra audio tracks
+  /// still render, exactly as they still play in the preview.
   void _toggleMute() {
     final bool muted = !widget.project.muted;
     setState(() {
@@ -2479,10 +2480,44 @@ class _EditorScreenState extends State<EditorScreen> {
               bold: item.bold,
             ),
       ].where((ExportText t) => t.end > t.start).toList();
+      // The extra audio tracks for the export: each A-track's
+      // entries, clamped to the edit's span (an entry can
+      // outlive the edit after clips shrink; its tail is cut,
+      // and an entry starting past the end drops out). Tracks
+      // that end up empty are not sent. Any audio track at all
+      // forces the clips route — the plain single-item path is
+      // a one-sequence export.
+      final List<ExportAudioTrack> exportAudioTracks =
+          <ExportAudioTrack>[
+        for (final List<OverlayClip> track in _aTracks)
+          if (track.any(
+            (OverlayClip e) => e.startOffsetMs < editDuration,
+          ))
+            ExportAudioTrack(
+              clips: <ExportAudioClip>[
+                for (final OverlayClip e in track)
+                  if (e.startOffsetMs < editDuration)
+                    ExportAudioClip(
+                      sourcePath: e.sourcePath,
+                      startOffset:
+                          Duration(milliseconds: e.startOffsetMs),
+                      duration: Duration(
+                        milliseconds: (e.startOffsetMs + e.durationMs >
+                                    editDuration
+                                ? editDuration - e.startOffsetMs
+                                : e.durationMs)
+                            .toInt(),
+                      ),
+                      sourceIn: Duration(milliseconds: e.sourceInMs),
+                    ),
+              ],
+            ),
+      ];
       final bool untouchedSingle = _clips.length == 1 &&
           firstClip.startMs == 0 &&
           firstClip.speed == 1.0 &&
           exportTexts.isEmpty &&
+          exportAudioTracks.isEmpty &&
           firstSourceDuration != null &&
           firstClip.endMs >= firstSourceDuration;
       // The platform preset: 'source' renders at the first
@@ -2517,6 +2552,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 )
                 .toList(),
         texts: exportTexts.isEmpty ? null : exportTexts,
+        audioTracks: exportAudioTracks.isEmpty ? null : exportAudioTracks,
         // The project's mute reaches the rendered file too: a
         // muted project exports with no audio track.
         muteAudio: widget.project.muted,
@@ -5074,13 +5110,25 @@ class _EditorScreenState extends State<EditorScreen> {
     } else {
       rangeLabel = 'Full clip · no cuts';
     }
-    // Honesty about the extra tracks: their clips preview live
-    // but are not rendered into the file yet (see the export
-    // engine's limits), and the card must not imply otherwise.
-    final bool hasExtraClips = <List<OverlayClip>>[
-      ..._vTracks,
-      ..._aTracks,
-    ].any((List<OverlayClip> track) => track.isNotEmpty);
+    // Honesty about the extra tracks: extra AUDIO tracks are
+    // mixed into the export (one gap-led sequence per track in
+    // the Composition); overlay VIDEO tracks still preview
+    // only — Media3 1.5.1's Composition offers no verifiable
+    // timed picture-in-picture path (its video handling
+    // composites sequences by track selection, not by timed
+    // overlay placement) — and the card must not imply
+    // otherwise.
+    final bool hasVideoOverlayClips =
+        _vTracks.any((List<OverlayClip> track) => track.isNotEmpty);
+    final bool hasAudioTrackClips =
+        _aTracks.any((List<OverlayClip> track) => track.isNotEmpty);
+    final String? extraNote = !hasVideoOverlayClips
+        ? null
+        : hasAudioTrackClips
+            ? 'Extra audio tracks are included in the export; '
+                'overlay video tracks are preview-only'
+            : 'Overlay video tracks are preview-only — not '
+                'included in export yet';
     return _ExportCard(
       photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
@@ -5094,10 +5142,7 @@ class _EditorScreenState extends State<EditorScreen> {
         });
         widget.store.update(widget.project);
       },
-      extraNote: hasExtraClips
-          ? 'Overlay and extra-audio tracks are not included '
-              'in export yet'
-          : null,
+      extraNote: extraNote,
       exporting: _exporting,
       progress: _exportProgress,
       exportedPath: _exportedPath,

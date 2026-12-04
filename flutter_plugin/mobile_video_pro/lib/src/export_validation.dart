@@ -174,5 +174,30 @@ List<ExportIssue> validateExportConfig(ExportConfig c) {
       );
     }
   }
+  final List<ExportAudioTrack>? audioTracks = c.audioTracks;
+  if (audioTracks != null) {
+    for (final ExportAudioTrack track in audioTracks) {
+      for (final ExportAudioClip clip in track.clips) {
+        if (clip.sourcePath.trim().isEmpty) {
+          error(
+            'invalid_audio_tracks',
+            'Every audio-track entry needs a source path.',
+          );
+        }
+        if (clip.startOffset < Duration.zero || clip.sourceIn < Duration.zero) {
+          error(
+            'invalid_audio_tracks',
+            'Audio-track offsets must not be negative.',
+          );
+        }
+        if (clip.duration <= Duration.zero) {
+          error(
+            'invalid_audio_tracks',
+            'Audio-track entries must have a positive duration.',
+          );
+        }
+      }
+    }
+  }
   return out;
 }

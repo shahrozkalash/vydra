@@ -98,6 +98,45 @@ class ExportText {
   };
 }
 
+/// One entry of an extra audio track for the export: the
+/// source range [sourceIn, sourceIn + duration) placed at
+/// [startOffset] on the edit (output) clock.
+class ExportAudioClip {
+  const ExportAudioClip({
+    required this.sourcePath,
+    required this.startOffset,
+    required this.duration,
+    required this.sourceIn,
+  });
+
+  final String sourcePath;
+  final Duration startOffset;
+  final Duration duration;
+  final Duration sourceIn;
+
+  Map<String, Object?> toMap() => {
+    'sourcePath': sourcePath,
+    'startOffsetMs': startOffset.inMilliseconds,
+    'durationMs': duration.inMilliseconds,
+    'sourceInMs': sourceIn.inMilliseconds,
+  };
+}
+
+/// One extra audio track (A2, A3, …) for the export: its entries
+/// in placement order. Android (Media3) renders each track as
+/// one gap-led EditedMediaItemSequence in the same Composition
+/// — silence before and between entries — and the Composition's
+/// audio mixer sums the tracks with the main track's audio.
+class ExportAudioTrack {
+  const ExportAudioTrack({required this.clips});
+
+  final List<ExportAudioClip> clips;
+
+  Map<String, Object?> toMap() => {
+    'clips': clips.map((c) => c.toMap()).toList(),
+  };
+}
+
 enum VideoCodec { h264, hevc, proRes, vp9, av1, hevcWithAlpha }
 enum AudioCodec { aac, pcm, opus }
 enum DynamicRange { sdr, hdr10, hlg }
@@ -126,6 +165,7 @@ class ExportConfig {
     this.texts,
     this.targetWidth,
     this.targetHeight,
+    this.audioTracks,
   });
 
   final String inputPath;
@@ -205,6 +245,16 @@ class ExportConfig {
   final int? targetWidth;
   final int? targetHeight;
 
+  /// The extra audio tracks (A2, A3, …) to mix into the export
+  /// alongside the main timeline's audio. Null or empty means
+  /// none. Android (Media3) honours them (one gap-led sequence
+  /// per track in the Composition; the mixer sums them); the
+  /// iOS build refuses them with a typed
+  /// `audio_tracks_not_supported` error. Project mute does NOT
+  /// silence these tracks — exactly as in the preview, mute
+  /// silences the main track's audio only.
+  final List<ExportAudioTrack>? audioTracks;
+
   int get frameRate => customFrameRate ?? profile.frameRate;
   int get videoBitrate => customVideoBitrate ?? profile.videoBitrate;
 
@@ -236,5 +286,7 @@ class ExportConfig {
       'targetWidth': targetWidth,
       'targetHeight': targetHeight,
     },
+    if (audioTracks != null)
+      'audioTracks': audioTracks!.map((t) => t.toMap()).toList(),
   };
 }

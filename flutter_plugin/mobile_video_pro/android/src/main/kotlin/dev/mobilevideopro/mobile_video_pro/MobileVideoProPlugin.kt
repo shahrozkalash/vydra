@@ -130,6 +130,16 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val speed: Double
     )
 
+    /** One parsed extra-audio-track entry: the source range
+     *  starting at sourceInMs, lasting durationMs, placed at
+     *  startOffsetMs on the edit clock. */
+    private data class AudioClipSpec(
+        val sourcePath: String,
+        val startOffsetMs: Long,
+        val durationMs: Long,
+        val sourceInMs: Long
+    )
+
     /** Builds the Media3 [TextOverlay] for one text spec against
      *  an output frame [frameHeight] px tall. The string carries
      *  its styling as spans (colour, bold, absolute size in px —
@@ -332,6 +342,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val textsArg = args["texts"] as? List<*>
         val targetWidth = args.int("targetWidth")
         val targetHeight = args.int("targetHeight")
+        val audioTracksArg = args["audioTracks"] as? List<*>
 
         if (inputPath.isNullOrBlank() || !File(inputPath).exists()) {
             result.error("input_missing", "Input file does not exist: $inputPath", null)
@@ -670,6 +681,69 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             }
             texts = parsedTexts
         }
+        // Extra audio tracks (A2, A3, …): each becomes one
+        // gap-led sequence in the Composition (built below); the
+        // Composition's audio mixer sums them with the main
+        // track. Video overlay tracks are NOT part of this
+        // contract — no key carries them, and the app keeps them
+        // preview-only (see the export card's note).
+        var audioTracks: List<List<AudioClipSpec>> = emptyList()
+        if (audioTracksArg != null) {
+            val parsedTracks = mutableListOf<List<AudioClipSpec>>()
+            for (trackEntry in audioTracksArg) {
+                val trackMap = trackEntry as? Map<*, *>
+                val clipsList = trackMap?.get("clips") as? List<*>
+                if (clipsList == null) {
+                    result.error(
+                        "invalid_audio_tracks",
+                        "Every audio track needs a clips list.",
+                        null
+                    )
+                    return
+                }
+                val parsedClips = mutableListOf<AudioClipSpec>()
+                for (clipEntry in clipsList) {
+                    val map = clipEntry as? Map<*, *>
+                    val clipPath = map?.str("sourcePath")
+                    val startOffsetMs = map?.long("startOffsetMs")
+                    val durationMs = map?.long("durationMs")
+                    val sourceInMs = map?.long("sourceInMs")
+                    if (clipPath.isNullOrBlank() || startOffsetMs == null ||
+                        durationMs == null || sourceInMs == null
+                    ) {
+                        result.error(
+                            "invalid_audio_tracks",
+                            "Every audio-track entry needs sourcePath, " +
+                                "startOffsetMs, durationMs and sourceInMs.",
+                            null
+                        )
+                        return
+                    }
+                    if (!File(clipPath).exists()) {
+                        result.error(
+                            "input_missing",
+                            "Audio-track source file does not exist: $clipPath",
+                            null
+                        )
+                        return
+                    }
+                    if (startOffsetMs < 0 || sourceInMs < 0 || durationMs <= 0) {
+                        result.error(
+                            "invalid_audio_tracks",
+                            "Audio-track offsets must not be negative and " +
+                                "durations must be positive.",
+                            null
+                        )
+                        return
+                    }
+                    parsedClips.add(
+                        AudioClipSpec(clipPath, startOffsetMs, durationMs, sourceInMs)
+                    )
+                }
+                if (parsedClips.isNotEmpty()) parsedTracks.add(parsedClips)
+            }
+            audioTracks = parsedTracks
+        }
 
         val videoMime = when (videoCodec) {
             "h264" -> MimeTypes.VIDEO_H264
@@ -897,6 +971,65 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }
         val editedItem = editedItems.first()
 
+        // The extra audio tracks, one sequence each. A sequence
+        // is a single timeline, so a track's entries become
+        // clipped AUDIO-ONLY items separated by gaps — a leading
+        // gap is silence before the entry, which is exactly the
+        // entry's placement on the edit clock (gaps are the
+        // sequence API's own silence, not a placeholder). Entries
+        // are placed in start order; one that would overlap the
+        // previous entry is trimmed to begin where the previous
+        // ends, mirroring the preview, which plays one entry of
+        // a track at a time. The Composition's audio mixer
+        // (DefaultAudioMixer) sums every sequence's audio.
+        fun audioItemFor(spec: AudioClipSpec): EditedMediaItem {
+            val mediaItem = androidx.media3.common.MediaItem.Builder()
+                .setUri(Uri.fromFile(File(spec.sourcePath)))
+                .setClippingConfiguration(
+                    androidx.media3.common.MediaItem.ClippingConfiguration
+                        .Builder()
+                        .setStartPositionMs(spec.sourceInMs)
+                        .setEndPositionMs(spec.sourceInMs + spec.durationMs)
+                        .build()
+                )
+                .build()
+            return EditedMediaItem.Builder(mediaItem)
+                .setRemoveVideo(true)
+                .build()
+        }
+        fun audioSequenceFor(
+            track: List<AudioClipSpec>
+        ): EditedMediaItemSequence? {
+            val builder = EditedMediaItemSequence.Builder(emptyList())
+            var cursorMs = 0L
+            var itemCount = 0
+            for (entry in track.sortedBy { it.startOffsetMs }) {
+                var startMs = entry.startOffsetMs
+                var inMs = entry.sourceInMs
+                var durMs = entry.durationMs
+                if (startMs < cursorMs) {
+                    val overlapMs = cursorMs - startMs
+                    if (overlapMs >= durMs) continue
+                    startMs = cursorMs
+                    inMs += overlapMs
+                    durMs -= overlapMs
+                }
+                if (startMs > cursorMs) {
+                    builder.addGap((startMs - cursorMs) * 1000L)
+                }
+                builder.addItem(
+                    audioItemFor(
+                        AudioClipSpec(entry.sourcePath, startMs, durMs, inMs)
+                    )
+                )
+                itemCount++
+                cursorMs = startMs + durMs
+            }
+            return if (itemCount > 0) builder.build() else null
+        }
+        val audioSequences: List<EditedMediaItemSequence> =
+            audioTracks.mapNotNull { audioSequenceFor(it) }
+
         val encoderFactory = DefaultEncoderFactory.Builder(appContext)
             .setRequestedVideoEncoderSettings(
                 VideoEncoderSettings.Builder().setBitrate(videoBitrate).build()
@@ -971,7 +1104,19 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         job.progressRunnable = poller
         mainHandler.post(poller)
 
-        if (segments != null || clips != null || editedItems.size > 1) {
+        if (audioSequences.isNotEmpty()) {
+            // The full Composition: the main sequence (the edit
+            // itself) plus one gap-led sequence per extra audio
+            // track. The mixer sums the audio across sequences;
+            // only the main sequence carries video.
+            val compositionBuilder = Composition.Builder(
+                listOf(EditedMediaItemSequence(editedItems)) + audioSequences
+            )
+            if (wantsHdr) {
+                compositionBuilder.setHdrMode(Composition.HDR_MODE_KEEP_HDR)
+            }
+            transformer.start(compositionBuilder.build(), outputPath)
+        } else if (segments != null || clips != null || editedItems.size > 1) {
             // Concatenation: Media3 renders the sequence's items back
             // to back into the single output file, so the kept parts
             // (or the timeline's clips) join seamlessly and anything
