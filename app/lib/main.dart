@@ -26,8 +26,13 @@ void main() {
 /// with a play-export preview toggle. M2 slice 3 generalises the trim
 /// range into kept parts: Split at the playhead and Delete part on the
 /// timeline, playback that skips the deleted parts, and a segmented
-/// export that joins the kept parts into one file. Projects come in
-/// two kinds —
+/// export that joins the kept parts into one file. The multi-clip round
+/// generalises parts into a real timeline: a list of clips, each a range
+/// of its OWN source file (older projects migrate losslessly on load),
+/// played back to back across controller swaps and exported as one
+/// joined file — plus two extra tracks, V2 (overlay video, previewed as
+/// picture-in-picture) and A2 (extra audio), which preview live but are
+/// not exported yet. Projects come in two kinds —
 /// video, and photo (a single still: import and framed display for now;
 /// photo tools land later). The remaining tools stay placeholders
 /// for later M2 slices, M3 and M4.
@@ -781,6 +786,21 @@ class _ProjectCard extends StatelessWidget {
   }
 }
 
+/// One extra track's preview player (V2 overlay / A2 extra
+/// audio): the controller currently loaded for the track, which
+/// entry of the track it belongs to, and whether a load is in
+/// flight. The editor's sync logic (see _EditorScreenState's
+/// _syncTrackPlayer) drives it from the main transport.
+class _TrackPlayer {
+  VideoPlayerController? controller;
+
+  /// Index into the track's entry list of the loaded entry, or -1
+  /// when nothing is loaded / no entry is under the playhead.
+  int activeIndex = -1;
+
+  bool loading = false;
+}
+
 /// The editor shell: the six MODULES.md tabs in a floating glass
 /// pill bar (the six-tab layout the user kept through the M2 slice 2
 /// pill-bar detour, restyled as floating glass in the reference-look
@@ -818,26 +838,63 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _videoMissing = false;
   bool _importing = false;
 
-  /// Trim slider state (milliseconds into the source). Null until a
-  /// source video has loaded; restored from the project when it has a
-  /// saved range, otherwise the full duration.
-  double? _trimStartMs;
-  double? _trimEndMs;
-
-  /// The narrowest trim the sliders allow (Media3 needs end > start).
-  static const double _minTrimGapMs = 200;
-
-  /// The kept parts of the source clip, in order — THE cut model.
+  /// The V1 timeline — THE cut model since the multi-clip round.
+  /// An ordered list of clips, each a kept range of its OWN source
+  /// file, played back to back; the export is their concatenation.
   /// Empty until a source video has loaded; once loaded it always
-  /// holds at least one segment. One segment is the trim case (the
-  /// sliders edit it); two or more is "parts mode" (split + delete
-  /// on the timeline). Everything between segments is a deleted part.
-  List<ClipSegment> _segments = <ClipSegment>[];
+  /// holds at least one clip. One clip is the old trim case; two or
+  /// more is what used to be "parts mode" (split + delete on the
+  /// timeline) — except clips may now come from different files,
+  /// and there are no gaps: deleted material simply is not a clip.
+  List<TimelineClip> _clips = <TimelineClip>[];
 
-  /// Index into [_segments] of the part selected on the timeline, or
-  /// null. The timeline's action row (Delete part / Cancel) keys off
+  /// Index into [_clips] of the clip the preview controller is
+  /// currently showing. Playback swaps controllers at clip joins.
+  int _currentClipIndex = 0;
+
+  /// The source path the preview controller was loaded from (the
+  /// current clip's source, or the exported file while previewing
+  /// an export). Lets resets tell whether a reload is needed.
+  String? _loadedSourcePath;
+
+  /// True while a clip-boundary controller swap is in flight, so
+  /// playback ticks from the outgoing controller don't double-act.
+  bool _swappingClip = false;
+
+  /// Index into [_clips] of the clip selected on the timeline, or
+  /// null. The timeline's action row (Delete clip / Cancel) and
+  /// the trim sliders (which bind to the selected clip) key off
   /// this.
-  int? _selectedSegment;
+  int? _selectedClip;
+
+  /// The selected V2/A2 entry, when the selection is on an extra
+  /// track rather than V1: which track (v2: true = V2 overlay,
+  /// false = A2 audio) and the entry's index in its list.
+  ({bool v2, int index})? _selectedOverlay;
+
+  /// Probed source durations (path → milliseconds) and frame sizes
+  /// for every source the editor has loaded or probed this
+  /// session. Trim clamping and Reset need a clip's FULL source
+  /// duration, which the clips model deliberately does not store;
+  /// probing a file once per session is cheap.
+  final Map<String, int> _sourceDurations = <String, int>{};
+  final Map<String, Size> _sourceSizes = <String, Size>{};
+
+  /// The extra tracks, mirrored from the project on load and
+  /// persisted back on every change.
+  bool _hasV2 = false;
+  bool _hasA2 = false;
+  List<OverlayClip> _v2Clips = <OverlayClip>[];
+  List<OverlayClip> _a2Clips = <OverlayClip>[];
+
+  /// The preview players for the extra tracks: each follows the
+  /// main transport (play/pause edges, seek jumps, clip windows)
+  /// so V2 shows as a picture-in-picture inset and A2's audio
+  /// plays under the edit. Neither is drift-corrected — a long
+  /// uninterrupted play can wander slightly; a pause or seek
+  /// re-aligns them.
+  final _TrackPlayer _v2Player = _TrackPlayer();
+  final _TrackPlayer _a2Player = _TrackPlayer();
 
   /// The shortest part a split may create, in milliseconds.
   static const int _minSegmentMs = 250;
@@ -881,6 +938,8 @@ class _EditorScreenState extends State<EditorScreen> {
   void dispose() {
     _progressSub?.cancel();
     _controller?.dispose();
+    _v2Player.controller?.dispose();
+    _a2Player.controller?.dispose();
     super.dispose();
   }
 
@@ -927,129 +986,479 @@ class _EditorScreenState extends State<EditorScreen> {
     await controller.setVolume(widget.project.muted ? 0.0 : 1.0);
     final VideoPlayerController? old = _controller;
     _controller = controller;
+    _loadedSourcePath = path;
     await old?.dispose();
     if (!mounted) {
       await controller.dispose();
       _controller = null;
       return;
     }
+    if (!isExport) {
+      // Remember the source's real duration and frame size: trim
+      // clamping, Reset and the export profile all need them.
+      _sourceDurations[path] = controller.value.duration.inMilliseconds;
+      _sourceSizes[path] = controller.value.size;
+    }
     setState(() {
       _videoReady = true;
       _videoMissing = false;
       _previewingExport = isExport;
       if (!isExport) {
-        _initTrimFromProject(controller.value.duration.inMilliseconds);
+        _initClipsFromProject(controller.value.duration.inMilliseconds);
       }
     });
   }
 
-  /// Builds the kept-parts list for a clip of [durationMs] from the
-  /// project: its persisted segments when they are still valid, else
-  /// its persisted trim range as a single segment (the migration for
-  /// projects saved before parts existed), else the full clip. The
-  /// trim sliders then mirror the single-segment case.
-  void _initTrimFromProject(int durationMs) {
-    List<ClipSegment> segments = <ClipSegment>[];
-    final List<ClipSegment>? saved = widget.project.segments;
-    if (saved != null && saved.isNotEmpty) {
-      bool valid = true;
-      int previousEnd = 0;
-      for (final ClipSegment segment in saved) {
-        if (segment.startMs < previousEnd ||
-            segment.endMs <= segment.startMs ||
-            segment.endMs > durationMs) {
-          valid = false;
-          break;
-        }
-        previousEnd = segment.endMs;
-      }
-      if (valid) segments = List<ClipSegment>.of(saved);
+  /// Loads the preview player for `_clips[index]`, positioned at
+  /// [sourcePositionMs] inside that clip's source, optionally
+  /// playing as soon as it lands. This is how playback crosses a
+  /// clip join and how a timeline tap on another clip shows it:
+  /// one controller plays the CURRENT clip only, and crossing a
+  /// boundary swaps the controller to the next clip's source.
+  Future<void> _loadClipAt(
+    int index,
+    int sourcePositionMs, {
+    bool playAfter = false,
+  }) async {
+    if (index < 0 || index >= _clips.length || _swappingClip) return;
+    _swappingClip = true;
+    final TimelineClip clip = _clips[index];
+    final File file = File(clip.sourcePath);
+    if (!await file.exists()) {
+      _swappingClip = false;
+      if (!mounted) return;
+      setState(() {
+        _videoReady = false;
+        _videoMissing = true;
+      });
+      return;
     }
-    if (segments.isEmpty) {
-      final int? savedStart = widget.project.trimStartMs;
-      final int? savedEnd = widget.project.trimEndMs;
-      if (savedStart != null &&
-          savedEnd != null &&
-          savedStart >= 0 &&
-          savedEnd > savedStart &&
-          savedEnd <= durationMs) {
-        segments = <ClipSegment>[
-          ClipSegment(startMs: savedStart, endMs: savedEnd),
-        ];
-      } else {
-        segments = <ClipSegment>[
-          ClipSegment(startMs: 0, endMs: durationMs),
-        ];
-      }
+    final VideoPlayerController controller =
+        VideoPlayerController.file(file);
+    try {
+      await controller.initialize();
+    } catch (_) {
+      await controller.dispose();
+      _swappingClip = false;
+      if (!mounted) return;
+      setState(() {
+        _videoReady = false;
+        _videoMissing = true;
+      });
+      return;
     }
-    _segments = segments;
-    _selectedSegment = null;
-    _syncTrimFromSegments();
+    controller.addListener(() => _onPlaybackTick(controller));
+    await controller.setVolume(widget.project.muted ? 0.0 : 1.0);
+    _sourceDurations[clip.sourcePath] =
+        controller.value.duration.inMilliseconds;
+    _sourceSizes[clip.sourcePath] = controller.value.size;
+    await controller.seekTo(Duration(milliseconds: sourcePositionMs));
+    final VideoPlayerController? old = _controller;
+    _controller = controller;
+    _loadedSourcePath = clip.sourcePath;
+    _currentClipIndex = index;
+    await old?.dispose();
+    _swappingClip = false;
+    if (!mounted) {
+      await controller.dispose();
+      _controller = null;
+      return;
+    }
+    if (playAfter) controller.play();
+    setState(() {
+      _videoReady = true;
+      _videoMissing = false;
+    });
+    _syncOverlayPlayers();
   }
 
-  /// Mirrors the kept parts into the trim slider state. A single
-  /// part mirrors itself; in parts mode the sliders bind to the
-  /// OUTER edges of the whole edit — the first part's start and
-  /// the last part's end — so Trim keeps working after a split.
-  void _syncTrimFromSegments() {
-    if (_segments.isEmpty) return;
-    _trimStartMs = _segments.first.startMs.toDouble();
-    _trimEndMs = _segments.last.endMs.toDouble();
+  /// Probes a media file's duration and frame size with a
+  /// throwaway controller (the same pattern the main loads use),
+  /// caching both for the session. Returns null when the file is
+  /// missing or cannot be read as video.
+  Future<({int durationMs, Size size})?> _probeFile(String path) async {
+    final File file = File(path);
+    if (!await file.exists()) return null;
+    final VideoPlayerController controller =
+        VideoPlayerController.file(file);
+    try {
+      await controller.initialize();
+    } catch (_) {
+      await controller.dispose();
+      return null;
+    }
+    final ({int durationMs, Size size}) result = (
+      durationMs: controller.value.duration.inMilliseconds,
+      size: controller.value.size,
+    );
+    _sourceDurations[path] = result.durationMs;
+    _sourceSizes[path] = result.size;
+    await controller.dispose();
+    return result;
   }
 
-  /// Index of the kept segment containing [positionMs], or null when
-  /// the position sits in a deleted gap (or outside every part).
-  int? _segmentIndexAt(int positionMs) {
-    for (int i = 0; i < _segments.length; i++) {
-      final ClipSegment segment = _segments[i];
-      if (positionMs >= segment.startMs && positionMs < segment.endMs) {
-        return i;
-      }
+  /// The full duration of the source at [path], when this session
+  /// has loaded or probed it; the live controller answers for the
+  /// current clip's source. Null when still unknown — callers
+  /// either fall back to the clip's known end or probe first.
+  int? _sourceDurationOf(String path) {
+    final int? cached = _sourceDurations[path];
+    if (cached != null) return cached;
+    if (!_previewingExport &&
+        _currentClipIndex < _clips.length &&
+        _clips[_currentClipIndex].sourcePath == path &&
+        _durationMs > 0) {
+      return _durationMs;
     }
     return null;
   }
 
-  /// Where a seek to [targetMs] should actually land so the preview
-  /// never parks inside a deleted part: the target itself when it is
-  /// inside a kept segment, the next kept start when it is in a gap,
-  /// or the previous kept end when no part follows.
-  int _snapSeekTarget(int targetMs) {
-    if (_segments.isEmpty) return targetMs;
-    if (_segmentIndexAt(targetMs) != null) return targetMs;
-    for (final ClipSegment segment in _segments) {
-      if (segment.startMs > targetMs) return segment.startMs;
-    }
-    return _segments.last.endMs;
+  /// Probes [path]'s duration if this session doesn't know it yet,
+  /// rebuilding afterwards so trim clamps and Reset pick it up.
+  Future<void> _probeSourceDuration(String path) async {
+    if (_sourceDurationOf(path) != null) return;
+    await _probeFile(path);
+    if (mounted) setState(() {});
   }
 
-  /// Parts-aware playback: while the SOURCE preview plays, only the
-  /// kept segments are shown — crossing into a deleted gap jumps to
-  /// the next kept start, and reaching the end of the last kept part
-  /// pauses and rewinds to the first kept start, so tapping play
-  /// again replays exactly what will be exported. (The single
-  /// segment case is the old trim behaviour, generalised.)
+  /// Builds the V1 clip list from the project when a source loads.
+  ///
+  /// The persisted [Project.clips] win when they are still valid.
+  /// Otherwise this is THE migration for older projects, and it is
+  /// lossless: every kept segment becomes one [TimelineClip] of the
+  /// same source with the same range; a persisted trim range
+  /// becomes one clip; an untouched project becomes one full-range
+  /// clip. [durationMs] is the (first) source's real duration,
+  /// which the legacy forms need for validation and for the
+  /// full-range case. A migrated project is re-persisted in the
+  /// new form immediately, and the legacy fields are cleared.
+  void _initClipsFromProject(int durationMs) {
+    final String? primaryPath = widget.project.sourceVideoPath;
+    List<TimelineClip> clips = <TimelineClip>[];
+    bool usedSavedClips = false;
+    final List<TimelineClip>? saved = widget.project.clips;
+    if (saved != null && saved.isNotEmpty) {
+      bool valid = true;
+      for (final TimelineClip clip in saved) {
+        if (clip.sourcePath.isEmpty ||
+            clip.startMs < 0 ||
+            clip.endMs <= clip.startMs) {
+          valid = false;
+          break;
+        }
+        // Only the primary source's duration is known at this
+        // point; clips of other sources are trusted as stored
+        // (they were probed when added) and re-probed on demand.
+        if (clip.sourcePath == primaryPath && clip.endMs > durationMs) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) {
+        clips = List<TimelineClip>.of(saved);
+        usedSavedClips = true;
+      }
+    }
+    if (clips.isEmpty && primaryPath != null) {
+      // Migration from the legacy single-source forms.
+      final List<ClipSegment>? savedSegments = widget.project.segments;
+      if (savedSegments != null && savedSegments.isNotEmpty) {
+        bool valid = true;
+        int previousEnd = 0;
+        for (final ClipSegment segment in savedSegments) {
+          if (segment.startMs < previousEnd ||
+              segment.endMs <= segment.startMs ||
+              segment.endMs > durationMs) {
+            valid = false;
+            break;
+          }
+          previousEnd = segment.endMs;
+        }
+        if (valid) {
+          clips = savedSegments
+              .map(
+                (ClipSegment s) => TimelineClip(
+                  sourcePath: primaryPath,
+                  startMs: s.startMs,
+                  endMs: s.endMs,
+                ),
+              )
+              .toList();
+        }
+      }
+      if (clips.isEmpty) {
+        final int? savedStart = widget.project.trimStartMs;
+        final int? savedEnd = widget.project.trimEndMs;
+        if (savedStart != null &&
+            savedEnd != null &&
+            savedStart >= 0 &&
+            savedEnd > savedStart &&
+            savedEnd <= durationMs) {
+          clips = <TimelineClip>[
+            TimelineClip(
+              sourcePath: primaryPath,
+              startMs: savedStart,
+              endMs: savedEnd,
+            ),
+          ];
+        } else {
+          clips = <TimelineClip>[
+            TimelineClip(
+              sourcePath: primaryPath,
+              startMs: 0,
+              endMs: durationMs,
+            ),
+          ];
+        }
+      }
+    }
+    _clips = clips;
+    _currentClipIndex = 0;
+    _selectedClip = null;
+    _selectedOverlay = null;
+    _hasV2 = widget.project.hasV2;
+    _hasA2 = widget.project.hasA2;
+    _v2Clips = List<OverlayClip>.of(
+      widget.project.v2Clips ?? const <OverlayClip>[],
+    );
+    _a2Clips = List<OverlayClip>.of(
+      widget.project.a2Clips ?? const <OverlayClip>[],
+    );
+    if (!usedSavedClips && clips.isNotEmpty) {
+      // The project was just migrated (or its saved clips were
+      // unusable): persist the new form and clear the legacy one.
+      widget.project.clips = List<TimelineClip>.of(clips);
+      widget.project.segments = null;
+      widget.project.trimStartMs = null;
+      widget.project.trimEndMs = null;
+      widget.store.update(widget.project);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Edit-clock mapping: the timeline runs on the EDIT's clock (the
+  // clips back to back), the preview controller on its clip's
+  // SOURCE clock. These helpers translate between the two.
+  // ------------------------------------------------------------------
+
+  /// Total duration of the edit: the clips' durations summed.
+  int get _editDurationMs {
+    int total = 0;
+    for (final TimelineClip clip in _clips) {
+      total += clip.durationMs;
+    }
+    return total;
+  }
+
+  /// The edit-clock offset at which clip [index] begins.
+  int _clipStartOffset(int index) {
+    int offset = 0;
+    for (int i = 0; i < index && i < _clips.length; i++) {
+      offset += _clips[i].durationMs;
+    }
+    return offset;
+  }
+
+  /// The playhead's position on the EDIT's clock, given the
+  /// current controller's SOURCE position: whole clips before the
+  /// current one, plus how far into the current clip the playhead
+  /// sits (clamped to the clip's kept range).
+  int _editPositionMs(int sourcePositionMs) {
+    if (_clips.isEmpty || _currentClipIndex >= _clips.length) {
+      return sourcePositionMs;
+    }
+    final TimelineClip clip = _clips[_currentClipIndex];
+    final int intoClip = (sourcePositionMs - clip.startMs)
+        .clamp(0, clip.durationMs)
+        .toInt();
+    return _clipStartOffset(_currentClipIndex) + intoClip;
+  }
+
+  /// Index of the clip containing edit-clock [editMs], or null
+  /// when it falls outside the edit. An [editMs] exactly at the
+  /// edit's end resolves to the last clip.
+  int? _clipIndexAtEditMs(int editMs) {
+    int offset = 0;
+    for (int i = 0; i < _clips.length; i++) {
+      final int duration = _clips[i].durationMs;
+      if (editMs < offset + duration) return i;
+      offset += duration;
+    }
+    return _clips.isEmpty ? null : _clips.length - 1;
+  }
+
+  /// Playback: while the SOURCE preview plays, the clips play back
+  /// to back. The controller only ever shows the current clip, so
+  /// reaching its out-point swaps the controller to the next
+  /// clip's source at its in-point; reaching the end of the last
+  /// clip pauses and rewinds to the very start of the edit, so
+  /// tapping play again replays exactly what will be exported.
+  /// The extra tracks' players are re-synced on every tick (they
+  /// key off play state and the edit position, and no-op when
+  /// nothing changed).
   void _onPlaybackTick(VideoPlayerController controller) {
     if (!mounted || _controller != controller) return;
     if (_previewingExport) return;
-    if (_segments.isEmpty) return;
+    if (_clips.isEmpty || _swappingClip) return;
     final VideoPlayerValue value = controller.value;
-    if (!value.isInitialized || !value.isPlaying) return;
+    if (!value.isInitialized) return;
+    _syncOverlayPlayers();
+    if (!value.isPlaying) return;
     final int positionMs = value.position.inMilliseconds;
-    if (_segmentIndexAt(positionMs) != null) return;
-    if (positionMs >= _segments.last.endMs) {
-      controller.pause();
-      controller.seekTo(
-        Duration(milliseconds: _segments.first.startMs),
-      );
+    final TimelineClip clip = _clips[_currentClipIndex];
+    if (positionMs >= clip.startMs && positionMs < clip.endMs) return;
+    if (positionMs >= clip.endMs) {
+      if (_currentClipIndex < _clips.length - 1) {
+        final int next = _currentClipIndex + 1;
+        _loadClipAt(next, _clips[next].startMs, playAfter: true);
+      } else {
+        controller.pause();
+        _syncOverlayPlayers();
+        if (_currentClipIndex == 0) {
+          controller.seekTo(Duration(milliseconds: clip.startMs));
+        } else {
+          _loadClipAt(0, _clips[0].startMs);
+        }
+      }
       return;
     }
-    controller.seekTo(
-      Duration(milliseconds: _snapSeekTarget(positionMs)),
-    );
+    // Parked before the current clip's in-point (a fresh load or a
+    // trim drag can leave it there): nudge into the kept range.
+    controller.seekTo(Duration(milliseconds: clip.startMs));
+  }
+
+  // ------------------------------------------------------------------
+  // Extra-track preview players (V2 overlay / A2 extra audio).
+  // ------------------------------------------------------------------
+
+  /// Re-syncs both extra-track players with the main transport:
+  /// each plays the entry whose window contains the playhead (the
+  /// LAST such entry wins, matching the timeline's stacking),
+  /// follows play/pause, and re-aligns after seek jumps. Called
+  /// from the main controller's ticks and from transport actions;
+  /// it is cheap when nothing changed.
+  void _syncOverlayPlayers() {
+    _syncTrackPlayer(_v2Player, _v2Clips, muted: true);
+    _syncTrackPlayer(_a2Player, _a2Clips, muted: false);
+  }
+
+  void _syncTrackPlayer(
+    _TrackPlayer player,
+    List<OverlayClip> entries, {
+    required bool muted,
+  }) {
+    final VideoPlayerController? main = _controller;
+    if (main == null ||
+        !main.value.isInitialized ||
+        _previewingExport ||
+        _clips.isEmpty) {
+      player.controller?.pause();
+      return;
+    }
+    final int editMs = _editPositionMs(main.value.position.inMilliseconds);
+    int active = -1;
+    for (int i = 0; i < entries.length; i++) {
+      if (editMs >= entries[i].startOffsetMs &&
+          editMs < entries[i].endOffsetMs) {
+        active = i;
+      }
+    }
+    if (active < 0) {
+      player.controller?.pause();
+      player.activeIndex = -1;
+      return;
+    }
+    if (player.activeIndex != active) {
+      if (!player.loading) {
+        _loadTrackClip(player, entries[active], active, muted: muted);
+      }
+      return;
+    }
+    final VideoPlayerController? controller = player.controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    final bool mainPlaying = main.value.isPlaying;
+    if (mainPlaying && !controller.value.isPlaying) {
+      controller.play();
+    } else if (!mainPlaying && controller.value.isPlaying) {
+      controller.pause();
+    }
+    // Seek jumps (and pauses after one) re-align the entry: while
+    // the main transport is paused, a follower parked more than
+    // ~0.4s away from its mapped position is re-seeked. (Drift
+    // DURING uninterrupted playback is deliberately not chased.)
+    if (!mainPlaying) {
+      final OverlayClip entry = entries[active];
+      final int wantMs =
+          entry.sourceInMs + (editMs - entry.startOffsetMs);
+      if ((controller.value.position.inMilliseconds - wantMs).abs() >
+          400) {
+        controller.seekTo(Duration(milliseconds: wantMs));
+      }
+    }
+  }
+
+  /// Loads [entry] into a track player: a fresh controller for the
+  /// entry's source, positioned at the source offset matching the
+  /// current playhead, playing if the main transport is playing.
+  Future<void> _loadTrackClip(
+    _TrackPlayer player,
+    OverlayClip entry,
+    int index, {
+    required bool muted,
+  }) async {
+    player.loading = true;
+    player.activeIndex = index;
+    final VideoPlayerController? old = player.controller;
+    player.controller = null;
+    await old?.dispose();
+    final File file = File(entry.sourcePath);
+    if (!await file.exists()) {
+      player.loading = false;
+      player.activeIndex = -1;
+      return;
+    }
+    final VideoPlayerController controller =
+        VideoPlayerController.file(file);
+    try {
+      await controller.initialize();
+    } catch (_) {
+      await controller.dispose();
+      player.loading = false;
+      player.activeIndex = -1;
+      return;
+    }
+    if (!mounted) {
+      await controller.dispose();
+      player.loading = false;
+      player.activeIndex = -1;
+      return;
+    }
+    // V2's picture is the point of the overlay, so its own audio
+    // stays silent in the preview (muted: true); A2 IS audio.
+    await controller.setVolume(muted ? 0.0 : 1.0);
+    final VideoPlayerController? main = _controller;
+    if (main != null && main.value.isInitialized && !_previewingExport) {
+      final int editMs =
+          _editPositionMs(main.value.position.inMilliseconds);
+      final int wantMs = entry.sourceInMs +
+          (editMs - entry.startOffsetMs)
+              .clamp(0, entry.durationMs)
+              .toInt();
+      await controller.seekTo(Duration(milliseconds: wantMs));
+      if (main.value.isPlaying) controller.play();
+    }
+    player.controller = controller;
+    player.loading = false;
+    if (mounted) setState(() {});
   }
 
   /// Gallery import: system photo picker on Android, so no media
   /// permission is needed. The picked path is persisted on the project.
+  ///
+  /// This is the REPLACE flow: the picked video becomes the whole
+  /// V1 timeline (one full-range clip), invalidating the old cut
+  /// model and any export. The extra tracks (V2/A2) are the user's
+  /// separate layers and survive a replace untouched.
   Future<void> _importVideo() async {
     if (_importing) return;
     setState(() {
@@ -1060,14 +1469,18 @@ class _EditorScreenState extends State<EditorScreen> {
         source: ImageSource.gallery,
       );
       if (picked == null) return;
-      // A new source invalidates the old trim range, parts and export.
+      // A new source invalidates the old clips, trim range, parts
+      // and export.
       widget.project.sourceVideoPath = picked.path;
       widget.project.trimStartMs = null;
       widget.project.trimEndMs = null;
       widget.project.segments = null;
+      widget.project.clips = null;
       setState(() {
-        _segments = <ClipSegment>[];
-        _selectedSegment = null;
+        _clips = <TimelineClip>[];
+        _currentClipIndex = 0;
+        _selectedClip = null;
+        _selectedOverlay = null;
         _exportedPath = null;
         _exportedSizeBytes = null;
         _exportError = null;
@@ -1075,6 +1488,219 @@ class _EditorScreenState extends State<EditorScreen> {
       });
       await widget.store.update(widget.project);
       await _loadVideo(picked.path);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  /// The Edit strip's Import tile: with no media yet it imports
+  /// directly; with media it opens the import chooser — Replace
+  /// the V1 timeline, append a clip to V1's end, or (when the
+  /// tracks exist) add a clip to V2 / A2 at the playhead.
+  Future<void> _onImportTileTap() async {
+    if (widget.project.isPhoto) {
+      _importPhoto();
+      return;
+    }
+    final bool hasMedia =
+        widget.project.sourceVideoPath != null && !_videoMissing;
+    if (!hasMedia) {
+      _importVideo();
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: VydraColors.surfaceRaised,
+      shape: const RoundedRectangleBorder(
+        borderRadius:
+            BorderRadius.vertical(top: Radius.circular(VydraRadii.sheet)),
+      ),
+      builder: (BuildContext sheetContext) {
+        void choose(Future<void> Function() action) {
+          Navigator.of(sheetContext).pop();
+          action();
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: VydraColors.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Import',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _SettingsRow(
+                  icon: Icons.file_upload_outlined,
+                  label: 'Add clip to end (V1)',
+                  onTap: () => choose(_addClipToV1),
+                ),
+                if (_hasV2)
+                  _SettingsRow(
+                    icon: Icons.layers_outlined,
+                    label: 'Add overlay clip (V2)',
+                    onTap: () => choose(() => _addOverlayClip(v2: true)),
+                  ),
+                if (_hasA2)
+                  _SettingsRow(
+                    icon: Icons.audiotrack,
+                    label: 'Add audio clip (A2)',
+                    onTap: () => choose(() => _addOverlayClip(v2: false)),
+                  ),
+                _SettingsRow(
+                  icon: Icons.swap_horiz,
+                  label: 'Replace current video',
+                  onTap: () => choose(_importVideo),
+                ),
+                if (_hasA2) ...<Widget>[
+                  const SizedBox(height: 8),
+                  const Text(
+                    'A2 takes a video file — its audio track is '
+                    'what plays; audio files cannot be picked yet.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textTertiary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Appends a picked video to the END of the V1 timeline as a
+  /// full-range clip. Its duration is probed first (a clip needs
+  /// an out-point before it can join the timeline).
+  Future<void> _addClipToV1() async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+    });
+    try {
+      final XFile? picked = await _picker.pickVideo(
+        source: ImageSource.gallery,
+      );
+      if (picked == null) return;
+      final ({int durationMs, Size size})? probe =
+          await _probeFile(picked.path);
+      if (probe == null || probe.durationMs <= 0) {
+        if (mounted) {
+          _showSnack(context, 'That clip could not be read');
+        }
+        return;
+      }
+      final bool wasEmpty = _clips.isEmpty;
+      setState(() {
+        _clips = <TimelineClip>[
+          ..._clips,
+          TimelineClip(
+            sourcePath: picked.path,
+            startMs: 0,
+            endMs: probe.durationMs,
+          ),
+        ];
+        _selectedClip = null;
+        _selectedOverlay = null;
+        _exportedPath = null;
+        _exportedSizeBytes = null;
+        _exportError = null;
+      });
+      await _persistClips();
+      if (wasEmpty) {
+        // Nothing was loaded before: show the new first clip.
+        await _loadVideo(picked.path);
+      }
+      if (mounted) _showSnack(context, 'Clip added to the end');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  /// Adds a picked video to an extra track at the playhead: a V2
+  /// overlay clip (shown as picture-in-picture while the playhead
+  /// is inside its window) or an A2 audio clip (the file's audio
+  /// plays under the edit). The clip starts at the playhead's edit
+  /// position and runs for its full source duration.
+  Future<void> _addOverlayClip({required bool v2}) async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+    });
+    try {
+      final XFile? picked = await _picker.pickVideo(
+        source: ImageSource.gallery,
+      );
+      if (picked == null) return;
+      final ({int durationMs, Size size})? probe =
+          await _probeFile(picked.path);
+      if (probe == null || probe.durationMs <= 0) {
+        if (mounted) {
+          _showSnack(context, 'That clip could not be read');
+        }
+        return;
+      }
+      final VideoPlayerController? controller = _controller;
+      final int offsetMs = (!_previewingExport &&
+              controller != null &&
+              controller.value.isInitialized &&
+              _clips.isNotEmpty)
+          ? _editPositionMs(controller.value.position.inMilliseconds)
+          : 0;
+      final OverlayClip entry = OverlayClip(
+        sourcePath: picked.path,
+        startOffsetMs: offsetMs,
+        durationMs: probe.durationMs,
+        sourceInMs: 0,
+      );
+      setState(() {
+        if (v2) {
+          _v2Clips = <OverlayClip>[..._v2Clips, entry];
+        } else {
+          _a2Clips = <OverlayClip>[..._a2Clips, entry];
+        }
+        _exportedPath = null;
+        _exportedSizeBytes = null;
+        _exportError = null;
+      });
+      await _persistOverlays();
+      _syncOverlayPlayers();
+      if (mounted) {
+        _showSnack(
+          context,
+          v2
+              ? 'Overlay clip added at the playhead'
+              : 'Audio clip added at the playhead',
+        );
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -1101,9 +1727,11 @@ class _EditorScreenState extends State<EditorScreen> {
       widget.project.trimStartMs = null;
       widget.project.trimEndMs = null;
       widget.project.segments = null;
+      widget.project.clips = null;
       setState(() {
-        _segments = <ClipSegment>[];
-        _selectedSegment = null;
+        _clips = <TimelineClip>[];
+        _selectedClip = null;
+        _selectedOverlay = null;
         _videoMissing = false;
         _exportedPath = null;
         _exportedSizeBytes = null;
@@ -1124,20 +1752,27 @@ class _EditorScreenState extends State<EditorScreen> {
     if (controller == null || !controller.value.isInitialized) return;
     if (controller.value.isPlaying) {
       controller.pause();
+      _syncOverlayPlayers();
       return;
     }
-    // Source preview: play means "play the kept parts" — when parked
-    // outside them (before the first part, in a deleted gap, or past
-    // the last part's end) jump to the nearest sensible kept start.
-    if (!_previewingExport && _segments.isNotEmpty) {
+    // Source preview: play means "play the clips back to back".
+    // Parked outside the current clip's kept range, play first
+    // snaps into it — and parked at the very end of the edit, it
+    // restarts the whole edit from the first clip.
+    if (!_previewingExport && _clips.isNotEmpty) {
+      final TimelineClip clip = _clips[_currentClipIndex];
       final int positionMs = controller.value.position.inMilliseconds;
-      if (_segmentIndexAt(positionMs) == null) {
-        final int targetMs = positionMs >= _segments.last.endMs
-            ? _segments.first.startMs
-            : _snapSeekTarget(positionMs);
-        controller.seekTo(Duration(milliseconds: targetMs));
+      if (positionMs < clip.startMs || positionMs >= clip.endMs) {
+        final bool atEditEnd = _currentClipIndex == _clips.length - 1 &&
+            positionMs >= clip.endMs;
+        if (atEditEnd) {
+          _loadClipAt(0, _clips[0].startMs, playAfter: true);
+          return;
+        }
+        controller.seekTo(Duration(milliseconds: clip.startMs));
       }
       controller.play();
+      _syncOverlayPlayers();
       return;
     }
     // Replay from the start when parked on the last frame.
@@ -1165,190 +1800,151 @@ class _EditorScreenState extends State<EditorScreen> {
   // Trim (Edit tab).
   // ------------------------------------------------------------------
 
+  /// The current controller's own duration: the FULL length of
+  /// the source the preview is showing right now (the current
+  /// clip's source, or the exported file). The timeline itself
+  /// runs on the edit's clock — see [_editDurationMs].
   int get _durationMs => _controller?.value.duration.inMilliseconds ?? 0;
 
-  /// True when the clip is in parts mode: two or more kept segments,
-  /// edited with Split / Delete part on the timeline instead of the
-  /// trim sliders.
-  bool get _partsMode => _segments.length > 1;
+  /// True when the edit holds more than one clip — what used to be
+  /// called "parts mode" when the clips were ranges of one source.
+  bool get _partsMode => _clips.length > 1;
 
-  /// True when anything is cut away: several kept parts, or a single
-  /// part narrower than the full clip.
+  /// True when anything is cut away: several clips, or a single
+  /// clip narrower than its full source (judged against the
+  /// probed source duration when this session knows it).
   bool get _hasCuts {
-    if (_segments.length > 1) return true;
-    if (_segments.length != 1) return false;
-    final ClipSegment only = _segments.first;
-    return only.startMs > 0 || only.endMs < _durationMs;
+    if (_clips.length > 1) return true;
+    if (_clips.length != 1) return false;
+    final TimelineClip only = _clips.first;
+    if (only.startMs > 0) return true;
+    final int? sourceDuration = _sourceDurationOf(only.sourcePath);
+    return sourceDuration != null && only.endMs < sourceDuration;
   }
 
-  /// Total duration of the kept parts — the exported file's length.
-  int get _keptDurationMs {
-    int total = 0;
-    for (final ClipSegment segment in _segments) {
-      total += segment.durationMs;
-    }
-    return total;
-  }
-
-  /// The playhead's position on the EDIT's clock: how much kept
-  /// material sits before [positionMs] — whole kept parts before
-  /// it, plus the part of the containing segment already played.
-  /// A playhead inside a deleted gap reads as the end of the last
-  /// kept part before the gap. Used by the transport header's
-  /// timecode in parts mode.
-  int _keptPositionMs(int positionMs) {
-    int keptMs = 0;
-    for (final ClipSegment segment in _segments) {
-      if (positionMs <= segment.startMs) break;
-      if (positionMs >= segment.endMs) {
-        keptMs += segment.durationMs;
-      } else {
-        keptMs += positionMs - segment.startMs;
-        break;
-      }
-    }
-    return keptMs;
-  }
-
+  /// The trim sliders' start handle. Which clip it edits follows
+  /// the selection: a selected clip's in-point, or — with nothing
+  /// selected — the FIRST clip's in-point (the whole edit's outer
+  /// start). The clip can narrow to [_minSegmentMs] but never
+  /// vanish or cross its own out-point.
   void _onTrimStartChanged(double value) {
-    if (_partsMode) {
-      // Outer trim: only the FIRST part's start moves, bounded by
-      // that part's own end minus the minimum part length — the
-      // part can narrow but never vanish or cross its neighbours.
-      final ClipSegment first = _segments.first;
-      final double upper = (first.endMs - _minSegmentMs).toDouble();
-      final double clamped =
-          value.clamp(0.0, upper < 0 ? 0.0 : upper).toDouble();
-      setState(() {
-        _trimStartMs = clamped;
-        _segments = <ClipSegment>[
-          ClipSegment(startMs: clamped.round(), endMs: first.endMs),
-          ..._segments.sublist(1),
-        ];
-      });
-      final VideoPlayerController? controller = _controller;
-      if (controller != null && !_previewingExport) {
-        controller.seekTo(Duration(milliseconds: clamped.round()));
-      }
-      return;
-    }
-    final double end = _trimEndMs ?? _durationMs.toDouble();
-    final double upper = end - _minTrimGapMs;
+    if (_clips.isEmpty) return;
+    final int targetIndex = _validSelectedClip ?? 0;
+    final TimelineClip target = _clips[targetIndex];
+    final double upper = (target.endMs - _minSegmentMs).toDouble();
     final double clamped =
-        upper <= 0 ? 0 : value.clamp(0.0, upper).toDouble();
+        value.clamp(0.0, upper < 0 ? 0.0 : upper).toDouble();
     setState(() {
-      _trimStartMs = clamped;
-      // The sliders edit the single kept segment directly, so the
-      // timeline, playback and export all read the same model.
-      if (_segments.length == 1) {
-        _segments = <ClipSegment>[
-          ClipSegment(startMs: clamped.round(), endMs: end.round()),
-        ];
-      }
+      _clips = <TimelineClip>[
+        for (int i = 0; i < _clips.length; i++)
+          i == targetIndex
+              ? target.copyWith(startMs: clamped.round())
+              : _clips[i],
+      ];
     });
-    // The preview follows the start handle so the cut point is visible.
-    final VideoPlayerController? controller = _controller;
-    if (controller != null && !_previewingExport) {
-      controller.seekTo(Duration(milliseconds: clamped.round()));
+    // The preview follows the start handle when the edited clip
+    // is the one on screen, so the cut point is visible.
+    if (targetIndex == _currentClipIndex && !_previewingExport) {
+      _controller?.seekTo(Duration(milliseconds: clamped.round()));
     }
   }
 
+  /// The trim sliders' end handle: a selected clip's out-point, or
+  /// the LAST clip's out-point with nothing selected. Bounded by
+  /// the clip's own start plus the minimum length, and by its
+  /// source's full duration when known.
   void _onTrimEndChanged(double value) {
-    if (_partsMode) {
-      // Outer trim: only the LAST part's end moves, bounded below
-      // by that part's own start plus the minimum part length.
-      final ClipSegment last = _segments.last;
-      final double lower = (last.startMs + _minSegmentMs).toDouble();
-      final double upper = _durationMs.toDouble();
-      final double clamped =
-          lower >= upper ? upper : value.clamp(lower, upper).toDouble();
-      setState(() {
-        _trimEndMs = clamped;
-        _segments = <ClipSegment>[
-          ..._segments.sublist(0, _segments.length - 1),
-          ClipSegment(startMs: last.startMs, endMs: clamped.round()),
-        ];
-      });
-      return;
-    }
-    final double start = _trimStartMs ?? 0;
-    final double lower = start + _minTrimGapMs;
-    final double upper = _durationMs.toDouble();
+    if (_clips.isEmpty) return;
+    final int targetIndex = _validSelectedClip ?? _clips.length - 1;
+    final TimelineClip target = _clips[targetIndex];
+    final double lower = (target.startMs + _minSegmentMs).toDouble();
+    final int? sourceDuration = _sourceDurationOf(target.sourcePath);
+    final double upper =
+        (sourceDuration ?? target.endMs).toDouble();
     final double clamped =
         lower >= upper ? upper : value.clamp(lower, upper).toDouble();
     setState(() {
-      _trimEndMs = clamped;
-      if (_segments.length == 1) {
-        _segments = <ClipSegment>[
-          ClipSegment(startMs: start.round(), endMs: clamped.round()),
-        ];
-      }
+      _clips = <TimelineClip>[
+        for (int i = 0; i < _clips.length; i++)
+          i == targetIndex
+              ? target.copyWith(endMs: clamped.round())
+              : _clips[i],
+      ];
     });
   }
 
-  /// Persists the kept parts on the project. The stored form stays
-  /// honest: one full-width part is stored as all nulls ("no cuts"),
-  /// one narrower part as the trim range, and only a genuine parts
-  /// edit (two or more kept parts) writes the segments list.
-  Future<void> _persistSegments() async {
-    if (_segments.length == 1) {
-      final ClipSegment only = _segments.first;
-      widget.project.segments = null;
-      if (only.startMs <= 0 && only.endMs >= _durationMs) {
-        widget.project.trimStartMs = null;
-        widget.project.trimEndMs = null;
-      } else {
-        widget.project.trimStartMs = only.startMs;
-        widget.project.trimEndMs = only.endMs;
-      }
-    } else {
-      widget.project.segments = List<ClipSegment>.of(_segments);
-      widget.project.trimStartMs = null;
-      widget.project.trimEndMs = null;
+  /// The selected V1 clip's index when the selection is still
+  /// valid, else null.
+  int? get _validSelectedClip {
+    final int? selected = _selectedClip;
+    if (selected == null || selected < 0 || selected >= _clips.length) {
+      return null;
+    }
+    return selected;
+  }
+
+  /// Persists the V1 clips on the project — always in the new
+  /// form: the clips list is written, the legacy trim/segments
+  /// fields are cleared, and [Project.sourceVideoPath] is kept
+  /// mirroring the first clip's source.
+  Future<void> _persistClips() async {
+    widget.project.clips = List<TimelineClip>.of(_clips);
+    widget.project.segments = null;
+    widget.project.trimStartMs = null;
+    widget.project.trimEndMs = null;
+    if (_clips.isNotEmpty) {
+      widget.project.sourceVideoPath = _clips.first.sourcePath;
     }
     await widget.store.update(widget.project);
   }
 
-  /// The trim sliders' persist hook (drag end).
-  Future<void> _persistTrim() => _persistSegments();
+  /// Persists the extra tracks (existence flags + their clips).
+  Future<void> _persistOverlays() async {
+    widget.project.hasV2 = _hasV2;
+    widget.project.hasA2 = _hasA2;
+    widget.project.v2Clips = List<OverlayClip>.of(_v2Clips);
+    widget.project.a2Clips = List<OverlayClip>.of(_a2Clips);
+    await widget.store.update(widget.project);
+  }
 
-  void _resetTrim() {
-    if (_partsMode) {
-      // Reset in parts mode widens only the OUTER edges back to
-      // the full clip — the splits (and any deleted gaps between
-      // them) stay exactly as they are.
-      setState(() {
-        _segments = <ClipSegment>[
-          ClipSegment(startMs: 0, endMs: _segments.first.endMs),
-          ..._segments.sublist(1, _segments.length - 1),
-          ClipSegment(startMs: _segments.last.startMs, endMs: _durationMs),
-        ];
-        _syncTrimFromSegments();
-      });
-      _controller?.seekTo(Duration.zero);
-      _persistSegments();
+  /// The trim card's Reset. With a clip selected it widens THAT
+  /// clip back to its source's full range; with nothing selected
+  /// it is the full timeline Reset (see [_resetClips]).
+  Future<void> _resetTrim() async {
+    final int? selected = _validSelectedClip;
+    if (selected == null) {
+      await _resetClips();
       return;
     }
+    final TimelineClip clip = _clips[selected];
+    await _probeSourceDuration(clip.sourcePath);
+    final int duration = _sourceDurationOf(clip.sourcePath) ?? clip.endMs;
     setState(() {
-      _trimStartMs = 0;
-      _trimEndMs = _durationMs.toDouble();
-      _segments = <ClipSegment>[
-        ClipSegment(startMs: 0, endMs: _durationMs),
+      _clips = <TimelineClip>[
+        for (int i = 0; i < _clips.length; i++)
+          i == selected
+              ? TimelineClip(
+                  sourcePath: clip.sourcePath,
+                  startMs: 0,
+                  endMs: duration,
+                )
+              : _clips[i],
       ];
-      _selectedSegment = null;
     });
-    _controller?.seekTo(Duration.zero);
-    _persistSegments();
+    if (selected == _currentClipIndex) {
+      _controller?.seekTo(Duration.zero);
+    }
+    await _persistClips();
   }
 
   // ------------------------------------------------------------------
   // Split + delete parts (Edit tab, timeline).
   // ------------------------------------------------------------------
 
-  /// Splits the kept part under the playhead at the playhead
-  /// position. Both halves must stay at least [_minSegmentMs] long;
-  /// a playhead in a deleted gap, on a boundary, or too close to an
-  /// edge gets a gentle explanation instead.
+  /// Splits the clip under the playhead at the playhead position.
+  /// The playhead always sits inside the CURRENT clip (the one the
+  /// preview is showing), so that is the clip that splits; both
+  /// halves must stay at least [_minSegmentMs] long.
   void _splitAtPlayhead() {
     if (widget.project.isPhoto ||
         !_videoReady ||
@@ -1361,74 +1957,157 @@ class _EditorScreenState extends State<EditorScreen> {
       _showSnack(context, 'Switch back to the source to split it');
       return;
     }
+    if (_clips.isEmpty) return;
     final int positionMs = _controller!.value.position.inMilliseconds;
-    for (int i = 0; i < _segments.length; i++) {
-      final ClipSegment segment = _segments[i];
-      if (positionMs > segment.startMs + _minSegmentMs &&
-          positionMs < segment.endMs - _minSegmentMs) {
-        setState(() {
-          _segments = <ClipSegment>[
-            ..._segments.sublist(0, i),
-            ClipSegment(startMs: segment.startMs, endMs: positionMs),
-            ClipSegment(startMs: positionMs, endMs: segment.endMs),
-            ..._segments.sublist(i + 1),
-          ];
-          _selectedSegment = null;
-          _syncTrimFromSegments();
-        });
-        HapticFeedback.selectionClick();
-        _persistSegments();
-        return;
-      }
+    final TimelineClip clip = _clips[_currentClipIndex];
+    if (positionMs > clip.startMs + _minSegmentMs &&
+        positionMs < clip.endMs - _minSegmentMs) {
+      setState(() {
+        _clips = <TimelineClip>[
+          ..._clips.sublist(0, _currentClipIndex),
+          TimelineClip(
+            sourcePath: clip.sourcePath,
+            startMs: clip.startMs,
+            endMs: positionMs,
+          ),
+          TimelineClip(
+            sourcePath: clip.sourcePath,
+            startMs: positionMs,
+            endMs: clip.endMs,
+          ),
+          ..._clips.sublist(_currentClipIndex + 1),
+        ];
+        _selectedClip = null;
+        _selectedOverlay = null;
+      });
+      HapticFeedback.selectionClick();
+      _persistClips();
+      return;
     }
     _showSnack(
       context,
-      'Playhead must sit inside a part, away from its edges, to split it',
+      'Playhead must sit inside a clip, away from its edges, to split it',
     );
   }
 
-  /// Deletes the timeline-selected part. The last remaining part can
-  /// never be deleted — at least one part must stay.
-  void _deleteSelectedSegment() {
-    final int? index = _selectedSegment;
-    if (index == null || index >= _segments.length) return;
-    if (_segments.length <= 1) {
-      _showSnack(context, 'At least one part must remain');
+  /// Deletes the timeline-selected V1 clip. The last remaining
+  /// clip can never be deleted — at least one clip must stay.
+  /// Deleting the clip on screen loads the one that takes its
+  /// place; deleting one before it just shifts the current index.
+  void _deleteSelectedClip() {
+    final int? index = _validSelectedClip;
+    if (index == null) return;
+    if (_clips.length <= 1) {
+      _showSnack(context, 'At least one clip must remain');
       return;
     }
-    final ClipSegment removed = _segments[index];
+    final bool wasPlaying = _controller?.value.isPlaying ?? false;
     setState(() {
-      _segments = <ClipSegment>[
-        ..._segments.sublist(0, index),
-        ..._segments.sublist(index + 1),
+      _clips = <TimelineClip>[
+        ..._clips.sublist(0, index),
+        ..._clips.sublist(index + 1),
       ];
-      _selectedSegment = null;
-      _syncTrimFromSegments();
+      _selectedClip = null;
+      _selectedOverlay = null;
     });
-    // If the playhead sat inside the deleted part, move it to the
-    // next kept start (or back to the first kept start).
-    final VideoPlayerController? controller = _controller;
-    if (controller != null && controller.value.isInitialized) {
-      final int positionMs = controller.value.position.inMilliseconds;
-      if (positionMs >= removed.startMs && positionMs < removed.endMs) {
-        controller.seekTo(
-          Duration(milliseconds: _snapSeekTarget(positionMs)),
-        );
-      }
+    if (index < _currentClipIndex) {
+      _currentClipIndex -= 1;
+    } else if (index == _currentClipIndex) {
+      final int nextIndex =
+          index < _clips.length ? index : _clips.length - 1;
+      _loadClipAt(
+        nextIndex,
+        _clips[nextIndex].startMs,
+        playAfter: wasPlaying,
+      );
     }
-    _persistSegments();
+    _persistClips();
   }
 
-  /// Restores the whole clip as a single kept part.
-  void _resetParts() {
+  /// Deletes the timeline-selected V2/A2 entry and resets that
+  /// track's preview player (its loaded entry no longer exists).
+  void _deleteSelectedOverlay() {
+    final ({bool v2, int index})? selection = _selectedOverlay;
+    if (selection == null) return;
+    final List<OverlayClip> entries =
+        selection.v2 ? _v2Clips : _a2Clips;
+    if (selection.index < 0 || selection.index >= entries.length) {
+      setState(() {
+        _selectedOverlay = null;
+      });
+      return;
+    }
+    final _TrackPlayer player = selection.v2 ? _v2Player : _a2Player;
+    player.controller?.dispose();
+    player.controller = null;
+    player.activeIndex = -1;
     setState(() {
-      _segments = <ClipSegment>[
-        ClipSegment(startMs: 0, endMs: _durationMs),
-      ];
-      _selectedSegment = null;
-      _syncTrimFromSegments();
+      if (selection.v2) {
+        _v2Clips = <OverlayClip>[
+          ..._v2Clips.sublist(0, selection.index),
+          ..._v2Clips.sublist(selection.index + 1),
+        ];
+      } else {
+        _a2Clips = <OverlayClip>[
+          ..._a2Clips.sublist(0, selection.index),
+          ..._a2Clips.sublist(selection.index + 1),
+        ];
+      }
+      _selectedOverlay = null;
     });
-    _persistSegments();
+    _persistOverlays();
+  }
+
+  /// The timeline Reset. When the whole edit still draws on ONE
+  /// source, Reset restores that source's full range as a single
+  /// clip — the project's original state. With several sources
+  /// there is no single original to restore, so Reset instead
+  /// clears every clip's trim back to its own source's full range,
+  /// keeping the clips and their order.
+  Future<void> _resetClips() async {
+    if (_clips.isEmpty) return;
+    final Set<String> sources =
+        _clips.map((TimelineClip c) => c.sourcePath).toSet();
+    for (final String source in sources) {
+      await _probeSourceDuration(source);
+    }
+    if (!mounted) return;
+    if (sources.length == 1) {
+      final String source = sources.first;
+      final int duration =
+          _sourceDurationOf(source) ?? _clips.first.endMs;
+      final bool needsReload = _currentClipIndex != 0 ||
+          _loadedSourcePath != source ||
+          _previewingExport;
+      setState(() {
+        _clips = <TimelineClip>[
+          TimelineClip(sourcePath: source, startMs: 0, endMs: duration),
+        ];
+        _selectedClip = null;
+        _selectedOverlay = null;
+      });
+      if (needsReload) {
+        await _loadVideo(source);
+      } else {
+        _currentClipIndex = 0;
+        _controller?.seekTo(Duration.zero);
+      }
+    } else {
+      setState(() {
+        _clips = _clips
+            .map(
+              (TimelineClip c) => TimelineClip(
+                sourcePath: c.sourcePath,
+                startMs: 0,
+                endMs: _sourceDurationOf(c.sourcePath) ?? c.endMs,
+              ),
+            )
+            .toList();
+        _selectedClip = null;
+        _selectedOverlay = null;
+      });
+    }
+    await _persistClips();
   }
 
   // ------------------------------------------------------------------
@@ -1463,13 +2142,22 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// Exports the kept parts (one part = the trim range, several =
-  /// one joined file, no cuts = the full clip) through the
-  /// mobile_video_pro engine into documents/exports/<projectId>.mp4.
+  /// Exports the edit — the V1 clips joined back to back — through
+  /// the mobile_video_pro engine into
+  /// documents/exports/<projectId>.mp4.
+  ///
+  /// Routing is consistent: an untouched single clip (one clip,
+  /// full source range) is a plain export with no edit keys, which
+  /// every platform honours; ANY real edit goes out as a clips
+  /// export (one clipped item per clip, each from its own source,
+  /// concatenated). The V2 overlay and A2 extra-audio tracks are
+  /// NOT part of the export yet — the Export card says so whenever
+  /// those tracks hold clips.
   Future<void> _exportTrimmed() async {
     final String? sourcePath = widget.project.sourceVideoPath;
     final VideoPlayerController? controller = _controller;
     if (sourcePath == null || controller == null || _exporting) return;
+    if (_clips.isEmpty) return;
     // Re-exporting overwrites the file the preview may be playing;
     // step back to the source first so nothing holds it open.
     if (_previewingExport) {
@@ -1488,36 +2176,33 @@ class _EditorScreenState extends State<EditorScreen> {
       final Directory outDir = Directory('${docs.path}/exports');
       await outDir.create(recursive: true);
       final String outputPath = '${outDir.path}/${widget.project.id}.mp4';
-      final int durationMs = active.value.duration.inMilliseconds;
-      // The kept parts drive the export: one narrowed part is the
-      // classic trim; several parts go out as one segmented export
-      // (the engine concatenates them, gaps left out); the whole
-      // clip sends neither.
-      final List<ClipSegment> kept = _segments
-          .where(
-            (ClipSegment s) => s.startMs >= 0 && s.endMs <= durationMs,
-          )
-          .toList();
-      final bool useSegments = kept.length > 1;
-      final bool useTrim = kept.length == 1 &&
-          (kept.first.startMs > 0 || kept.first.endMs < durationMs);
+      // The frame comes from the FIRST clip: the profile matches
+      // its size (probed when it was added or loaded), and the
+      // engine scales any later, differently-sized clips to fit.
+      final TimelineClip firstClip = _clips.first;
+      final Size profileSize =
+          _sourceSizes[firstClip.sourcePath] ?? active.value.size;
+      final int? firstSourceDuration =
+          _sourceDurationOf(firstClip.sourcePath);
+      final bool untouchedSingle = _clips.length == 1 &&
+          firstClip.startMs == 0 &&
+          firstSourceDuration != null &&
+          firstClip.endMs >= firstSourceDuration;
       final ExportConfig config = ExportConfig(
-        inputPath: sourcePath,
+        inputPath: firstClip.sourcePath,
         outputPath: outputPath,
-        profile: _profileForSource(active.value.size),
-        trimStart:
-            useTrim ? Duration(milliseconds: kept.first.startMs) : null,
-        trimEnd: useTrim ? Duration(milliseconds: kept.first.endMs) : null,
-        segments: useSegments
-            ? kept
+        profile: _profileForSource(profileSize),
+        clips: untouchedSingle
+            ? null
+            : _clips
                 .map(
-                  (ClipSegment s) => ExportSegment(
-                    start: Duration(milliseconds: s.startMs),
-                    end: Duration(milliseconds: s.endMs),
+                  (TimelineClip c) => ExportClip(
+                    sourcePath: c.sourcePath,
+                    start: Duration(milliseconds: c.startMs),
+                    end: Duration(milliseconds: c.endMs),
                   ),
                 )
-                .toList()
-            : null,
+                .toList(),
         // The project's mute reaches the rendered file too: a
         // muted project exports with no audio track.
         muteAudio: widget.project.muted,
@@ -1580,6 +2265,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Switches the preview between the source clip and the exported file.
   Future<void> _toggleExportPreview() async {
     if (_exporting) return;
+    // The extra tracks belong to the edit, not the file: park
+    // their players either way (the export preview's ticks don't
+    // drive the sync, and returning to the source re-syncs them).
+    _v2Player.controller?.pause();
+    _a2Player.controller?.pause();
     // Show the result in the preview — switch to Edit, its home tab.
     if (_tab != 0) {
       setState(() {
@@ -1636,34 +2326,20 @@ class _EditorScreenState extends State<EditorScreen> {
           bottom: false,
           child: Column(
             children: <Widget>[
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: VydraMotion.panel,
-                  switchInCurve: VydraMotion.spring,
-                  switchOutCurve: Curves.easeIn,
-                  transitionBuilder: _panelTransition,
-                  child: _buildCenterSection(),
-                ),
-              ),
+              // No AnimatedSwitcher here either: the tabs' center
+              // sections have different shapes (the Export tab's
+              // layout differs from the editing tabs'), and a
+              // cross-fade/slide between them made the stage jump
+              // mid-swap. The keyed center section swaps instantly
+              // — a tab change changes content with zero visible
+              // shake anywhere on screen.
+              Expanded(child: _buildCenterSection()),
               _buildToolsStrip(),
             ],
           ),
         ),
       ),
       bottomNavigationBar: _buildNavBar(),
-    );
-  }
-
-  /// The shared fade/slide transition for tab swaps, used by the
-  /// center stage and the tools strip alike.
-  Widget _panelTransition(Widget child, Animation<double> animation) {
-    final Animation<Offset> slide = Tween<Offset>(
-      begin: const Offset(0.04, 0),
-      end: Offset.zero,
-    ).animate(animation);
-    return FadeTransition(
-      opacity: animation,
-      child: SlideTransition(position: slide, child: child),
     );
   }
 
@@ -1817,7 +2493,7 @@ class _EditorScreenState extends State<EditorScreen> {
       !widget.project.isPhoto &&
       _videoReady &&
       !_videoMissing &&
-      _segments.isNotEmpty &&
+      _clips.isNotEmpty &&
       _durationMs > 0;
 
   void _toggleTrim() {
@@ -1829,35 +2505,60 @@ class _EditorScreenState extends State<EditorScreen> {
     setState(() {
       _trimOpen = !_trimOpen;
     });
-    if (_trimOpen && !_previewingExport && _segments.isNotEmpty) {
-      // Show the first kept start as the card opens.
-      _controller?.seekTo(
-        Duration(milliseconds: _segments.first.startMs),
-      );
+    if (_trimOpen && !_previewingExport && _clips.isNotEmpty) {
+      // Show the clip the sliders will edit: the selected clip if
+      // there is one, else the first clip — at its in-point.
+      final int target = _validSelectedClip ?? 0;
+      final TimelineClip clip = _clips[target];
+      _probeSourceDuration(clip.sourcePath);
+      if (target == _currentClipIndex) {
+        _controller?.seekTo(Duration(milliseconds: clip.startMs));
+      } else {
+        _loadClipAt(target, clip.startMs);
+      }
     }
   }
 
   Widget _buildTrimCard() {
-    // One trim card for every shape of edit: a single part binds
-    // the sliders to that part; parts mode binds them to the outer
-    // edges of the whole edit (see _onTrimStartChanged /
-    // _onTrimEndChanged) and adds one slim hint line instead of
-    // the old dead-end "Parts mode" lecture card.
+    // One trim card for every shape of edit. The sliders bind to
+    // the SELECTED clip when one is selected (its own in/out,
+    // clamped to its own source); otherwise they bind to the
+    // OUTER edges of the whole edit — the first clip's start and
+    // the last clip's end — so Trim keeps working on any edit.
+    // The card reads the clips directly; the change handlers write
+    // them, so the sliders, timeline, playback and export all read
+    // the same model.
+    final int? selected = _validSelectedClip;
+    final TimelineClip startClip =
+        selected != null ? _clips[selected] : _clips.first;
+    final TimelineClip endClip =
+        selected != null ? _clips[selected] : _clips.last;
+    // The sliders' maxima are the target clips' SOURCE durations
+    // (probed on selection/open); until a probe lands, the clip's
+    // known end is the max — it can narrow, just not widen yet.
+    final int startMax =
+        _sourceDurationOf(startClip.sourcePath) ?? startClip.endMs;
+    final int endMax =
+        _sourceDurationOf(endClip.sourcePath) ?? endClip.endMs;
     return _TrimCard(
-      durationMs: _durationMs,
-      startMs: _trimStartMs!,
-      endMs: _trimEndMs!,
+      durationMs: startMax,
+      endMaxMs: endMax,
+      startMs: startClip.startMs.toDouble(),
+      endMs: endClip.endMs.toDouble(),
       enabled: !_previewingExport,
       onStartChanged: _onTrimStartChanged,
       onEndChanged: _onTrimEndChanged,
-      onChangeEnd: _persistTrim,
+      onChangeEnd: _persistClips,
       onReset: _resetTrim,
-      note: _partsMode
-          ? 'Trimming the start and end of your whole edit — '
-              'tap a part on the timeline to delete it.'
-          : null,
-      exportedDuration: _partsMode
-          ? Duration(milliseconds: _keptDurationMs)
+      note: selected != null
+          ? 'Trimming clip ${selected + 1} of ${_clips.length} — '
+              'Cancel the selection to trim the whole edit.'
+          : _partsMode
+              ? 'Trimming the start and end of your whole edit — '
+                  'tap a clip on the timeline to trim just that clip.'
+              : null,
+      exportedDuration: (_partsMode || selected != null)
+          ? Duration(milliseconds: _editDurationMs)
           : null,
     );
   }
@@ -1872,59 +2573,131 @@ class _EditorScreenState extends State<EditorScreen> {
       _controller != null &&
       _durationMs > 0;
 
+  /// Seeks the preview to an EDIT-clock position: the position
+  /// maps to (clip, source position) — inside the current clip it
+  /// is a plain seek; in another clip it swaps the controller to
+  /// that clip, keeping the play state.
+  void _seekToEditMs(int editMs) {
+    final VideoPlayerController? controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    if (_clips.isEmpty) return;
+    final int clamped = editMs.clamp(0, _editDurationMs).toInt();
+    final int index = _clipIndexAtEditMs(clamped) ?? 0;
+    final TimelineClip clip = _clips[index];
+    final int sourceMs =
+        clip.startMs + (clamped - _clipStartOffset(index));
+    if (index == _currentClipIndex) {
+      controller.seekTo(Duration(milliseconds: sourceMs));
+      _syncOverlayPlayers();
+    } else {
+      _loadClipAt(
+        index,
+        sourceMs,
+        playAfter: controller.value.isPlaying,
+      );
+    }
+  }
+
   void _seekToFraction(double fraction) {
     final VideoPlayerController? controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
-    final int durationMs = controller.value.duration.inMilliseconds;
-    if (durationMs <= 0) return;
-    int targetMs = (fraction.clamp(0.0, 1.0) * durationMs).round();
-    // On the source preview a seek never parks inside a deleted
-    // part; the exported file's preview seeks freely.
-    if (!_previewingExport) {
-      targetMs = _snapSeekTarget(targetMs);
+    if (_previewingExport) {
+      // The exported file's preview seeks freely on its own clock.
+      final int durationMs = controller.value.duration.inMilliseconds;
+      if (durationMs <= 0) return;
+      final int targetMs =
+          (fraction.clamp(0.0, 1.0) * durationMs).round();
+      controller.seekTo(Duration(milliseconds: targetMs));
+      return;
     }
-    controller.seekTo(Duration(milliseconds: targetMs));
+    if (_editDurationMs <= 0) return;
+    _seekToEditMs((fraction.clamp(0.0, 1.0) * _editDurationMs).round());
   }
 
-  /// A tap (or drag start) on the timeline: selects the kept part
-  /// under the finger — tapping a deleted gap clears the selection —
-  /// then seeks like any other timeline tap.
+  /// A tap (or drag start) on the V1 lane: selects the clip under
+  /// the finger, then seeks like any other timeline tap. While an
+  /// export is previewed it just seeks (the lanes show the file,
+  /// not the edit).
   void _onTimelineTap(double fraction) {
-    if (!_previewingExport && _durationMs > 0) {
-      final int targetMs =
-          (fraction.clamp(0.0, 1.0) * _durationMs).round();
-      final int? index = _segmentIndexAt(targetMs);
-      if (index != _selectedSegment) {
+    if (!_previewingExport && _editDurationMs > 0) {
+      final int editMs =
+          (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
+      final int? index = _clipIndexAtEditMs(editMs);
+      if (index != _selectedClip || _selectedOverlay != null) {
         setState(() {
-          _selectedSegment = index;
+          _selectedClip = index;
+          _selectedOverlay = null;
         });
+        if (index != null) {
+          _probeSourceDuration(_clips[index].sourcePath);
+        }
       }
     }
     _seekToFraction(fraction);
   }
 
-  /// The timeline's action row, shown while a part is selected or
-  /// the clip is in parts mode: the selected part's range with
-  /// Delete part / Cancel, plus Reset parts whenever anything is
-  /// cut away.
+  /// A tap on a V2/A2 lane: selects the entry under the finger
+  /// (empty timeline space on that lane clears the selection),
+  /// then seeks like any other timeline tap.
+  void _onOverlayLaneTap(bool v2, double fraction) {
+    if (!_previewingExport && _editDurationMs > 0) {
+      final int editMs =
+          (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
+      final List<OverlayClip> entries = v2 ? _v2Clips : _a2Clips;
+      int? found;
+      for (int i = 0; i < entries.length; i++) {
+        if (editMs >= entries[i].startOffsetMs &&
+            editMs < entries[i].endOffsetMs) {
+          found = i;
+        }
+      }
+      setState(() {
+        _selectedOverlay =
+            found == null ? null : (v2: v2, index: found);
+        if (found != null) _selectedClip = null;
+      });
+    }
+    _seekToFraction(fraction);
+  }
+
+  /// The timeline's action row, shown while anything is selected
+  /// or the edit holds several clips: the selection's description
+  /// with Delete clip / Cancel, plus Reset whenever anything is
+  /// cut away. The selection may be a V1 clip or a V2/A2 entry —
+  /// the row serves whichever is live.
   Widget _buildSegmentActionRow() {
-    final int? selected = _selectedSegment;
-    final ClipSegment? segment =
-        (selected != null && selected < _segments.length)
-            ? _segments[selected]
-            : null;
+    final int? selected = _validSelectedClip;
+    final TimelineClip? clip =
+        selected != null ? _clips[selected] : null;
+    final ({bool v2, int index})? overlay = _selectedOverlay;
+    final OverlayClip? overlayClip = (overlay != null &&
+            overlay.index >= 0 &&
+            overlay.index <
+                (overlay.v2 ? _v2Clips : _a2Clips).length)
+        ? (overlay.v2 ? _v2Clips : _a2Clips)[overlay.index]
+        : null;
+    final String label;
+    if (overlayClip != null) {
+      final String overlayKind = overlay!.v2 ? 'Overlay' : 'Audio';
+      label = '$overlayKind clip · starts '
+          '${_formatDuration(Duration(milliseconds: overlayClip.startOffsetMs))}'
+          ' · '
+          '${_formatDuration(Duration(milliseconds: overlayClip.durationMs))}'
+          ' long';
+    } else if (clip != null) {
+      label = 'Clip ${selected! + 1} of ${_clips.length} · '
+          '${_formatDuration(Duration(milliseconds: clip.durationMs))}'
+          ' long';
+    } else {
+      label = '${_clips.length} clips — tap a clip to select it';
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Row(
         children: <Widget>[
           Expanded(
             child: Text(
-              segment != null
-                  ? 'Part ${selected! + 1} · '
-                      '${_formatDuration(Duration(milliseconds: segment.startMs))}'
-                      ' – '
-                      '${_formatDuration(Duration(milliseconds: segment.endMs))}'
-                  : '${_segments.length} parts — tap a part to select it',
+              label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
@@ -1933,18 +2706,34 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ),
-          if (segment != null) ...<Widget>[
+          if (overlayClip != null) ...<Widget>[
             TextButton(
-              onPressed: _deleteSelectedSegment,
+              onPressed: _deleteSelectedOverlay,
               style: TextButton.styleFrom(
                 foregroundColor: VydraColors.error,
               ),
-              child: const Text('Delete part'),
+              child: const Text('Delete clip'),
             ),
             TextButton(
               onPressed: () {
                 setState(() {
-                  _selectedSegment = null;
+                  _selectedOverlay = null;
+                });
+              },
+              child: const Text('Cancel'),
+            ),
+          ] else if (clip != null) ...<Widget>[
+            TextButton(
+              onPressed: _deleteSelectedClip,
+              style: TextButton.styleFrom(
+                foregroundColor: VydraColors.error,
+              ),
+              child: const Text('Delete clip'),
+            ),
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _selectedClip = null;
                 });
               },
               child: const Text('Cancel'),
@@ -1952,8 +2741,8 @@ class _EditorScreenState extends State<EditorScreen> {
           ],
           if (_hasCuts)
             TextButton(
-              onPressed: _resetParts,
-              child: const Text('Reset parts'),
+              onPressed: _resetClips,
+              child: const Text('Reset'),
             ),
         ],
       ),
@@ -1963,17 +2752,19 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The timeline block's transport header: one slim row directly
   /// above the lanes, spanning the block's full width (over the
   /// lane-header column too) — play/pause, the live timecode, and
-  /// the mute toggle on the right. Playback controls live WITH the
-  /// timeline because this is an editing tool, not a player:
-  /// nothing overlays the picture, and there is no seek slider
-  /// here — scrubbing happens on the lanes themselves.
+  /// on the right the + Track button and the mute toggle. Playback
+  /// controls live WITH the timeline because this is an editing
+  /// tool, not a player: nothing overlays the picture, and there
+  /// is no seek slider here — scrubbing happens on the lanes
+  /// themselves.
   ///
-  /// The timecode runs on the EDIT's clock: on the source preview
-  /// in parts mode the position is the kept time elapsed at the
-  /// playhead and the total is the kept (exported) duration, so
-  /// the pair always agrees; everywhere else it is the player's
-  /// own position and duration (the export preview's file IS the
-  /// edit, so its raw values are already edit time).
+  /// The timecode runs on the EDIT's clock on the source preview:
+  /// the position is the kept time elapsed at the playhead (whole
+  /// clips before it plus its place in the current clip) and the
+  /// total is the edit's duration, so the pair always agrees with
+  /// the lanes' scale. On the export preview it is the player's
+  /// own position and duration — the file IS the edit, so its raw
+  /// values are already edit time.
   Widget _buildTransportHeader() {
     final VideoPlayerController controller = _controller!;
     return SizedBox(
@@ -1985,12 +2776,12 @@ class _EditorScreenState extends State<EditorScreen> {
           VideoPlayerValue value,
           Widget? child,
         ) {
-          final bool editClock = !_previewingExport && _partsMode;
+          final bool editClock = !_previewingExport && _clips.isNotEmpty;
           final int positionMs = editClock
-              ? _keptPositionMs(value.position.inMilliseconds)
+              ? _editPositionMs(value.position.inMilliseconds)
               : value.position.inMilliseconds;
           final int totalMs = editClock
-              ? _keptDurationMs
+              ? _editDurationMs
               : value.duration.inMilliseconds;
           final bool muted = widget.project.muted;
           return Row(
@@ -2043,6 +2834,22 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
               const Spacer(),
               IconButton(
+                icon: const Icon(
+                  Icons.add,
+                  size: 20,
+                  color: VydraColors.textPrimary,
+                ),
+                tooltip: 'Add track',
+                onPressed:
+                    _previewingExport ? null : _openAddTrackMenu,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(
+                  minWidth: 36,
+                  minHeight: 36,
+                ),
+                visualDensity: VisualDensity.compact,
+              ),
+              IconButton(
                 icon: Icon(
                   muted ? Icons.volume_off : Icons.volume_up,
                   size: 20,
@@ -2064,65 +2871,183 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The + Track menu: add the V2 overlay track or the A2 extra
+  /// audio track (each at most once). Tracks are filled from the
+  /// Import chooser once they exist; an EMPTY extra track is
+  /// removed by long-pressing its lane header.
+  Future<void> _openAddTrackMenu() async {
+    if (_hasV2 && _hasA2) {
+      _showSnack(context, 'Both extra tracks are already added');
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: VydraColors.surfaceRaised,
+      shape: const RoundedRectangleBorder(
+        borderRadius:
+            BorderRadius.vertical(top: Radius.circular(VydraRadii.sheet)),
+      ),
+      builder: (BuildContext sheetContext) {
+        void choose(bool v2) {
+          Navigator.of(sheetContext).pop();
+          setState(() {
+            if (v2) {
+              _hasV2 = true;
+            } else {
+              _hasA2 = true;
+            }
+          });
+          _persistOverlays();
+          _showSnack(
+            context,
+            v2
+                ? 'V2 track added — Import can now add overlay clips'
+                : 'A2 track added — Import can now add audio clips',
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: VydraColors.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Add track',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                if (!_hasV2)
+                  _SettingsRow(
+                    icon: Icons.layers_outlined,
+                    label: 'Add V2 — overlay video',
+                    onTap: () => choose(true),
+                  ),
+                if (!_hasA2)
+                  _SettingsRow(
+                    icon: Icons.audiotrack,
+                    label: 'Add A2 — extra audio',
+                    onTap: () => choose(false),
+                  ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Long-press a V2/A2 lane label to remove the '
+                  'track while it is empty.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textTertiary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Removes an extra track (V2 when [v2], else A2) — only while
+  /// it holds no clips; a track with clips keeps them until they
+  /// are deleted one by one from the lane.
+  void _removeTrack(bool v2) {
+    final List<OverlayClip> entries = v2 ? _v2Clips : _a2Clips;
+    if (entries.isNotEmpty) {
+      _showSnack(
+        context,
+        'Delete its clips first — tap a clip on the lane, then '
+        'Delete clip',
+      );
+      return;
+    }
+    final _TrackPlayer player = v2 ? _v2Player : _a2Player;
+    player.controller?.dispose();
+    player.controller = null;
+    player.activeIndex = -1;
+    setState(() {
+      if (v2) {
+        _hasV2 = false;
+      } else {
+        _hasA2 = false;
+      }
+      if (_selectedOverlay?.v2 == v2) _selectedOverlay = null;
+    });
+    _persistOverlays();
+    _showSnack(context, v2 ? 'V2 track removed' : 'A2 track removed');
+  }
+
   /// The multi-track timeline, pinned under the preview just
   /// above the tools strip: Premiere-style lanes on one shared
-  /// time scale, with ONE playhead spanning every lane (knob on
-  /// top, line through all lanes):
-  ///   V1 — the video lane. The plugin's timeline API is a data
-  ///        model (OTIO/EDL export) with no frame extraction, so
-  ///        the track is styled rather than a filmstrip: tick
-  ///        marks, kept parts bright, deleted parts dimmed with
-  ///        an ✕, silver markers on every part boundary, and the
-  ///        selected part outlined. Tap selects the part under
-  ///        the finger (and seeks); drag seeks.
-  ///   A1 — the audio lane for the SAME clip, linked to V1: same
-  ///        kept parts, same deleted gaps dimmed the same way,
-  ///        drawn as a waveform (see _buildAudioTrack's honesty
-  ///        note). Tap/drag seeks; part selection lives on V1
-  ///        only.
-  /// While an export is being previewed both lanes show the
-  /// exported file's full range, undimmed. The live position
-  /// readout lives in the transport header at the top of this
-  /// block, so the lanes carry only the static end labels,
-  /// aligned under them. Lanes
-  /// are assembled from a small spec list so future lanes (text,
-  /// overlays) slot in as extra rows.
+  /// EDIT-clock scale (the clips back to back), with ONE playhead
+  /// spanning every lane (knob on top, line through all lanes).
+  /// Lane stacking is Premiere's: V2 (overlay video) above V1,
+  /// A2 (extra audio) below A1; the extra lanes appear only once
+  /// their track is added from the transport header's + Track
+  /// menu.
+  ///   V2 — overlay clips as blocks at their edit positions. Tap
+  ///        selects the entry under the finger (and seeks); drag
+  ///        seeks.
+  ///   V1 — the video lane: one block per clip, width ∝ its
+  ///        duration, a divider at every join, the selected clip
+  ///        outlined. The plugin's timeline API is a data model
+  ///        (OTIO/EDL export) with no frame extraction, so blocks
+  ///        are styled rather than filmstrips. Tap selects; drag
+  ///        seeks.
+  ///   A1 — the V1 clips' own audio, linked to V1: same block
+  ///        joins, drawn as a waveform (see _buildAudioTrack's
+  ///        honesty note). Tap/drag seeks; selection lives on
+  ///        the clip lanes.
+  ///   A2 — extra-audio clips as blocks at their edit positions;
+  ///        selection works like V2's.
+  /// While an export is being previewed the lanes show the
+  /// exported file instead: V1/A1 span its full range and the
+  /// extra lanes hide (the file has no tracks to show). The live
+  /// position readout lives in the transport header at the top of
+  /// this block, so the lanes carry only the static end labels.
+  /// Lanes are assembled from a small spec list so future lanes
+  /// slot in as extra rows.
   Widget _buildTimeline() {
     final VideoPlayerController controller = _controller!;
-    final int durationMs = _durationMs;
-    final bool showParts = !_previewingExport && _hasCuts;
-    // Deleted regions across the full source, as [start, end]
-    // fraction pairs: the head/tail outside a single trim, and the
-    // gaps between kept parts in parts mode.
-    final List<List<double>> gaps = <List<double>>[];
-    if (showParts && durationMs > 0) {
-      double cursor = 0;
-      for (final ClipSegment segment in _segments) {
-        final double startFraction = segment.startMs / durationMs;
-        if (startFraction > cursor) {
-          gaps.add(<double>[cursor, startFraction]);
-        }
-        final double endFraction = segment.endMs / durationMs;
-        if (endFraction > cursor) cursor = endFraction;
-      }
-      if (cursor < 1) gaps.add(<double>[cursor, 1]);
-    }
-    // Every part boundary strictly inside the track, deduplicated
-    // (a split point is one marker, not two).
-    final Set<double> boundaries = <double>{};
-    if (showParts && durationMs > 0) {
-      for (final ClipSegment segment in _segments) {
-        for (final int edge in <int>[segment.startMs, segment.endMs]) {
-          final double fraction = edge / durationMs;
-          if (fraction > 0 && fraction < 1) boundaries.add(fraction);
-        }
-      }
-    }
-    final int? selected =
-        !_previewingExport ? _selectedSegment : null;
+    final int totalMs =
+        _previewingExport ? _durationMs : _editDurationMs;
+    final int? selectedClip =
+        !_previewingExport ? _validSelectedClip : null;
+    final ({bool v2, int index})? selectedOverlay =
+        !_previewingExport ? _selectedOverlay : null;
     const double headerWidth = 30;
     const double headerGap = 6;
     const double laneHeight = 34;
+    // Lane kinds: 0 = V1, 1 = A1, 2 = V2, 3 = A2. The kind picks
+    // the tap behaviour (select on the clip lanes, seek-only on
+    // A1) and whether the header long-press removes the track.
+    void onLaneTap(int kind, double fraction) {
+      switch (kind) {
+        case 0:
+          _onTimelineTap(fraction);
+        case 2:
+          _onOverlayLaneTap(true, fraction);
+        case 3:
+          _onOverlayLaneTap(false, fraction);
+        default:
+          _seekToFraction(fraction);
+      }
+    }
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
       child: Column(
@@ -2130,42 +3055,68 @@ class _EditorScreenState extends State<EditorScreen> {
         children: <Widget>[
           _buildTransportHeader(),
           const SizedBox(height: 4),
-          if (!_previewingExport && (selected != null || _partsMode))
+          if (!_previewingExport &&
+              (selectedClip != null ||
+                  selectedOverlay != null ||
+                  _partsMode))
             _buildSegmentActionRow(),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final double laneWidth =
                   constraints.maxWidth - headerWidth - headerGap;
-              // The lane specs: label chip, whether taps select
-              // parts (V1 only), and the track itself. Future
-              // lanes append one entry here.
               final bool audioMuted =
                   !_previewingExport && widget.project.muted;
               final List<
                       ({
                         String label,
-                        bool selectsParts,
+                        int kind,
                         bool muted,
                         Widget track
                       })> lanes =
-                  <({String label, bool selectsParts, bool muted, Widget track})>[
+                  <({String label, int kind, bool muted, Widget track})>[
+                if (_hasV2 && !_previewingExport)
+                  (
+                    label: 'V2',
+                    kind: 2,
+                    muted: false,
+                    track: _buildOverlayTrack(
+                      laneWidth,
+                      totalMs,
+                      _v2Clips,
+                      selectedIndex: (selectedOverlay != null &&
+                              selectedOverlay.v2)
+                          ? selectedOverlay.index
+                          : null,
+                    ),
+                  ),
                 (
                   label: 'V1',
-                  selectsParts: true,
+                  kind: 0,
                   muted: false,
-                  track: _buildVideoTrack(
-                    laneWidth,
-                    gaps,
-                    boundaries,
-                    selected,
-                  ),
+                  track: _buildVideoTrack(laneWidth, totalMs),
                 ),
                 (
                   label: 'A1',
-                  selectsParts: false,
+                  kind: 1,
                   muted: audioMuted,
-                  track: _buildAudioTrack(laneWidth, gaps, muted: audioMuted),
+                  track:
+                      _buildAudioTrack(laneWidth, totalMs, muted: audioMuted),
                 ),
+                if (_hasA2 && !_previewingExport)
+                  (
+                    label: 'A2',
+                    kind: 3,
+                    muted: false,
+                    track: _buildOverlayTrack(
+                      laneWidth,
+                      totalMs,
+                      _a2Clips,
+                      selectedIndex: (selectedOverlay != null &&
+                              !selectedOverlay.v2)
+                          ? selectedOverlay.index
+                          : null,
+                    ),
+                  ),
               ];
               return Stack(
                 children: <Widget>[
@@ -2180,32 +3131,28 @@ class _EditorScreenState extends State<EditorScreen> {
                               lanes[i].label,
                               laneHeight,
                               muted: lanes[i].muted,
+                              onLongPress: switch (lanes[i].kind) {
+                                2 => () => _removeTrack(true),
+                                3 => () => _removeTrack(false),
+                                _ => null,
+                              },
                             ),
                             const SizedBox(width: headerGap),
                             Expanded(
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onTapUp: (TapUpDetails details) =>
-                                    lanes[i].selectsParts
-                                        ? _onTimelineTap(
-                                            details.localPosition.dx /
-                                                laneWidth,
-                                          )
-                                        : _seekToFraction(
-                                            details.localPosition.dx /
-                                                laneWidth,
-                                          ),
+                                    onLaneTap(
+                                      lanes[i].kind,
+                                      details.localPosition.dx / laneWidth,
+                                    ),
                                 onHorizontalDragStart:
                                     (DragStartDetails details) =>
-                                        lanes[i].selectsParts
-                                            ? _onTimelineTap(
-                                                details.localPosition.dx /
-                                                    laneWidth,
-                                              )
-                                            : _seekToFraction(
-                                                details.localPosition.dx /
-                                                    laneWidth,
-                                              ),
+                                        onLaneTap(
+                                          lanes[i].kind,
+                                          details.localPosition.dx /
+                                              laneWidth,
+                                        ),
                                 onHorizontalDragUpdate:
                                     (DragUpdateDetails details) =>
                                         _seekToFraction(
@@ -2223,7 +3170,9 @@ class _EditorScreenState extends State<EditorScreen> {
                   // The single shared playhead over all lanes:
                   // knob on top of the first lane, line through
                   // every lane. IgnorePointer — the lanes below
-                  // own the gestures.
+                  // own the gestures. Its position is read on the
+                  // same clock the lanes are drawn on (the edit's,
+                  // or the exported file's own while previewing).
                   Positioned(
                     left: headerWidth + headerGap,
                     right: 0,
@@ -2237,12 +3186,25 @@ class _EditorScreenState extends State<EditorScreen> {
                           VideoPlayerValue value,
                           Widget? child,
                         ) {
-                          final int durMs = value.duration.inMilliseconds;
-                          final double playFraction = durMs > 0
-                              ? (value.position.inMilliseconds / durMs)
-                                  .clamp(0.0, 1.0)
-                                  .toDouble()
-                              : 0.0;
+                          final double playFraction;
+                          if (_previewingExport) {
+                            final int durMs =
+                                value.duration.inMilliseconds;
+                            playFraction = durMs > 0
+                                ? (value.position.inMilliseconds / durMs)
+                                    .clamp(0.0, 1.0)
+                                    .toDouble()
+                                : 0.0;
+                          } else if (totalMs > 0) {
+                            playFraction = (_editPositionMs(
+                                      value.position.inMilliseconds,
+                                    ) /
+                                    totalMs)
+                                .clamp(0.0, 1.0)
+                                .toDouble();
+                          } else {
+                            playFraction = 0.0;
+                          }
                           final double headX = (playFraction * laneWidth)
                               .clamp(6.0, laneWidth - 6.0)
                               .toDouble();
@@ -2299,7 +3261,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   ),
                 ),
                 Text(
-                  _formatDuration(Duration(milliseconds: durationMs)),
+                  _formatDuration(Duration(milliseconds: totalMs)),
                   style: const TextStyle(
                     fontSize: 10,
                     color: VydraColors.textTertiary,
@@ -2316,9 +3278,16 @@ class _EditorScreenState extends State<EditorScreen> {
   /// A lane's fixed header chip (V1, A1, …) in the timeline's
   /// left column, aligned with its lane. A muted lane (A1, when
   /// the project is muted) carries a tiny speaker-off mark next
-  /// to its label and a dimmer label colour.
-  Widget _laneHeader(String label, double height, {bool muted = false}) {
-    return Container(
+  /// to its label and a dimmer label colour. The extra tracks'
+  /// chips take [onLongPress] — long-pressing removes the track
+  /// (see [_removeTrack]).
+  Widget _laneHeader(
+    String label,
+    double height, {
+    bool muted = false,
+    VoidCallback? onLongPress,
+  }) {
+    final Widget chip = Container(
       width: 30,
       height: height,
       decoration: BoxDecoration(
@@ -2353,20 +3322,23 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
       ),
     );
+    if (onLongPress == null) return chip;
+    return GestureDetector(
+      onLongPress: onLongPress,
+      child: chip,
+    );
   }
 
-  /// The V1 video lane's track: tick marks, deleted regions
-  /// dimmed with an ✕, the selected part outlined in silver, and
-  /// a silver marker on every part boundary. (The shared
-  /// playhead is drawn over all lanes by _buildTimeline.)
-  Widget _buildVideoTrack(
-    double width,
-    List<List<double>> gaps,
-    Set<double> boundaries,
-    int? selected,
-  ) {
+  /// The V1 video lane's track: one block per clip on the edit's
+  /// clock — width ∝ the clip's duration, a silver divider at
+  /// every join, the selected clip outlined in silver. While an
+  /// export is previewed the lane is the file's single full span.
+  /// (The shared playhead is drawn over all lanes by
+  /// _buildTimeline.)
+  Widget _buildVideoTrack(double width, int totalMs) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
+    final int? selected = !_previewingExport ? _validSelectedClip : null;
     return Container(
       height: 34,
       decoration: BoxDecoration(
@@ -2378,7 +3350,7 @@ class _EditorScreenState extends State<EditorScreen> {
         borderRadius: BorderRadius.circular(6),
         child: Stack(
           children: <Widget>[
-            // Tick marks every tenth of the clip.
+            // Tick marks every tenth of the edit.
             Positioned.fill(
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -2393,84 +3365,75 @@ class _EditorScreenState extends State<EditorScreen> {
                 ],
               ),
             ),
-            // Deleted regions: dimmed, with an ✕ when the gap is
-            // wide enough to carry one.
-            for (final List<double> gap in gaps) ...<Widget>[
-              Positioned(
-                left: xFor(gap[0]),
-                top: 0,
-                bottom: 0,
-                width: xFor(gap[1]) - xFor(gap[0]),
-                child: const ColoredBox(
-                  color: Color(0x8C000000),
-                ),
-              ),
-              if (xFor(gap[1]) - xFor(gap[0]) > 30)
+            if (!_previewingExport && totalMs > 0)
+              for (int i = 0; i < _clips.length; i++) ...<Widget>[
+                // The clip's block: a slightly lifted fill over
+                // its span (the join dividers below separate
+                // neighbouring blocks).
                 Positioned(
-                  left: xFor(gap[0]),
-                  top: 0,
-                  bottom: 0,
-                  width: xFor(gap[1]) - xFor(gap[0]),
-                  child: const Center(
-                    child: Text(
-                      '✕',
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: VydraColors.textTertiary,
+                  left: xFor(_clipStartOffset(i) / totalMs),
+                  top: 2,
+                  bottom: 2,
+                  width: xFor(
+                        (_clipStartOffset(i) + _clips[i].durationMs) /
+                            totalMs,
+                      ) -
+                      xFor(_clipStartOffset(i) / totalMs),
+                  child: const ColoredBox(color: Color(0xFF26262C)),
+                ),
+                // A silver divider on every join between clips.
+                if (i > 0)
+                  Positioned(
+                    left: (xFor(_clipStartOffset(i) / totalMs) - 1)
+                        .clamp(0.0, width - 2)
+                        .toDouble(),
+                    top: 0,
+                    bottom: 0,
+                    child: Container(
+                      width: 2,
+                      color: VydraColors.silver,
+                    ),
+                  ),
+                // The selected clip, outlined in silver.
+                if (selected == i)
+                  Positioned(
+                    left: xFor(_clipStartOffset(i) / totalMs),
+                    top: 0,
+                    bottom: 0,
+                    width: xFor(
+                          (_clipStartOffset(i) + _clips[i].durationMs) /
+                              totalMs,
+                        ) -
+                        xFor(_clipStartOffset(i) / totalMs),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0x14FFFFFF),
+                        border: Border.all(
+                          color: VydraColors.silver,
+                          width: 1.5,
+                        ),
+                        borderRadius: BorderRadius.circular(6),
                       ),
                     ),
                   ),
-                ),
-            ],
-            // The selected part, outlined in silver over its
-            // span.
-            if (selected != null &&
-                selected < _segments.length &&
-                _durationMs > 0)
-              Positioned(
-                left: xFor(_segments[selected].startMs / _durationMs),
-                top: 0,
-                bottom: 0,
-                width: xFor(_segments[selected].endMs / _durationMs) -
-                    xFor(_segments[selected].startMs / _durationMs),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: const Color(0x14FFFFFF),
-                    border: Border.all(
-                      color: VydraColors.silver,
-                      width: 1.5,
-                    ),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                ),
-              ),
-            // A silver marker on every part boundary.
-            for (final double fraction in boundaries)
-              Positioned(
-                left: (xFor(fraction) - 1).clamp(0.0, width - 2).toDouble(),
-                top: 0,
-                bottom: 0,
-                child: Container(
-                  width: 2,
-                  color: VydraColors.silver,
-                ),
-              ),
+              ],
           ],
         ),
       ),
     );
   }
 
-  /// The A1 audio lane's track: the SAME clip's audio, linked to
-  /// V1 — same kept parts, same deleted gaps, dimmed identically.
+  /// The A1 audio lane's track: the V1 clips' own audio, linked
+  /// to V1 — same clips, same joins (marked with a darker line at
+  /// every clip boundary).
   ///
   /// HONESTY NOTE: the plugin exposes no audio samples, so this
   /// waveform is decorative styling only — bar heights are a
   /// deterministic hash of the bar index (the same shape on every
-  /// build), NOT the clip's real audio levels.
+  /// build), NOT the clips' real audio levels.
   Widget _buildAudioTrack(
     double width,
-    List<List<double>> gaps, {
+    int totalMs, {
     bool muted = false,
   }) {
     double xFor(double fraction) =>
@@ -2509,17 +3472,71 @@ class _EditorScreenState extends State<EditorScreen> {
                 ],
               ),
             ),
-            // Deleted regions dim exactly as on V1.
-            for (final List<double> gap in gaps)
-              Positioned(
-                left: xFor(gap[0]),
-                top: 0,
-                bottom: 0,
-                width: xFor(gap[1]) - xFor(gap[0]),
-                child: const ColoredBox(
-                  color: Color(0x8C000000),
+            // A darker line on every clip join, matching V1's
+            // dividers.
+            if (!_previewingExport && totalMs > 0)
+              for (int i = 1; i < _clips.length; i++)
+                Positioned(
+                  left: (xFor(_clipStartOffset(i) / totalMs) - 1)
+                      .clamp(0.0, width - 2)
+                      .toDouble(),
+                  top: 0,
+                  bottom: 0,
+                  child: Container(
+                    width: 2,
+                    color: const Color(0xFF000000),
+                  ),
                 ),
-              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// An extra track's lane (V2 overlay / A2 extra audio): each
+  /// entry drawn as a block at its absolute edit position —
+  /// these tracks are sparse, so most of the lane is empty rail.
+  /// The selected entry is outlined in silver, like V1's clips.
+  Widget _buildOverlayTrack(
+    double width,
+    int totalMs,
+    List<OverlayClip> entries, {
+    int? selectedIndex,
+  }) {
+    double xFor(double fraction) =>
+        (fraction * width).clamp(0.0, width).toDouble();
+    return Container(
+      height: 34,
+      decoration: BoxDecoration(
+        color: VydraColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: Stack(
+          children: <Widget>[
+            if (totalMs > 0)
+              for (int i = 0; i < entries.length; i++)
+                Positioned(
+                  left: xFor(entries[i].startOffsetMs / totalMs),
+                  top: 2,
+                  bottom: 2,
+                  width: xFor(entries[i].endOffsetMs / totalMs) -
+                      xFor(entries[i].startOffsetMs / totalMs),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF2E2E35),
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(
+                        color: selectedIndex == i
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                        width: selectedIndex == i ? 1.5 : 1,
+                      ),
+                    ),
+                  ),
+                ),
           ],
         ),
       ),
@@ -2539,9 +3556,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// tiles in a floating glass bar at the bottom of the editor
   /// body, just above the floating tab bar, always visible. Its
   /// contents are the tools of the currently selected tab —
-  /// switching tabs swaps the strip (with the panel transition)
-  /// and the other categories' tools disappear. CapCut-style:
-  /// tools live in the bottom line, never in a list in the center.
+  /// switching tabs cross-fades the strip's rows inside the bar
+  /// (see the note in the builder) and the other categories'
+  /// tools disappear. CapCut-style: tools live in the bottom line,
+  /// never in a list in the center.
   Widget _buildToolsStrip() {
     // Floating glass (reference look): the strip is a rounded bar
     // with side margins over a frosted blur, floating in the same
@@ -2570,13 +3588,48 @@ class _EditorScreenState extends State<EditorScreen> {
                 // padding = 64.9, inside 84 - 16 ListView padding
                 // = 68 — ~3px of slack, so the compact strip keeps
                 // the old strip's no-clipped-labels guarantee.
+                //
+                // The tab swap animates INSIDE the strip only: a
+                // short fade between the two tile rows. Three
+                // details keep it from shaking the way the old
+                // cross-fade/slide did: (1) fade only — no slide,
+                // so labels never travel through each other;
+                // (2) the layoutBuilder stacks the outgoing row
+                // in a Positioned.fill, so ONLY the incoming row
+                // affects layout and the bar's size never moves;
+                // (3) the whole swap is clipped by the strip's
+                // rounded ClipRRect above, so nothing paints
+                // outside the bar. The ListView is keyed by tab,
+                // which also gives every tab a fresh scroll state
+                // — each tab's strip starts at its first tool, at
+                // offset 0, every time. Nothing outside the strip
+                // animates on a tab change (see the body builder).
                 child: SizedBox(
                   height: 84,
                   child: AnimatedSwitcher(
-                    duration: VydraMotion.panel,
-                    switchInCurve: VydraMotion.spring,
+                    duration: const Duration(milliseconds: 180),
+                    switchInCurve: Curves.easeOut,
                     switchOutCurve: Curves.easeIn,
-                    transitionBuilder: _panelTransition,
+                    layoutBuilder: (
+                      Widget? currentChild,
+                      List<Widget> previousChildren,
+                    ) {
+                      return Stack(
+                        alignment: Alignment.centerLeft,
+                        children: <Widget>[
+                          for (final Widget child in previousChildren)
+                            Positioned.fill(child: child),
+                          if (currentChild != null) currentChild,
+                        ],
+                      );
+                    },
+                    transitionBuilder:
+                        (Widget child, Animation<double> animation) {
+                      return FadeTransition(
+                        opacity: animation,
+                        child: child,
+                      );
+                    },
                     child: ListView(
                       key: ValueKey<int>(_tab),
                       scrollDirection: Axis.horizontal,
@@ -2598,12 +3651,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The strip's tiles for the selected tab. Edit leads with its
   /// real actions — Trim (video projects only; its sliders expand in
   /// the center stage above the strip), Split (at the playhead, on
-  /// the timeline's parts model) and Import/Replace — then the tab's
-  /// tools; every other tab is just its tools.
+  /// the timeline's clips model) and Import (a chooser once media
+  /// exists) — then the tab's tools; every other tab is just its
+  /// tools.
   List<Widget> _stripTiles() {
     if (_tab == 0) {
-      final bool hasMedia =
-          widget.project.sourceVideoPath != null && !_videoMissing;
       return <Widget>[
         if (!widget.project.isPhoto)
           _DockTile(
@@ -2618,12 +3670,13 @@ class _EditorScreenState extends State<EditorScreen> {
             label: 'Split',
             onTap: _splitAtPlayhead,
           ),
+        // Import opens the chooser once media exists (Add clip /
+        // Add overlay / Add audio / Replace); before that it
+        // imports directly. Photo projects import a still.
         _DockTile(
           icon: Icons.file_upload_outlined,
-          label: hasMedia ? 'Replace' : 'Import',
-          onTap: _importing
-              ? null
-              : (widget.project.isPhoto ? _importPhoto : _importVideo),
+          label: 'Import',
+          onTap: _importing ? null : _onImportTileTap,
         ),
         for (final EditorTool tool in kEditorTabs[0].tools)
           _toolTile(tool),
@@ -2651,10 +3704,12 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Widget _buildExportCard() {
     final String rangeLabel;
-    if (!_hasCuts) {
-      rangeLabel = 'Full clip · no cuts';
-    } else if (_segments.length == 1) {
-      final ClipSegment only = _segments.first;
+    if (_clips.length > 1) {
+      rangeLabel = '${_clips.length} clips · '
+          '${_formatDuration(Duration(milliseconds: _editDurationMs))} '
+          'total — joined back to back';
+    } else if (_hasCuts && _clips.length == 1) {
+      final TimelineClip only = _clips.first;
       rangeLabel = 'Trimmed range '
           '${_formatDuration(Duration(milliseconds: only.startMs))}'
           ' – '
@@ -2663,14 +3718,24 @@ class _EditorScreenState extends State<EditorScreen> {
           '${_formatDuration(Duration(milliseconds: only.durationMs))}'
           ' long';
     } else {
-      rangeLabel = '${_segments.length} parts · '
-          '${_formatDuration(Duration(milliseconds: _keptDurationMs))} '
-          'total — deleted parts are left out';
+      rangeLabel = 'Full clip · no cuts';
     }
+    // Honesty about the extra tracks: their clips preview live
+    // but are not rendered into the file yet (see the export
+    // engine's limits), and the card must not imply otherwise.
+    final List<String> notIncluded = <String>[
+      if (_v2Clips.isNotEmpty) 'Overlay track (V2)',
+      if (_a2Clips.isNotEmpty) 'Extra audio track (A2)',
+    ];
     return _ExportCard(
       photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
       rangeLabel: rangeLabel,
+      extraNote: notIncluded.isEmpty
+          ? null
+          : '${notIncluded.join(' and ')} '
+              '${notIncluded.length > 1 ? 'are' : 'is'} not included '
+              'in export yet',
       exporting: _exporting,
       progress: _exportProgress,
       exportedPath: _exportedPath,
@@ -2991,13 +4056,64 @@ class _EditorScreenState extends State<EditorScreen> {
       // in the stage. The picture itself stays CLEAN — no transport
       // pill, no centre play badge: this is an editor, not a
       // player, so the transport lives in the timeline block's
-      // header row. A tap on the picture toggles play/pause.
+      // header row. A tap on the picture toggles play/pause. The
+      // one thing allowed over the picture is the V2 overlay
+      // itself: while the playhead is inside an overlay clip's
+      // window, that clip plays as a picture-in-picture inset at
+      // the bottom-right of the frame (editors show the overlay
+      // where it will sit; its exact size/position controls come
+      // later).
       return Center(
         child: AspectRatio(
           aspectRatio: _safeAspectRatio(controller),
-          child: GestureDetector(
-            onTap: _togglePlay,
-            child: VideoPlayer(controller),
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              return Stack(
+                children: <Widget>[
+                  Positioned.fill(
+                    child: GestureDetector(
+                      onTap: _togglePlay,
+                      child: VideoPlayer(controller),
+                    ),
+                  ),
+                  ValueListenableBuilder<VideoPlayerValue>(
+                    valueListenable: controller,
+                    builder: (
+                      BuildContext context,
+                      VideoPlayerValue value,
+                      Widget? child,
+                    ) {
+                      final VideoPlayerController? overlay =
+                          _v2Player.controller;
+                      if (_previewingExport ||
+                          overlay == null ||
+                          !overlay.value.isInitialized ||
+                          _v2Player.activeIndex < 0) {
+                        return const SizedBox.shrink();
+                      }
+                      return Positioned(
+                        right: 10,
+                        bottom: 10,
+                        width: constraints.maxWidth * 0.35,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            border: Border.all(color: VydraColors.border),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(9),
+                            child: AspectRatio(
+                              aspectRatio: _safeAspectRatio(overlay),
+                              child: VideoPlayer(overlay),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              );
+            },
           ),
         ),
       );
@@ -3111,9 +4227,21 @@ class _TrimCard extends StatelessWidget {
     required this.onReset,
     this.note,
     this.exportedDuration,
+    this.endMaxMs,
   });
 
+  /// The start slider's maximum: the full duration of the source
+  /// the start handle edits.
   final int durationMs;
+
+  /// The end slider's maximum, when it differs from [durationMs]:
+  /// with the sliders bound to the whole edit's outer edges, the
+  /// start handle edits the FIRST clip's source and the end
+  /// handle the LAST clip's — different files, different lengths.
+  /// Null means "same as [durationMs]" (the selected-clip and
+  /// single-clip cases).
+  final int? endMaxMs;
+
   final double startMs;
   final double endMs;
 
@@ -3138,7 +4266,8 @@ class _TrimCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final Duration start = Duration(milliseconds: startMs.round());
     final Duration end = Duration(milliseconds: endMs.round());
-    final bool isTrimmed = startMs > 0 || endMs < durationMs;
+    final bool isTrimmed =
+        startMs > 0 || endMs < (endMaxMs ?? durationMs);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -3201,7 +4330,7 @@ class _TrimCard extends StatelessWidget {
             label: 'End',
             time: _formatDuration(end),
             value: endMs,
-            max: durationMs.toDouble(),
+            max: (endMaxMs ?? durationMs).toDouble(),
             enabled: enabled,
             onChanged: onEndChanged,
             onChangeEnd: onChangeEnd,
@@ -3335,6 +4464,7 @@ class _ExportCard extends StatelessWidget {
     required this.previewingExport,
     required this.onExport,
     required this.onTogglePreview,
+    this.extraNote,
   });
 
   /// True for photo projects: the card explains that photo export
@@ -3342,6 +4472,10 @@ class _ExportCard extends StatelessWidget {
   final bool photoProject;
   final bool hasVideo;
   final String rangeLabel;
+
+  /// Optional honesty line under the range summary — used to say
+  /// which extra tracks are NOT rendered into the export yet.
+  final String? extraNote;
   final bool exporting;
   final double? progress;
   final String? exportedPath;
@@ -3408,6 +4542,16 @@ class _ExportCard extends StatelessWidget {
               color: VydraColors.textSecondary,
             ),
           ),
+          if (extraNote != null && hasVideo && !photoProject) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              extraNote!,
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+          ],
           if (!photoProject) ...<Widget>[
             const SizedBox(height: 12),
             SizedBox(
@@ -3421,8 +4565,7 @@ class _ExportCard extends StatelessWidget {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.ios_share, size: 18),
-                label:
-                    Text(exporting ? 'Exporting…' : 'Export trimmed video'),
+                label: Text(exporting ? 'Exporting…' : 'Export video'),
               ),
             ),
           ],

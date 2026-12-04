@@ -250,6 +250,21 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
             return
         }
 
+        // Multi-clip export (a timeline of clips, each a range of
+        // its own source file, concatenated) is part of the
+        // ExportConfig contract and the Android build honours it
+        // (Media3 sequence of per-source items). This iOS pipeline
+        // renders a single pass over one asset, so refuse rather
+        // than silently export only the first clip. (The app only
+        // sends `clips` for real edits; an untouched single clip
+        // still exports through the plain path above.)
+        if args["clips"] != nil {
+            fail("clips_not_supported",
+                 "Multi-clip export is not connected in the iOS build; " +
+                 "export an untouched single clip or use Android.")
+            return
+        }
+
         _ = stringValue(profile["id"]) // profile id: read per the contract
         let targetWidth = intValue(profile["width"]) ?? 0
         let targetHeight = intValue(profile["height"]) ?? 0

@@ -102,5 +102,32 @@ List<ExportIssue> validateExportConfig(ExportConfig c) {
       previousEnd = segment.end;
     }
   }
+  final List<ExportClip>? clips = c.clips;
+  if (clips != null) {
+    if (clips.isEmpty) {
+      error('invalid_clips', 'Clips must not be empty when provided.');
+    }
+    if (c.trimStart != null || c.trimEnd != null || segments != null) {
+      error(
+        'invalid_clips',
+        'Provide either a trim range, segments, or clips, not a mix.',
+      );
+    }
+    // Structural checks only, as with segments: ranges are checked
+    // against each source's real duration by the caller and the
+    // native side. Clips need NOT be ordered against each other —
+    // each range lives in its own source file.
+    for (final ExportClip clip in clips) {
+      if (clip.sourcePath.trim().isEmpty) {
+        error('invalid_clips', 'Every clip needs a source path.');
+      }
+      if (clip.start < Duration.zero) {
+        error('invalid_clips', 'Clip start must not be negative.');
+      }
+      if (clip.end <= clip.start) {
+        error('invalid_clips', 'Clip end must be after clip start.');
+      }
+    }
+  }
   return out;
 }

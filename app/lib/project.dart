@@ -27,12 +27,105 @@ class ClipSegment {
   }
 }
 
+/// One clip on the V1 timeline (multi-clip round): the half-open
+/// range [startMs, endMs) of its OWN source file. A project's V1
+/// track is a list of these, played back to back in order — the
+/// exported file is their concatenation. Clips may come from
+/// different source files; each carries its own in/out points.
+class TimelineClip {
+  const TimelineClip({
+    required this.sourcePath,
+    required this.startMs,
+    required this.endMs,
+  });
+
+  factory TimelineClip.fromJson(Map<String, dynamic> json) {
+    return TimelineClip(
+      sourcePath: json['sourcePath'] as String? ?? '',
+      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+      endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final String sourcePath;
+  final int startMs;
+  final int endMs;
+
+  int get durationMs => endMs - startMs;
+
+  TimelineClip copyWith({String? sourcePath, int? startMs, int? endMs}) {
+    return TimelineClip(
+      sourcePath: sourcePath ?? this.sourcePath,
+      startMs: startMs ?? this.startMs,
+      endMs: endMs ?? this.endMs,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'sourcePath': sourcePath,
+      'startMs': startMs,
+      'endMs': endMs,
+    };
+  }
+}
+
+/// One clip on an extra track (V2 overlay video, A2 extra audio):
+/// a window of a source file placed at an absolute position on the
+/// EDIT timeline. [startOffsetMs] is where the clip begins on the
+/// edit's clock; it plays the source range starting at [sourceInMs]
+/// for [durationMs]. Unlike V1 clips these tracks may have gaps
+/// (and overlaps are the user's business — later clips win the
+/// preview, and neither track is exported yet; see the editor).
+class OverlayClip {
+  const OverlayClip({
+    required this.sourcePath,
+    required this.startOffsetMs,
+    required this.durationMs,
+    required this.sourceInMs,
+  });
+
+  factory OverlayClip.fromJson(Map<String, dynamic> json) {
+    return OverlayClip(
+      sourcePath: json['sourcePath'] as String? ?? '',
+      startOffsetMs: (json['startOffsetMs'] as num?)?.toInt() ?? 0,
+      durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
+      sourceInMs: (json['sourceInMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final String sourcePath;
+
+  /// Where the clip starts on the edit timeline (edit clock).
+  final int startOffsetMs;
+
+  /// How long the clip plays on the edit timeline.
+  final int durationMs;
+
+  /// Where playback starts inside the source file.
+  final int sourceInMs;
+
+  /// Where the clip ends on the edit timeline (exclusive).
+  int get endOffsetMs => startOffsetMs + durationMs;
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'sourcePath': sourcePath,
+      'startOffsetMs': startOffsetMs,
+      'durationMs': durationMs,
+      'sourceInMs': sourceInMs,
+    };
+  }
+}
+
 /// A single Vydra project (M2 slice 1).
 ///
-/// Deliberately minimal: a name, a creation time, a kind, and the path
-/// of the one imported source media file (null until the user imports).
-/// The timeline model lands in later M2 slices; this is the persistence
-/// spine they will hang off.
+/// Deliberately minimal at the spine: a name, a creation time, a
+/// kind, and the imported media. The cut model hangs off it: first
+/// a persisted trim range, then kept segments of one source, and
+/// since the multi-clip round a list of [TimelineClip]s (each a
+/// range of its own source) plus optional V2/A2 extra tracks. The
+/// legacy fields stay readable forever — see [clips].
 class Project {
   Project({
     required this.id,
@@ -44,10 +137,18 @@ class Project {
     this.trimEndMs,
     this.segments,
     this.muted = false,
+    this.clips,
+    this.hasV2 = false,
+    this.hasA2 = false,
+    this.v2Clips,
+    this.a2Clips,
   });
 
   factory Project.fromJson(Map<String, dynamic> json) {
     final List<dynamic>? rawSegments = json['segments'] as List<dynamic>?;
+    final List<dynamic>? rawClips = json['clips'] as List<dynamic>?;
+    final List<dynamic>? rawV2 = json['v2Clips'] as List<dynamic>?;
+    final List<dynamic>? rawA2 = json['a2Clips'] as List<dynamic>?;
     return Project(
       id: json['id'] as String,
       name: json['name'] as String,
@@ -70,6 +171,31 @@ class Project {
       // Projects saved before mute existed have no 'muted' key:
       // they load unmuted.
       muted: json['muted'] as bool? ?? false,
+      // The multi-clip V1 model. Null means the project predates
+      // it: the editor migrates the legacy trim/segments form into
+      // clips on load (losslessly — every kept segment becomes one
+      // clip of the same source) and persists the new form. The
+      // legacy keys keep being READ forever; they are only written
+      // while a project has not been migrated yet.
+      clips: rawClips
+          ?.map(
+            (dynamic e) => TimelineClip.fromJson(e as Map<String, dynamic>),
+          )
+          .toList(),
+      // Extra tracks (V2 overlay / A2 extra audio). Projects saved
+      // before tracks existed have neither key: no extra tracks.
+      hasV2: json['hasV2'] as bool? ?? false,
+      hasA2: json['hasA2'] as bool? ?? false,
+      v2Clips: rawV2
+          ?.map(
+            (dynamic e) => OverlayClip.fromJson(e as Map<String, dynamic>),
+          )
+          .toList(),
+      a2Clips: rawA2
+          ?.map(
+            (dynamic e) => OverlayClip.fromJson(e as Map<String, dynamic>),
+          )
+          .toList(),
     );
   }
 
@@ -106,6 +232,29 @@ class Project {
   /// rendered file carries no audio either.
   bool muted;
 
+  /// The V1 timeline: an ordered list of clips, each a range of
+  /// its own source file, played back to back. This is THE cut
+  /// model since the multi-clip round. Null only on projects that
+  /// have not been opened since (the editor migrates the legacy
+  /// trim/segments form into this on load, then keeps it non-null).
+  /// For video projects, [sourceVideoPath] mirrors the first
+  /// clip's source (the header/status line and the export profile
+  /// read it); it is kept in sync by the editor on every persist.
+  List<TimelineClip>? clips;
+
+  /// Whether the project carries the extra tracks: V2 (overlay
+  /// video, stacked above V1) and A2 (extra audio, under A1).
+  /// Added from the timeline's + Track menu; an empty track can be
+  /// removed again by long-pressing its lane header.
+  bool hasV2;
+  bool hasA2;
+
+  /// The overlay clips on V2 / the extra-audio clips on A2, in
+  /// the order they were added. Null and empty both mean "no
+  /// clips on that track".
+  List<OverlayClip>? v2Clips;
+  List<OverlayClip>? a2Clips;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -117,6 +266,11 @@ class Project {
       'trimEndMs': trimEndMs,
       'segments': segments?.map((ClipSegment s) => s.toJson()).toList(),
       'muted': muted,
+      'clips': clips?.map((TimelineClip c) => c.toJson()).toList(),
+      'hasV2': hasV2,
+      'hasA2': hasA2,
+      'v2Clips': v2Clips?.map((OverlayClip c) => c.toJson()).toList(),
+      'a2Clips': a2Clips?.map((OverlayClip c) => c.toJson()).toList(),
     };
   }
 }

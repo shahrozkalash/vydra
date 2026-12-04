@@ -206,6 +206,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val trimEndMs = args.long("trimEndMs")
         val muteAudio = args.bool("muteAudio", false)
         val segmentsArg = args["segments"] as? List<*>
+        val clipsArg = args["clips"] as? List<*>
 
         if (inputPath.isNullOrBlank() || !File(inputPath).exists()) {
             result.error("input_missing", "Input file does not exist: $inputPath", null)
@@ -376,6 +377,72 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             }
             segments = parsed
         }
+        // Multi-clip export: a list of clips, each a kept range of
+        // its OWN source file, rendered as one EditedMediaItem per
+        // clip inside a single EditedMediaItemSequence, which
+        // Media3 concatenates into the one output file. This is the
+        // segments shape generalised across sources. Mutually
+        // exclusive with the trim range and with segments.
+        var clips: List<Triple<String, Long, Long>>? = null
+        if (clipsArg != null) {
+            if (trimStartMs != null || trimEndMs != null || segments != null) {
+                result.error(
+                    "invalid_clips",
+                    "Provide either trimStartMs/trimEndMs, segments, or clips, not a mix.",
+                    null
+                )
+                return
+            }
+            if (clipsArg.isEmpty()) {
+                result.error(
+                    "invalid_clips",
+                    "Clips must not be empty when provided.",
+                    null
+                )
+                return
+            }
+            val parsedClips = mutableListOf<Triple<String, Long, Long>>()
+            for (entry in clipsArg) {
+                val map = entry as? Map<*, *>
+                val clipPath = map?.str("sourcePath")
+                val startMs = map?.long("startMs")
+                val endMs = map?.long("endMs")
+                if (clipPath.isNullOrBlank() || startMs == null || endMs == null) {
+                    result.error(
+                        "invalid_clips",
+                        "Every clip needs sourcePath, startMs and endMs.",
+                        null
+                    )
+                    return
+                }
+                if (!File(clipPath).exists()) {
+                    result.error(
+                        "input_missing",
+                        "Clip source file does not exist: $clipPath",
+                        null
+                    )
+                    return
+                }
+                if (startMs < 0) {
+                    result.error(
+                        "invalid_clips",
+                        "Clip start must not be negative.",
+                        null
+                    )
+                    return
+                }
+                if (endMs <= startMs) {
+                    result.error(
+                        "invalid_clips",
+                        "Clip end must be after clip start.",
+                        null
+                    )
+                    return
+                }
+                parsedClips.add(Triple(clipPath, startMs, endMs))
+            }
+            clips = parsedClips
+        }
 
         val videoMime = when (videoCodec) {
             "h264" -> MimeTypes.VIDEO_H264
@@ -419,12 +486,19 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val presentation = Presentation.createForWidthAndHeight(
             width, height, Presentation.LAYOUT_SCALE_TO_FIT
         )
-        // One edited item per kept range of the source. A range is a
+        // One edited item per kept range of a source. A range is a
         // clipping configuration on the source item; Media3 renders
-        // only the [startMs, endMs] window of each item.
-        fun editedItemFor(startMs: Long?, endMs: Long?): EditedMediaItem {
+        // only the [startMs, endMs] window of each item. The source
+        // is a parameter because a clips export draws each item
+        // from a different file; the trim/segments paths pass the
+        // one inputPath for every item.
+        fun editedItemFor(
+            sourcePath: String,
+            startMs: Long?,
+            endMs: Long?
+        ): EditedMediaItem {
             val mediaItemBuilder = androidx.media3.common.MediaItem.Builder()
-                .setUri(Uri.fromFile(File(inputPath)))
+                .setUri(Uri.fromFile(File(sourcePath)))
             if (startMs != null || endMs != null) {
                 val clipping =
                     androidx.media3.common.MediaItem.ClippingConfiguration.Builder()
@@ -442,11 +516,16 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 .setEffects(Effects(emptyList(), listOf(presentation)))
                 .build()
         }
-        // Segmented export builds one item per segment; a plain or
-        // trimmed export is the single-item case of the same shape.
+        // A clips export builds one item per clip (each from its
+        // own source); a segmented export builds one per segment
+        // of the one input; a plain or trimmed export is the
+        // single-item case of the same shape.
         val editedItems: List<EditedMediaItem> =
-            segments?.map { (startMs, endMs) -> editedItemFor(startMs, endMs) }
-                ?: listOf(editedItemFor(trimStartMs, trimEndMs))
+            clips?.map { (path, startMs, endMs) -> editedItemFor(path, startMs, endMs) }
+                ?: segments?.map { (startMs, endMs) ->
+                    editedItemFor(inputPath, startMs, endMs)
+                }
+                ?: listOf(editedItemFor(inputPath, trimStartMs, trimEndMs))
         val editedItem = editedItems.first()
 
         val encoderFactory = DefaultEncoderFactory.Builder(appContext)
@@ -523,10 +602,11 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         job.progressRunnable = poller
         mainHandler.post(poller)
 
-        if (segments != null) {
+        if (segments != null || clips != null) {
             // Concatenation: Media3 renders the sequence's items back
             // to back into the single output file, so the kept parts
-            // join seamlessly and the gaps between them never render.
+            // (or the timeline's clips) join seamlessly and anything
+            // outside them never renders.
             val compositionBuilder =
                 Composition.Builder(EditedMediaItemSequence(editedItems))
             if (wantsHdr) {

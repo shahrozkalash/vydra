@@ -18,6 +18,31 @@ class ExportSegment {
   };
 }
 
+/// One clip of a multi-clip export: the half-open range
+/// [start, end) of its OWN source file. A clips export renders one
+/// clipped item per clip — each from its own source — and
+/// concatenates them into the single output file, in list order.
+/// This generalises [ExportSegment] (which is confined to ranges
+/// of the one [ExportConfig.inputPath]) to timelines assembled
+/// from several source files.
+class ExportClip {
+  const ExportClip({
+    required this.sourcePath,
+    required this.start,
+    required this.end,
+  });
+
+  final String sourcePath;
+  final Duration start;
+  final Duration end;
+
+  Map<String, Object?> toMap() => {
+    'sourcePath': sourcePath,
+    'startMs': start.inMilliseconds,
+    'endMs': end.inMilliseconds,
+  };
+}
+
 enum VideoCodec { h264, hevc, proRes, vp9, av1, hevcWithAlpha }
 enum AudioCodec { aac, pcm, opus }
 enum DynamicRange { sdr, hdr10, hlg }
@@ -42,6 +67,7 @@ class ExportConfig {
     this.trimEnd,
     this.segments,
     this.muteAudio = false,
+    this.clips,
   });
 
   final String inputPath;
@@ -86,6 +112,19 @@ class ExportConfig {
   /// being off silences the export.
   final bool muteAudio;
 
+  /// The multi-clip timeline for the export: one [ExportClip] per
+  /// timeline clip, each a range of its own source file. When set
+  /// (and non-empty), the native side renders one clipped item per
+  /// clip and concatenates them into the single output file.
+  /// Mutually exclusive with [trimStart]/[trimEnd] and [segments] —
+  /// those describe ranges of the one [inputPath], while clips
+  /// carry their sources with them. [inputPath] is still required
+  /// (validation and older pipelines read it); callers set it to
+  /// the first clip's source. Android (Media3) honours clips; the
+  /// iOS build refuses them with a typed `clips_not_supported`
+  /// error, the same posture it takes for [segments].
+  final List<ExportClip>? clips;
+
   int get frameRate => customFrameRate ?? profile.frameRate;
   int get videoBitrate => customVideoBitrate ?? profile.videoBitrate;
 
@@ -111,5 +150,6 @@ class ExportConfig {
     if (segments != null)
       'segments': segments!.map((s) => s.toMap()).toList(),
     if (muteAudio) 'muteAudio': true,
+    if (clips != null) 'clips': clips!.map((c) => c.toMap()).toList(),
   };
 }
