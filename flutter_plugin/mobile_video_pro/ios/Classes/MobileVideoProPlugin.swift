@@ -222,6 +222,17 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
         let watermarkMap = args["watermark"] as? [String: Any]
         let metadata = args["metadata"] as? [String: Any] ?? [:]
 
+        // Trim keys are part of the ExportConfig contract and the Android
+        // build honours them (Media3 clipping). This iOS reader/writer
+        // pipeline cannot apply a trim range yet, so refuse rather than
+        // silently export the untrimmed file.
+        if args["trimStartMs"] != nil || args["trimEndMs"] != nil {
+            fail("trim_not_supported",
+                 "Trimmed export is not connected in the iOS build; " +
+                 "export without a trim range or use Android.")
+            return
+        }
+
         _ = stringValue(profile["id"]) // profile id: read per the contract
         let targetWidth = intValue(profile["width"]) ?? 0
         let targetHeight = intValue(profile["height"]) ?? 0
