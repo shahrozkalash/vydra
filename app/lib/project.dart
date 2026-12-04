@@ -451,6 +451,7 @@ class Project {
     this.a2Clips,
     this.vTracks,
     this.aTracks,
+    this.aTrackMuted = const <bool>[],
     this.filmstripColor = false,
     this.texts = const <TextItem>[],
     this.exportPreset = 'source',
@@ -555,6 +556,15 @@ class Project {
       aTracks:
           _parseTracks(json['aTracks']) ??
           _migrateLegacyTrack(json['hasA2'] as bool? ?? false, rawA2),
+      // Per-track mute for the extra audio tracks, parallel to
+      // aTracks (index 0 is A2's mute, …). Projects saved before
+      // per-track mute existed have no key: every track is live.
+      // The list is stored as saved; the editor fits it to the
+      // track count on load (missing entries are live).
+      aTrackMuted: (json['aTrackMuted'] as List<dynamic>?)
+              ?.map((dynamic e) => e as bool)
+              .toList() ??
+          const <bool>[],
       // Projects saved before the filmstrip existed have no key:
       // they load with the metallic black-and-white panel.
       filmstripColor: json['filmstripColor'] as bool? ?? false,
@@ -648,6 +658,17 @@ class Project {
   List<List<OverlayClip>>? vTracks;
   List<List<OverlayClip>>? aTracks;
 
+  /// Per-extra-audio-track mute flags, parallel to [aTracks]
+  /// (index 0 mutes A2, index 1 A3, …): a muted track is silent
+  /// in the preview and left out of exports entirely. A1's mute
+  /// is the separate project-wide [muted] flag above — A1 IS
+  /// V1's audio, while these tracks are independent layers. The
+  /// video tracks have no mute: overlay clips carry no audio in
+  /// the preview or in exports. The editor keeps this list the
+  /// same length as [aTracks]; a shorter saved list reads as
+  /// "live" for the missing entries.
+  List<bool> aTrackMuted;
+
   /// The V1 filmstrip's colour mode: false (the default) shows
   /// the extracted frames in metallic black and white — Vydra's
   /// chrome identity — and true shows them in normal colour. The
@@ -701,6 +722,7 @@ class Project {
                 track.map((OverlayClip c) => c.toJson()).toList(),
           )
           .toList(),
+      'aTrackMuted': aTrackMuted,
       'filmstripColor': filmstripColor,
       'texts': texts.map((TextItem t) => t.toJson()).toList(),
       'exportPreset': exportPreset,
