@@ -28,6 +28,7 @@ class ExportProfile {
     AudioCodec audioCodec = AudioCodec.aac,
     Duration? trimStart,
     Duration? trimEnd,
+    List<ExportSegment>? segments,
   }) => ExportConfig(
     inputPath: inputPath,
     outputPath: outputPath,
@@ -36,6 +37,7 @@ class ExportProfile {
     audioCodec: audioCodec,
     trimStart: trimStart,
     trimEnd: trimEnd,
+    segments: segments,
   );
 }
 
