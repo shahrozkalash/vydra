@@ -26,12 +26,16 @@ class ExportProfile {
     required String outputPath,
     VideoCodec videoCodec = VideoCodec.h264,
     AudioCodec audioCodec = AudioCodec.aac,
+    Duration? trimStart,
+    Duration? trimEnd,
   }) => ExportConfig(
     inputPath: inputPath,
     outputPath: outputPath,
     profile: this,
     videoCodec: videoCodec,
     audioCodec: audioCodec,
+    trimStart: trimStart,
+    trimEnd: trimEnd,
   );
 }
 
