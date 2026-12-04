@@ -465,11 +465,14 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 AVVideoCodecKey: AVVideoCodecType.hevc,
                 AVVideoWidthKey: targetWidth,
                 AVVideoHeightKey: targetHeight,
+                // Color tags belong at the top level of the writer
+                // settings; nested inside the compression properties
+                // they are ignored and HDR output would be mistagged.
+                AVVideoColorPropertiesKey: colorProperties,
                 AVVideoCompressionPropertiesKey: [
                     AVVideoAverageBitRateKey: videoBitrate,
                     AVVideoProfileLevelKey: AVVideoProfileLevelH265Main10AutoLevel,
                     AVVideoExpectedSourceFrameRateKey: frameRate,
-                    AVVideoColorPropertiesKey: colorProperties,
                 ] as [String: Any],
             ]
         } else {
