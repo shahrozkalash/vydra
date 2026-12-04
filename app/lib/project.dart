@@ -459,8 +459,12 @@ class EditClip {
   /// and a reverse applied after a pre-render embodies the
   /// pre-render (applying reverse clears the pre-render, which
   /// the reversed file now contains). [preRenderKind] is
-  /// 'motionBlur' or 'stabilize'; [preRenderParam] is the motion
-  /// blur shutter 0..100 (unused for stabilize). Trimming or
+  /// 'motionBlur', 'stabilize', 'follow' (Auto Follow reframe)
+  /// or 'cutout' (Finder cutout); [preRenderParam] is the motion
+  /// blur shutter 0..100 for motionBlur, the follow aspect code
+  /// (916 = 9:16, 11 = 1:1, 169 = 16:9) for follow, and the
+  /// background colour ARGB for a subject-mode cutout (0 for a
+  /// background-mode cutout); unused for stabilize. Trimming or
   /// splitting the clip clears the pre-render, exactly like
   /// reverse: the derived file no longer matches the range.
   final String? preRenderPath;
@@ -688,6 +692,8 @@ class OverlayClip {
     this.audioRenderPath,
     this.audioRenderKind,
     this.audioRenderSignature,
+    this.keyColorArgb,
+    this.keyTolerance = 50,
   });
 
   factory OverlayClip.fromJson(Map<String, dynamic> json) {
@@ -703,6 +709,10 @@ class OverlayClip {
       audioRenderPath: json['audioRenderPath'] as String?,
       audioRenderKind: json['audioRenderKind'] as String?,
       audioRenderSignature: json['audioRenderSignature'] as String?,
+      // Projects saved before Chroma Key existed have no key:
+      // the entry is not keyed.
+      keyColorArgb: (json['keyColorArgb'] as num?)?.toInt(),
+      keyTolerance: (json['keyTolerance'] as num?)?.toInt() ?? 50,
     );
   }
 
@@ -751,6 +761,14 @@ class OverlayClip {
   String audioRenderKey(bool normalizeAudio) =>
       '${audio.signature}|norm=$normalizeAudio';
 
+  /// The chroma key colour (ARGB) keyed out of this entry's
+  /// frames in the export's composite pass, or null when keying
+  /// is off. [keyTolerance] 0..100 widens the colour-distance
+  /// band that fades to transparent (a soft edge, mirroring
+  /// video_tools_4.py's chromakey similarity/blend pair).
+  final int? keyColorArgb;
+  final int keyTolerance;
+
   /// The file the preview/export read this entry's audio from.
   String get effectiveAudioPath => audioRenderPath ?? sourcePath;
 
@@ -768,6 +786,9 @@ class OverlayClip {
     String? audioRenderKind,
     String? audioRenderSignature,
     bool clearAudioRender = false,
+    int? keyColorArgb,
+    int? keyTolerance,
+    bool clearKey = false,
   }) {
     return OverlayClip(
       sourcePath: sourcePath ?? this.sourcePath,
@@ -785,6 +806,8 @@ class OverlayClip {
       audioRenderSignature: clearAudioRender
           ? null
           : (audioRenderSignature ?? this.audioRenderSignature),
+      keyColorArgb: clearKey ? null : (keyColorArgb ?? this.keyColorArgb),
+      keyTolerance: keyTolerance ?? this.keyTolerance,
     );
   }
 
@@ -796,6 +819,10 @@ class OverlayClip {
       'sourceInMs': sourceInMs,
       // Written only while the entry is muted, like EditClip's.
       if (muted) 'muted': true,
+      // The chroma key is written only while keying is on.
+      if (keyColorArgb != null) 'keyColorArgb': keyColorArgb,
+      if (keyColorArgb != null && keyTolerance != 50)
+        'keyTolerance': keyTolerance,
     }..addAll(_audioJsonExtras());
   }
 
@@ -810,6 +837,456 @@ class OverlayClip {
       }
     }
     return m;
+  }
+}
+
+/// The entrance/exit animation presets the Animation tool
+/// offers, ported from animation_tools.py's entrance styles
+/// (fade / slide_up and family) onto the bounded preset list
+/// the app ships. 'none' is the absence of animation.
+const List<String> kAnimPresets = <String>[
+  'none', 'fadeIn', 'slideUp', 'slideDown', 'slideLeft',
+  'slideRight', 'scaleIn', 'spinIn', 'bounce', 'fadeOut',
+];
+
+/// One overlay's animation: a [preset] from [kAnimPresets]
+/// played over [durationMs] at the START of the overlay's
+/// window (at the END for fadeOut). The duration is bounded to
+/// the window when evaluated. The default (preset 'none') is
+/// written to JSON only while a real preset is set.
+class AnimSpec {
+  const AnimSpec({this.preset = 'none', this.durationMs = 600});
+
+  factory AnimSpec.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const AnimSpec();
+    final String preset = json['preset'] as String? ?? 'none';
+    return AnimSpec(
+      preset: kAnimPresets.contains(preset) ? preset : 'none',
+      durationMs: (json['durationMs'] as num?)?.toInt() ?? 600,
+    );
+  }
+
+  final String preset;
+  final int durationMs;
+
+  bool get isNone => preset == 'none';
+
+  AnimSpec copyWith({String? preset, int? durationMs}) {
+    return AnimSpec(
+      preset: preset ?? this.preset,
+      durationMs: durationMs ?? this.durationMs,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{'preset': preset, 'durationMs': durationMs};
+  }
+}
+
+/// The evaluated effect of an [AnimSpec] at one instant: an
+/// opacity multiplier, a centre offset in FRAME fractions, a
+/// scale multiplier and a rotation offset in degrees. The
+/// preview, the GL composite pass and the Media3 text stepper
+/// all evaluate the SAME spec (this function is the Dart copy;
+/// NativeMedia.kt and MobileVideoProPlugin.kt carry mirrors —
+/// keep the three in step).
+class AnimFrame {
+  const AnimFrame({
+    this.opacityMul = 1,
+    this.dx = 0,
+    this.dy = 0,
+    this.scaleMul = 1,
+    this.rotationDegAdd = 0,
+  });
+
+  final double opacityMul;
+  final double dx;
+  final double dy;
+  final double scaleMul;
+  final double rotationDegAdd;
+}
+
+/// animation_tools.py's ease_out: 1 − (1−t)³, t clamped.
+double _animEaseOut(double t) {
+  final double c = t.clamp(0.0, 1.0).toDouble();
+  return 1 - (1 - c) * (1 - c) * (1 - c);
+}
+
+/// The standard easeOutBounce curve (four parabolic segments).
+double _animEaseOutBounce(double t) {
+  final double x = t.clamp(0.0, 1.0).toDouble();
+  const double n1 = 7.5625;
+  const double d1 = 2.75;
+  if (x < 1 / d1) return n1 * x * x;
+  if (x < 2 / d1) {
+    final double u = x - 1.5 / d1;
+    return n1 * u * u + 0.75;
+  }
+  if (x < 2.5 / d1) {
+    final double u = x - 2.25 / d1;
+    return n1 * u * u + 0.9375;
+  }
+  final double u = x - 2.625 / d1;
+  return n1 * u * u + 0.984375;
+}
+
+/// Evaluates [anim] at EDIT time [tMs] for an overlay whose
+/// window is [startMs, endMs). Entrances ramp over the first
+/// durationMs of the window; fadeOut ramps over the LAST
+/// durationMs. Outside the ramp the identity frame holds.
+AnimFrame evaluateAnim(AnimSpec anim, int tMs, int startMs, int endMs) {
+  if (anim.isNone || anim.durationMs <= 0 || endMs <= startMs) {
+    return const AnimFrame();
+  }
+  final int window = endMs - startMs;
+  final int dur = anim.durationMs < window ? anim.durationMs : window;
+  if (anim.preset == 'fadeOut') {
+    final double raw = (endMs - tMs) / dur;
+    return AnimFrame(opacityMul: _animEaseOut(raw));
+  }
+  final double raw = (tMs - startMs) / dur;
+  final double e = _animEaseOut(raw);
+  switch (anim.preset) {
+    case 'fadeIn':
+      return AnimFrame(opacityMul: e);
+    case 'slideUp':
+      return AnimFrame(dy: (1 - e) * 0.25);
+    case 'slideDown':
+      return AnimFrame(dy: -(1 - e) * 0.25);
+    case 'slideLeft':
+      return AnimFrame(dx: (1 - e) * 0.25);
+    case 'slideRight':
+      return AnimFrame(dx: -(1 - e) * 0.25);
+    case 'scaleIn':
+      return AnimFrame(scaleMul: 0.5 + 0.5 * e);
+    case 'spinIn':
+      return AnimFrame(
+        rotationDegAdd: (1 - e) * 180,
+        scaleMul: 0.6 + 0.4 * e,
+      );
+    case 'bounce':
+      return AnimFrame(scaleMul: 0.3 + 0.7 * _animEaseOutBounce(raw));
+    default:
+      return const AnimFrame();
+  }
+}
+
+/// One still-image overlay on the edit (the Overlays tool,
+/// overlay_tools.py's image overlays): the image at
+/// [sourcePath] shown while the EDIT clock is inside
+/// [startMs, endMs), centred at ([x], [y]) frame fractions,
+/// [scale] wide as a fraction of the frame WIDTH (its height
+/// follows the image's own aspect), rotated [rotationDeg]
+/// degrees clockwise, at [opacity] 0..1. [anim] is its
+/// entrance/exit animation; [keyColorArgb] / [keyTolerance] its
+/// chroma key (null = off); [trackId] the id of the
+/// [TrackedPoint] it follows, when attached.
+class ImageOverlay {
+  const ImageOverlay({
+    required this.id,
+    required this.sourcePath,
+    required this.startMs,
+    required this.endMs,
+    this.x = 0.5,
+    this.y = 0.5,
+    this.scale = 0.35,
+    this.rotationDeg = 0,
+    this.opacity = 1,
+    this.anim = const AnimSpec(),
+    this.keyColorArgb,
+    this.keyTolerance = 50,
+    this.trackId,
+  });
+
+  factory ImageOverlay.fromJson(Map<String, dynamic> json) {
+    return ImageOverlay(
+      id: json['id'] as String? ?? '',
+      sourcePath: json['sourcePath'] as String? ?? '',
+      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+      endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+      x: (json['x'] as num?)?.toDouble() ?? 0.5,
+      y: (json['y'] as num?)?.toDouble() ?? 0.5,
+      scale: (json['scale'] as num?)?.toDouble() ?? 0.35,
+      rotationDeg: (json['rotationDeg'] as num?)?.toDouble() ?? 0,
+      opacity: (json['opacity'] as num?)?.toDouble() ?? 1,
+      anim: AnimSpec.fromJson(json['anim'] as Map<String, dynamic>?),
+      keyColorArgb: (json['keyColorArgb'] as num?)?.toInt(),
+      keyTolerance: (json['keyTolerance'] as num?)?.toInt() ?? 50,
+      trackId: json['trackId'] as String?,
+    );
+  }
+
+  final String id;
+  final String sourcePath;
+  final int startMs;
+  final int endMs;
+  final double x;
+  final double y;
+  final double scale;
+  final double rotationDeg;
+  final double opacity;
+  final AnimSpec anim;
+  final int? keyColorArgb;
+  final int keyTolerance;
+  final String? trackId;
+
+  ImageOverlay copyWith({
+    String? sourcePath,
+    int? startMs,
+    int? endMs,
+    double? x,
+    double? y,
+    double? scale,
+    double? rotationDeg,
+    double? opacity,
+    AnimSpec? anim,
+    int? keyColorArgb,
+    int? keyTolerance,
+    bool clearKey = false,
+    String? trackId,
+    bool clearTrack = false,
+  }) {
+    return ImageOverlay(
+      id: id,
+      sourcePath: sourcePath ?? this.sourcePath,
+      startMs: startMs ?? this.startMs,
+      endMs: endMs ?? this.endMs,
+      x: x ?? this.x,
+      y: y ?? this.y,
+      scale: scale ?? this.scale,
+      rotationDeg: rotationDeg ?? this.rotationDeg,
+      opacity: opacity ?? this.opacity,
+      anim: anim ?? this.anim,
+      keyColorArgb: clearKey ? null : (keyColorArgb ?? this.keyColorArgb),
+      keyTolerance: keyTolerance ?? this.keyTolerance,
+      trackId: clearTrack ? null : (trackId ?? this.trackId),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'sourcePath': sourcePath,
+      'startMs': startMs,
+      'endMs': endMs,
+      'x': x,
+      'y': y,
+      'scale': scale,
+      if (rotationDeg != 0) 'rotationDeg': rotationDeg,
+      if (opacity != 1) 'opacity': opacity,
+      if (!anim.isNone) 'anim': anim.toJson(),
+      if (keyColorArgb != null) 'keyColorArgb': keyColorArgb,
+      if (keyColorArgb != null && keyTolerance != 50)
+        'keyTolerance': keyTolerance,
+      if (trackId != null) 'trackId': trackId,
+    };
+  }
+}
+
+/// One procedural particle layer (the Particles tool,
+/// particle_effects.py's deterministic seeded systems): a
+/// [preset] ('dust', 'sparkles' or 'snow') over the EDIT-clock
+/// window [startMs, endMs) at [intensity] 0..100 (the layer's
+/// particle count and opacity scale with it). The export
+/// renders the particles in the composite pass with a fixed
+/// seed; the stage preview is a lighter approximation of the
+/// same family.
+class ParticleLayer {
+  const ParticleLayer({
+    required this.id,
+    required this.preset,
+    required this.startMs,
+    required this.endMs,
+    this.intensity = 60,
+  });
+
+  factory ParticleLayer.fromJson(Map<String, dynamic> json) {
+    return ParticleLayer(
+      id: json['id'] as String? ?? '',
+      preset: json['preset'] as String? ?? 'dust',
+      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+      endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+      intensity: (json['intensity'] as num?)?.toInt() ?? 60,
+    );
+  }
+
+  final String id;
+  final String preset;
+  final int startMs;
+  final int endMs;
+  final int intensity;
+
+  ParticleLayer copyWith({
+    String? preset,
+    int? startMs,
+    int? endMs,
+    int? intensity,
+  }) {
+    return ParticleLayer(
+      id: id,
+      preset: preset ?? this.preset,
+      startMs: startMs ?? this.startMs,
+      endMs: endMs ?? this.endMs,
+      intensity: intensity ?? this.intensity,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'preset': preset,
+      'startMs': startMs,
+      'endMs': endMs,
+      'intensity': intensity,
+    };
+  }
+}
+
+/// The Split Screen setting: while the partner overlay entry's
+/// window runs, the composite pass draws the base and the
+/// partner centre-cropped into the two halves of the frame —
+/// [layout] 'side' (base left, partner right) or 'top' (base
+/// top, partner bottom). The partner is identified by its
+/// track index plus its start offset and source path (overlay
+/// entries carry no id of their own).
+class SplitScreenSpec {
+  const SplitScreenSpec({
+    required this.layout,
+    required this.trackIndex,
+    required this.entryStartMs,
+    required this.entrySourcePath,
+  });
+
+  factory SplitScreenSpec.fromJson(Map<String, dynamic> json) {
+    return SplitScreenSpec(
+      layout: json['layout'] as String? ?? 'side',
+      trackIndex: (json['trackIndex'] as num?)?.toInt() ?? 0,
+      entryStartMs: (json['entryStartMs'] as num?)?.toInt() ?? 0,
+      entrySourcePath: json['entrySourcePath'] as String? ?? '',
+    );
+  }
+
+  final String layout;
+  final int trackIndex;
+  final int entryStartMs;
+  final String entrySourcePath;
+
+  bool matches(int track, OverlayClip entry) {
+    return track == trackIndex &&
+        entry.startOffsetMs == entryStartMs &&
+        entry.sourcePath == entrySourcePath;
+  }
+
+  SplitScreenSpec copyWith({String? layout}) {
+    return SplitScreenSpec(
+      layout: layout ?? this.layout,
+      trackIndex: trackIndex,
+      entryStartMs: entryStartMs,
+      entrySourcePath: entrySourcePath,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'layout': layout,
+      'trackIndex': trackIndex,
+      'entryStartMs': entryStartMs,
+      'entrySourcePath': entrySourcePath,
+    };
+  }
+}
+
+/// One sample of a [TrackedPoint]'s path: at [tMs] on the
+/// tracked clip's EFFECTIVE clock (0 = the clip's span start)
+/// the tracked point sits ([dx], [dy]) frame fractions away
+/// from where it started.
+class TrackPoint {
+  const TrackPoint({required this.tMs, required this.dx, required this.dy});
+
+  factory TrackPoint.fromJson(Map<String, dynamic> json) {
+    return TrackPoint(
+      tMs: (json['tMs'] as num?)?.toInt() ?? 0,
+      dx: (json['dx'] as num?)?.toDouble() ?? 0,
+      dy: (json['dy'] as num?)?.toDouble() ?? 0,
+    );
+  }
+
+  final int tMs;
+  final double dx;
+  final double dy;
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{'tMs': tMs, 'dx': dx, 'dy': dy};
+  }
+}
+
+/// A 2D point track (the "3D Track" tool's honest core,
+/// camera_track_3d.py's 2D planar fallback): a template around
+/// the tapped point ([pointX], [pointY] frame fractions on the
+/// clip's first frame) followed across one V1 clip's effective
+/// span by the native track pass. [clipSourcePath] +
+/// [clipStartMs] identify the clip it was tracked on (its
+/// source and its range start when tracked). [path] holds the
+/// per-frame offsets; an attached overlay's effective centre is
+/// its authored centre plus the path offset at that time. The
+/// offset at an arbitrary time is the LAST sample at or before
+/// it (the first sample before the path starts).
+class TrackedPoint {
+  const TrackedPoint({
+    required this.id,
+    required this.clipSourcePath,
+    required this.clipStartMs,
+    required this.pointX,
+    required this.pointY,
+    required this.path,
+  });
+
+  factory TrackedPoint.fromJson(Map<String, dynamic> json) {
+    return TrackedPoint(
+      id: json['id'] as String? ?? '',
+      clipSourcePath: json['clipSourcePath'] as String? ?? '',
+      clipStartMs: (json['clipStartMs'] as num?)?.toInt() ?? 0,
+      pointX: (json['pointX'] as num?)?.toDouble() ?? 0.5,
+      pointY: (json['pointY'] as num?)?.toDouble() ?? 0.5,
+      path: (json['path'] as List<dynamic>?)
+              ?.map(
+                (dynamic e) =>
+                    TrackPoint.fromJson(e as Map<String, dynamic>),
+              )
+              .toList() ??
+          const <TrackPoint>[],
+    );
+  }
+
+  final String id;
+  final String clipSourcePath;
+  final int clipStartMs;
+  final double pointX;
+  final double pointY;
+  final List<TrackPoint> path;
+
+  /// The path offset at clip-effective time [tMs].
+  TrackPoint offsetAt(int tMs) {
+    TrackPoint best = const TrackPoint(tMs: 0, dx: 0, dy: 0);
+    for (final TrackPoint p in path) {
+      if (p.tMs <= tMs) {
+        best = p;
+      } else {
+        break;
+      }
+    }
+    return best;
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'clipSourcePath': clipSourcePath,
+      'clipStartMs': clipStartMs,
+      'pointX': pointX,
+      'pointY': pointY,
+      'path': path.map((TrackPoint p) => p.toJson()).toList(),
+    };
   }
 }
 
@@ -831,6 +1308,8 @@ class TextItem {
     required this.size,
     required this.colorArgb,
     required this.bold,
+    this.anim = const AnimSpec(),
+    this.trackId,
   });
 
   factory TextItem.fromJson(Map<String, dynamic> json) {
@@ -844,6 +1323,10 @@ class TextItem {
       size: (json['size'] as num?)?.toDouble() ?? 1.0,
       colorArgb: (json['colorArgb'] as num?)?.toInt() ?? 0xFFFFFFFF,
       bold: json['bold'] as bool? ?? false,
+      // Projects saved before the Animation tool existed have
+      // no 'anim' key: no animation.
+      anim: AnimSpec.fromJson(json['anim'] as Map<String, dynamic>?),
+      trackId: json['trackId'] as String?,
     );
   }
 
@@ -857,6 +1340,16 @@ class TextItem {
   final int colorArgb;
   final bool bold;
 
+  /// This text's entrance/exit animation (the Animation tool).
+  /// In export the Media3 pass renders it STEPPED (the text is
+  /// re-emitted at bounded steps across the ramp); the stage
+  /// preview evaluates it smoothly.
+  final AnimSpec anim;
+
+  /// The id of the [TrackedPoint] this text follows, when
+  /// attached from the 3D Track panel; null = static position.
+  final String? trackId;
+
   TextItem copyWith({
     String? text,
     int? startMs,
@@ -866,6 +1359,9 @@ class TextItem {
     double? size,
     int? colorArgb,
     bool? bold,
+    AnimSpec? anim,
+    String? trackId,
+    bool clearTrack = false,
   }) {
     return TextItem(
       id: id,
@@ -877,6 +1373,8 @@ class TextItem {
       size: size ?? this.size,
       colorArgb: colorArgb ?? this.colorArgb,
       bold: bold ?? this.bold,
+      anim: anim ?? this.anim,
+      trackId: clearTrack ? null : (trackId ?? this.trackId),
     );
   }
 
@@ -891,6 +1389,8 @@ class TextItem {
       'size': size,
       'colorArgb': colorArgb,
       'bold': bold,
+      if (!anim.isNone) 'anim': anim.toJson(),
+      if (trackId != null) 'trackId': trackId,
     };
   }
 }
@@ -1406,6 +1906,10 @@ class Project {
     this.normalizeAudio = false,
     this.beatGrid,
     this.snapToBeat = false,
+    this.imageOverlays = const <ImageOverlay>[],
+    this.particles = const <ParticleLayer>[],
+    this.splitScreen,
+    this.trackedPoints = const <TrackedPoint>[],
   });
 
   /// Parses one saved track list (a list of clip lists) for the
@@ -1549,6 +2053,34 @@ class Project {
           ? null
           : BeatGrid.fromJson(json['beat_grid'] as Map<String, dynamic>),
       snapToBeat: json['snapToBeat'] as bool? ?? false,
+      // Projects saved before the Effects & Tracking tab
+      // existed have none of these keys: no image overlays, no
+      // particles, no split screen, no tracked points.
+      imageOverlays: (json['imageOverlays'] as List<dynamic>?)
+              ?.map(
+                (dynamic e) =>
+                    ImageOverlay.fromJson(e as Map<String, dynamic>),
+              )
+              .toList() ??
+          const <ImageOverlay>[],
+      particles: (json['particles'] as List<dynamic>?)
+              ?.map(
+                (dynamic e) =>
+                    ParticleLayer.fromJson(e as Map<String, dynamic>),
+              )
+              .toList() ??
+          const <ParticleLayer>[],
+      splitScreen: json['splitScreen'] == null
+          ? null
+          : SplitScreenSpec.fromJson(
+              json['splitScreen'] as Map<String, dynamic>),
+      trackedPoints: (json['trackedPoints'] as List<dynamic>?)
+              ?.map(
+                (dynamic e) =>
+                    TrackedPoint.fromJson(e as Map<String, dynamic>),
+              )
+              .toList() ??
+          const <TrackedPoint>[],
     );
   }
 
@@ -1681,6 +2213,22 @@ class Project {
   /// within 90 ms (audio_tools.snap_to_beat).
   bool snapToBeat;
 
+  /// The still-image overlays (Effects & Tracking tab), in the
+  /// order they were added — later ones paint over earlier ones
+  /// where they overlap, and all of them paint over the video
+  /// (PiP) overlays, matching the stage's stacking.
+  List<ImageOverlay> imageOverlays;
+
+  /// The procedural particle layers (Effects & Tracking tab).
+  List<ParticleLayer> particles;
+
+  /// The split-screen setting, or null when off. Written to
+  /// JSON only while set.
+  SplitScreenSpec? splitScreen;
+
+  /// The 2D point tracks (Effects & Tracking tab).
+  List<TrackedPoint> trackedPoints;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -1718,6 +2266,15 @@ class Project {
       if (normalizeAudio) 'normalizeAudio': true,
       if (beatGrid != null) 'beat_grid': beatGrid!.toJson(),
       if (snapToBeat) 'snapToBeat': true,
+      if (imageOverlays.isNotEmpty)
+        'imageOverlays':
+            imageOverlays.map((ImageOverlay o) => o.toJson()).toList(),
+      if (particles.isNotEmpty)
+        'particles': particles.map((ParticleLayer p) => p.toJson()).toList(),
+      if (splitScreen != null) 'splitScreen': splitScreen!.toJson(),
+      if (trackedPoints.isNotEmpty)
+        'trackedPoints':
+            trackedPoints.map((TrackedPoint t) => t.toJson()).toList(),
     };
   }
 }
