@@ -5681,18 +5681,22 @@ class _EditorScreenState extends State<EditorScreen> {
           onTap: _importing ? null : _onImportTileTap,
         ),
         for (final EditorTool tool in kEditorTabs[0].tools)
-          if (tool.name == 'Speed')
+          if (tool.name == 'Speed') ...<Widget>[
             // The real Speed tool (video projects only — a still
             // has no rate to change): its chips expand in the
             // center stage above the strip, like Trim's sliders.
+            // (Spread blocks, not a bare nested if: in a chain
+            // like this an inner if would capture the outer
+            // else-if/else — the dangling-else trap that once
+            // swallowed every tile after Speed.)
             if (!widget.project.isPhoto)
               _DockTile(
                 icon: Icons.speed,
                 label: 'Speed & Reverse',
                 selected: _speedOpen,
                 onTap: _toggleSpeedPanel,
-              )
-          else if (tool.name == 'Text Editor')
+              ),
+          ] else if (tool.name == 'Text Editor') ...<Widget>[
             // The real Text tool (video projects only): its
             // panel expands above the strip; the texts themselves
             // are placed and dragged on the stage.
@@ -5702,8 +5706,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 label: 'Text',
                 selected: _textOpen,
                 onTap: _toggleTextPanel,
-              )
-          else
+              ),
+          ] else
             _toolTile(tool),
       ];
     }
