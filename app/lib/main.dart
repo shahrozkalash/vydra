@@ -1228,9 +1228,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
               _buildToolsStrip(),
-              // Clears the frosted navigation bar floating over the
-              // extended body.
-              const SizedBox(height: 84),
             ],
           ),
         ),
@@ -1370,26 +1367,43 @@ class _EditorScreenState extends State<EditorScreen> {
   /// disappear. CapCut-style: tools live in the bottom line, never
   /// in a list in the center.
   Widget _buildToolsStrip() {
+    // The strip and the navigation-bar clearance below it live in
+    // ONE container painted with the strip's surface, so from the
+    // strip's top hairline down to the bottom of the body it is one
+    // continuous surface — no dead black band above the tab bar.
     return Container(
       decoration: const BoxDecoration(
         color: VydraColors.surface,
         border: Border(top: BorderSide(color: VydraColors.border)),
       ),
-      child: SizedBox(
-        height: 96,
-        child: AnimatedSwitcher(
-          duration: VydraMotion.panel,
-          switchInCurve: VydraMotion.spring,
-          switchOutCurve: Curves.easeIn,
-          transitionBuilder: _panelTransition,
-          child: ListView(
-            key: ValueKey<int>(_tab),
-            scrollDirection: Axis.horizontal,
-            padding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-            children: _stripTiles(),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          // Height fit, worst case tile: 44 icon + 5 gap + two-line
+          // label (2 x 10 x 1.1 = 22) + 8 tile padding = 79, inside
+          // 106 - 20 ListView padding = 86 — 7px of slack, where the
+          // old 96 strip left the same tile 3px short.
+          SizedBox(
+            height: 106,
+            child: AnimatedSwitcher(
+              duration: VydraMotion.panel,
+              switchInCurve: VydraMotion.spring,
+              switchOutCurve: Curves.easeIn,
+              transitionBuilder: _panelTransition,
+              child: ListView(
+                key: ValueKey<int>(_tab),
+                scrollDirection: Axis.horizontal,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                children: _stripTiles(),
+              ),
+            ),
           ),
-        ),
+          // Clears the frosted navigation bar floating over the
+          // extended body — painted with this container's surface,
+          // so the strip sits flush against the tab bar.
+          const SizedBox(height: 84),
+        ],
       ),
     );
   }
