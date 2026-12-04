@@ -143,7 +143,11 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
     tagline: 'Sound, layers and voice.',
     tools: <EditorTool>[
       EditorTool('Audio Tools', Icons.audiotrack),
-      EditorTool('Audio Split', Icons.graphic_eq),
+      EditorTool('Volume Envelope', Icons.show_chart, premium: true),
+      EditorTool('Beat Grid', Icons.grid_on),
+      EditorTool('Beat Pump', Icons.graphic_eq, premium: true),
+      EditorTool('DJ Blend', Icons.merge_type, premium: true),
+      EditorTool('Audio Split', Icons.call_split),
       EditorTool('Voice Enhance', Icons.record_voice_over),
     ],
   ),
@@ -1843,6 +1847,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final VideoPlayerValue value = controller.value;
     if (!value.isInitialized) return;
     _syncOverlayPlayers();
+    _applyMainVolume();
     if (!value.isPlaying) return;
     // The controller's position runs on the EFFECTIVE source's
     // clock, so the bounds are the effective in/out points (for
@@ -1936,6 +1941,24 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final VideoPlayerController? controller = player.controller;
     if (controller == null || !controller.value.isInitialized) return;
+    // Unrendered entry audio approximates live like the main
+    // player's (see _previewClipGain); a clean render carries
+    // its gain and plays at full volume.
+    if (!muted) {
+      final OverlayClip activeEntry = entries[active];
+      double vol = 1.0;
+      if (!activeEntry.hasAudioRender ||
+          activeEntry.audioRenderDirty(widget.project.normalizeAudio)) {
+        final int localMs = (editMs - activeEntry.startOffsetMs)
+            .clamp(0, activeEntry.durationMs)
+            .toInt();
+        vol = activeEntry.audio
+            .gainAt(localMs, activeEntry.durationMs, widget.project.beatGrid)
+            .clamp(0.0, 1.0)
+            .toDouble();
+      }
+      controller.setVolume(vol);
+    }
     final bool mainPlaying = main.value.isPlaying;
     if (mainPlaying && !controller.value.isPlaying) {
       controller.play();
@@ -1948,8 +1971,9 @@ class _EditorScreenState extends State<EditorScreen> {
     // DURING uninterrupted playback is deliberately not chased.)
     if (!mainPlaying) {
       final OverlayClip entry = entries[active];
-      final int wantMs =
-          entry.sourceInMs + (editMs - entry.startOffsetMs);
+      final int wantMs = entry.hasAudioRender
+          ? (editMs - entry.startOffsetMs)
+          : entry.sourceInMs + (editMs - entry.startOffsetMs);
       if ((controller.value.position.inMilliseconds - wantMs).abs() >
           400) {
         controller.seekTo(Duration(milliseconds: wantMs));
@@ -1971,7 +1995,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final VideoPlayerController? old = player.controller;
     player.controller = null;
     await old?.dispose();
-    final File file = File(entry.sourcePath);
+    final File file = File(entry.effectiveAudioPath);
     if (!await file.exists()) {
       player.loading = false;
       player.activeIndex = -1;
@@ -2002,10 +2026,12 @@ class _EditorScreenState extends State<EditorScreen> {
     if (main != null && main.value.isInitialized && !_previewingExport) {
       final int editMs =
           _editPositionMs(main.value.position.inMilliseconds);
-      final int wantMs = entry.sourceInMs +
-          (editMs - entry.startOffsetMs)
-              .clamp(0, entry.durationMs)
-              .toInt();
+      final int wantMs = entry.hasAudioRender
+          ? (editMs - entry.startOffsetMs).clamp(0, entry.durationMs).toInt()
+          : entry.sourceInMs +
+              (editMs - entry.startOffsetMs)
+                  .clamp(0, entry.durationMs)
+                  .toInt();
       await controller.seekTo(Duration(milliseconds: wantMs));
       if (main.value.isPlaying) controller.play();
     }
@@ -2433,7 +2459,11 @@ class _EditorScreenState extends State<EditorScreen> {
         _clips[_currentClipIndex].muted) {
       return 0.0;
     }
-    return 1.0;
+    // Unrendered/dirty audio settings approximate live: the
+    // clip's gain at the playhead (clamped to full volume —
+    // gains above 1.0 preview at 1.0; export renders the true
+    // level). A clean render already carries its gain.
+    return _previewClipGain();
   }
 
   /// Applies [_effectiveMainVolume] to the live main player.
@@ -2551,8 +2581,22 @@ class _EditorScreenState extends State<EditorScreen> {
     // the reverse (the clip can be re-reversed afterwards).
     final bool wasReversed = target.isReversed;
     final double upper = (target.endMs - _minSegmentMs).toDouble();
-    final double clamped =
+    double clamped =
         value.clamp(0.0, upper < 0 ? 0.0 : upper).toDouble();
+    // Beat snapping on the start edge (edit clock, 90 ms).
+    final BeatGrid? grid = widget.project.beatGrid;
+    if (widget.project.snapToBeat &&
+        grid != null &&
+        !target.hasDerived &&
+        target.speed == 1.0) {
+      final int editMs =
+          _clipStartOffset(targetIndex) + clamped.round() - target.startMs;
+      clamped = (target.startMs + grid.snap(editMs) -
+              _clipStartOffset(targetIndex))
+          .toDouble()
+          .clamp(0.0, upper < 0 ? 0.0 : upper)
+          .toDouble();
+    }
     setState(() {
       _clips = <EditClip>[
         for (int i = 0; i < _clips.length; i++)
@@ -2561,6 +2605,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   startMs: clamped.round(),
                   clearReversedPath: true,
                   clearPreRender: true,
+                  clearAudioRender: true,
                 )
               : _clips[i],
       ];
@@ -2593,8 +2638,22 @@ class _EditorScreenState extends State<EditorScreen> {
     final int? sourceDuration = _sourceDurationOf(target.sourcePath);
     final double upper =
         (sourceDuration ?? target.endMs).toDouble();
-    final double clamped =
+    double clamped =
         lower >= upper ? upper : value.clamp(lower, upper).toDouble();
+    // Beat snapping on the end edge (edit clock, 90 ms).
+    final BeatGrid? grid = widget.project.beatGrid;
+    if (widget.project.snapToBeat &&
+        grid != null &&
+        !target.hasDerived &&
+        target.speed == 1.0) {
+      final int editMs =
+          _clipStartOffset(targetIndex) + clamped.round() - target.startMs;
+      clamped = (target.startMs + grid.snap(editMs) -
+              _clipStartOffset(targetIndex))
+          .toDouble()
+          .clamp(lower, upper)
+          .toDouble();
+    }
     setState(() {
       _clips = <EditClip>[
         for (int i = 0; i < _clips.length; i++)
@@ -2603,6 +2662,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   endMs: clamped.round(),
                   clearReversedPath: true,
                   clearPreRender: true,
+                  clearAudioRender: true,
                 )
               : _clips[i],
       ];
@@ -3351,7 +3411,21 @@ class _EditorScreenState extends State<EditorScreen> {
       );
       return;
     }
-    final int positionMs = _controller!.value.position.inMilliseconds;
+    int positionMs = _controller!.value.position.inMilliseconds;
+    // Beat snapping: with a grid and snapping on, the split
+    // point snaps to a beat within 90 ms (snap_to_beat). The
+    // position is on the effective clock; the grid is on the
+    // edit clock — for an unspeeded, underived clip they agree,
+    // and snapping is skipped when they cannot.
+    final BeatGrid? grid = widget.project.beatGrid;
+    if (widget.project.snapToBeat &&
+        grid != null &&
+        !clip.hasDerived &&
+        clip.speed == 1.0) {
+      positionMs = grid.snap(_editPositionMs(positionMs)) +
+          clip.startMs -
+          _clipStartOffset(_currentClipIndex);
+    }
     final EditClip clip = _clips[_currentClipIndex];
     if (positionMs > clip.startMs + _minSegmentMs &&
         positionMs < clip.endMs - _minSegmentMs) {
@@ -3365,8 +3439,23 @@ class _EditorScreenState extends State<EditorScreen> {
             // Both halves keep the clip's rate: a split divides
             // the source range, not the speed. They keep its
             // per-part mute too — both halves are the same part.
+            // Audio settings carry over with the envelope split
+            // at the cut (points after it re-base onto the
+            // second half; the pump copies to both). Neither
+            // half keeps the audio render: it no longer matches
+            // either range.
             speed: clip.speed,
             muted: clip.muted,
+            audio: clip.audio.copyWith(
+              envelope: <EnvelopePoint>[
+                for (final EnvelopePoint pt in clip.audio.envelope)
+                  if (pt.tMs <
+                      ((positionMs - clip.startMs) /
+                              (clip.speed > 0 ? clip.speed : 1.0))
+                          .round())
+                    pt,
+              ],
+            ),
           ),
           EditClip(
             sourcePath: clip.sourcePath,
@@ -3374,6 +3463,22 @@ class _EditorScreenState extends State<EditorScreen> {
             endMs: clip.endMs,
             speed: clip.speed,
             muted: clip.muted,
+            audio: clip.audio.copyWith(
+              envelope: <EnvelopePoint>[
+                for (final EnvelopePoint pt in clip.audio.envelope)
+                  if (pt.tMs >=
+                      ((positionMs - clip.startMs) /
+                              (clip.speed > 0 ? clip.speed : 1.0))
+                          .round())
+                    EnvelopePoint(
+                      tMs: pt.tMs -
+                          ((positionMs - clip.startMs) /
+                                  (clip.speed > 0 ? clip.speed : 1.0))
+                              .round(),
+                      db: pt.db,
+                    ),
+              ],
+            ),
           ),
           ..._clips.sublist(_currentClipIndex + 1),
         ];
@@ -3618,6 +3723,13 @@ class _EditorScreenState extends State<EditorScreen> {
       await outDir.create(recursive: true);
       final String finalOutputPath =
           '${outDir.path}/${widget.project.id}.mp4';
+      // Audio renders join the pipeline here: any clip/entry
+      // whose audio settings are unrendered or dirty is rendered
+      // natively BEFORE anything is written. A failed render
+      // throws and the export fails with that error — an
+      // approximation is never exported silently.
+      await _ensureAudioRenders();
+      if (!mounted) return;
       // The frame comes from the FIRST clip: the profile matches
       // its size (probed when it was added or loaded), and the
       // engine scales any later, differently-sized clips to fit.
@@ -3680,7 +3792,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 for (final OverlayClip e in _aTracks[t])
                   if (!e.muted && e.startOffsetMs < editDuration)
                     ExportAudioClip(
-                      sourcePath: e.sourcePath,
+                      sourcePath: e.effectiveAudioPath,
                       startOffset:
                           Duration(milliseconds: e.startOffsetMs),
                       duration: Duration(
@@ -3690,7 +3802,9 @@ class _EditorScreenState extends State<EditorScreen> {
                                 : e.durationMs)
                             .toInt(),
                       ),
-                      sourceIn: Duration(milliseconds: e.sourceInMs),
+                      sourceIn: Duration(
+                        milliseconds: e.hasAudioRender ? 0 : e.sourceInMs,
+                      ),
                     ),
               ],
             ),
@@ -4178,6 +4292,11 @@ class _EditorScreenState extends State<EditorScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: _buildColorPanel(),
             ),
+          if (_tab == 3 && _audioPanel != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _buildAudioPanel(),
+            ),
           if (_showTimeline) _buildTimeline(),
         ],
       ),
@@ -4453,6 +4572,1147 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     return 0;
   }
+
+  // ------------------------------------------------------------------
+  // Audio tab (DJ engine round): every tile is real. The target
+  // is the selected A-track entry when one is selected, else the
+  // selected / playhead V1 clip. Settings live on the model
+  // (AudioSettings); the native processAudio pass bakes them
+  // into a derived render. Preview approximates unrendered
+  // settings live (gain at the playhead, clamped to full
+  // volume); export auto-renders anything dirty and fails
+  // honestly if a render fails.
+  // ------------------------------------------------------------------
+
+  String? _audioPanel;
+  bool _audioBusy = false;
+  int? _envPointSel;
+  String? _blendAKey;
+  String? _blendBKey;
+  int _blendBeats = 8;
+  bool _blendTempoMatch = false;
+
+  void _toggleAudioPanel(String panel) {
+    if (_clips.isEmpty && _aTracks.every((List<OverlayClip> t) => t.isEmpty)) {
+      _showSnack(context, 'Import media first');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _audioPanel = _audioPanel == panel ? null : panel;
+      if (_audioPanel != null) {
+        _trimOpen = false;
+        _speedOpen = false;
+        _textOpen = false;
+      }
+    });
+  }
+
+  /// The A-track entry the audio tools target, when an audio
+  /// entry is selected on the timeline.
+  ({int track, int index, OverlayClip entry})? get _audioEntryTarget {
+    final ({bool video, int track, int index})? sel = _selectedOverlay;
+    if (sel == null || sel.video) return null;
+    if (sel.track < 0 || sel.track >= _aTracks.length) return null;
+    final List<OverlayClip> track = _aTracks[sel.track];
+    if (sel.index < 0 || sel.index >= track.length) return null;
+    return (track: sel.track, index: sel.index, entry: track[sel.index]);
+  }
+
+  int get _audioClipTarget {
+    final int? selected = _validSelectedClip;
+    if (selected != null) return selected;
+    if (_currentClipIndex >= 0 && _currentClipIndex < _clips.length) {
+      return _currentClipIndex;
+    }
+    return 0;
+  }
+
+  /// The settings the panels edit: the entry's when an entry is
+  /// targeted, else the clip's.
+  AudioSettings? get _audioTargetSettings {
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    if (e != null) return e.entry.audio;
+    if (_clips.isEmpty) return null;
+    return _clips[_audioClipTarget].audio;
+  }
+
+  int get _audioTargetDurationMs {
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    if (e != null) return e.entry.durationMs;
+    if (_clips.isEmpty) return 0;
+    return _clips[_audioClipTarget].editDurationMs;
+  }
+
+  String get _audioTargetLabel {
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    if (e != null) return 'A${e.track + 2} entry ${e.index + 1}';
+    if (_clips.isEmpty) return 'no clip';
+    return 'clip ${_audioClipTarget + 1} of ${_clips.length}';
+  }
+
+  Future<void> _applyTargetAudio(AudioSettings next) async {
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    if (e != null) {
+      setState(() {
+        _aTracks[e.track][e.index] = e.entry.copyWith(audio: next);
+      });
+      await _persistOverlays();
+      return;
+    }
+    if (_clips.isEmpty) return;
+    final int target = _audioClipTarget;
+    setState(() {
+      _clips[target] = _clips[target].copyWith(audio: next);
+    });
+    await _persistClips();
+    _applyMainVolume();
+  }
+
+  /// Builds the native spec for a clip/entry's settings.
+  AudioProcessSpec _specFor(AudioSettings s, {bool voice = false}) {
+    return AudioProcessSpec(
+      volume: s.volume,
+      fadeInMs: s.fadeInMs,
+      fadeOutMs: s.fadeOutMs,
+      envelope: <Map<String, Object?>>[
+        for (final EnvelopePoint pt in s.envelope)
+          <String, Object?>{'t': pt.tMs, 'db': pt.db},
+      ],
+      beatPump: s.beatPump == null
+          ? null
+          : <String, Object?>{
+              'depth_db': s.beatPump!.depthDb,
+              'rate': s.beatPump!.rate,
+              'attack': s.beatPump!.attack,
+              'release': s.beatPump!.release,
+              'shape': s.beatPump!.shape,
+              if (s.beatPump!.bpm != null) 'bpm': s.beatPump!.bpm,
+              'offset_ms': s.beatPump!.offsetMs,
+            },
+      gridBpm: widget.project.beatGrid?.bpm,
+      gridOffsetMs: widget.project.beatGrid?.offsetMs ?? 0,
+      normalize: widget.project.normalizeAudio,
+      voiceEnhance: voice,
+    );
+  }
+
+  /// Renders the targeted clip/entry's audio settings natively
+  /// and stores the derived file on the model.
+  Future<void> _renderTargetAudio({bool voice = false}) async {
+    if (_audioBusy) return;
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    setState(() => _audioBusy = true);
+    try {
+      if (e != null) {
+        final OverlayClip entry = e.entry;
+        final AudioRenderResult r = await processAudioClip(
+          sourcePath: entry.sourcePath,
+          startMs: entry.sourceInMs,
+          endMs: entry.sourceInMs + entry.durationMs,
+          spec: _specFor(entry.audio, voice: voice),
+          keepVideo: false,
+          operationId: 'audio-${DateTime.now().microsecondsSinceEpoch}',
+        );
+        if (!mounted) return;
+        setState(() {
+          _aTracks[e.track][e.index] = entry.copyWith(
+            audioRenderPath: r.path,
+            audioRenderKind: voice ? 'voice' : 'custom',
+            audioRenderSignature:
+                entry.audioRenderKey(widget.project.normalizeAudio),
+          );
+        });
+        await _persistOverlays();
+      } else {
+        if (_clips.isEmpty) return;
+        final int target = _audioClipTarget;
+        final EditClip clip = _clips[target];
+        final AudioRenderResult r = await processAudioClip(
+          // Re-rendering reads the stage BELOW the audio render
+          // (pre-render ?? reversed ?? source), never the old
+          // audio render itself.
+          sourcePath: clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath,
+          startMs: (clip.preRenderPath != null || clip.reversedPath != null)
+              ? 0
+              : clip.startMs,
+          endMs: (clip.preRenderPath != null || clip.reversedPath != null)
+              ? clip.durationMs
+              : clip.endMs,
+          spec: _specFor(clip.audio, voice: voice),
+          keepVideo: true,
+          operationId: 'audio-${DateTime.now().microsecondsSinceEpoch}',
+        );
+        if (!mounted) return;
+        setState(() {
+          _clips[target] = clip.copyWith(
+            audioRenderPath: r.path,
+            audioRenderKind: voice ? 'voice' : 'custom',
+            audioRenderSignature:
+                clip.audioRenderKey(widget.project.normalizeAudio),
+          );
+        });
+        await _persistClips();
+        await _loadClipAt(target, clip.startMs);
+      }
+      if (mounted) {
+        _showSnack(
+          context,
+          voice ? 'Voice Enhance rendered' : 'Audio rendered',
+        );
+      }
+    } on PlatformException catch (err) {
+      if (mounted) {
+        _showSnack(context, err.message ?? 'Audio render failed (${err.code}).');
+      }
+    } catch (err) {
+      if (mounted) _showSnack(context, 'Audio render failed: $err');
+    } finally {
+      if (mounted) setState(() => _audioBusy = false);
+    }
+  }
+
+  Future<void> _removeTargetAudioRender() async {
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    if (e != null) {
+      setState(() {
+        _aTracks[e.track][e.index] = e.entry.copyWith(clearAudioRender: true);
+      });
+      await _persistOverlays();
+      return;
+    }
+    if (_clips.isEmpty) return;
+    final int target = _audioClipTarget;
+    setState(() {
+      _clips[target] = _clips[target].copyWith(clearAudioRender: true);
+    });
+    await _persistClips();
+    await _loadClipAt(target, _clips[target].startMs);
+  }
+
+  /// Export gate: renders every clip/entry whose audio settings
+  /// are unrendered or dirty. Throws on any failure — export
+  /// never writes an approximation silently.
+  Future<void> _ensureAudioRenders() async {
+    final bool norm = widget.project.normalizeAudio;
+    for (int i = 0; i < _clips.length; i++) {
+      final EditClip clip = _clips[i];
+      if (clip.audio.isDefault && !clip.hasAudioRender) continue;
+      if (clip.hasAudioRender && !clip.audioRenderDirty(norm)) continue;
+      final AudioRenderResult r = await processAudioClip(
+        sourcePath: clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath,
+        startMs: clip.hasDerived && clip.audioRenderPath == null
+            ? clip.effectiveStartMs
+            : (clip.preRenderPath != null || clip.reversedPath != null
+                ? 0
+                : clip.startMs),
+        endMs: clip.hasDerived && clip.audioRenderPath == null
+            ? clip.effectiveEndMs
+            : (clip.preRenderPath != null || clip.reversedPath != null
+                ? clip.durationMs
+                : clip.endMs),
+        spec: _specFor(clip.audio),
+        keepVideo: true,
+        operationId: 'export-audio-$i',
+      );
+      _clips[i] = clip.copyWith(
+        audioRenderPath: r.path,
+        audioRenderKind: clip.audioRenderKind ?? 'custom',
+        audioRenderSignature: clip.audioRenderKey(norm),
+      );
+    }
+    for (int t = 0; t < _aTracks.length; t++) {
+      for (int i = 0; i < _aTracks[t].length; i++) {
+        final OverlayClip entry = _aTracks[t][i];
+        if (entry.audio.isDefault && !entry.hasAudioRender) continue;
+        if (entry.hasAudioRender && !entry.audioRenderDirty(norm)) continue;
+        final AudioRenderResult r = await processAudioClip(
+          sourcePath: entry.sourcePath,
+          startMs: entry.sourceInMs,
+          endMs: entry.sourceInMs + entry.durationMs,
+          spec: _specFor(entry.audio),
+          keepVideo: false,
+          operationId: 'export-audio-a$t-$i',
+        );
+        _aTracks[t][i] = entry.copyWith(
+          audioRenderPath: r.path,
+          audioRenderKind: entry.audioRenderKind ?? 'custom',
+          audioRenderSignature: entry.audioRenderKey(norm),
+        );
+      }
+    }
+    widget.project.clips = List<EditClip>.of(_clips);
+    widget.project.aTracks = _aTracks
+        .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
+        .toList();
+    await widget.store.update(widget.project);
+  }
+
+  /// The live preview gain of the current V1 clip at the
+  /// playhead (1.0 when its audio is rendered or neutral).
+  double _previewClipGain() {
+    if (_clips.isEmpty) return 1.0;
+    final EditClip clip = _clips[_currentClipIndex.clamp(0, _clips.length - 1)];
+    if (clip.hasAudioRender &&
+        !clip.audioRenderDirty(widget.project.normalizeAudio)) {
+      return 1.0;
+    }
+    if (clip.audio.isDefault) return 1.0;
+    final VideoPlayerController? c = _controller;
+    if (c == null || !c.value.isInitialized) return 1.0;
+    final int localMs = ((c.value.position.inMilliseconds -
+                clip.effectiveStartMs) /
+            (clip.speed > 0 ? clip.speed : 1.0))
+        .round()
+        .clamp(0, clip.editDurationMs)
+        .toInt();
+    final double g =
+        clip.audio.gainAt(localMs, clip.editDurationMs, widget.project.beatGrid);
+    return g.clamp(0.0, 1.0).toDouble();
+  }
+
+  // ---- Beat grid ----
+
+  Future<void> _analyseBeatGrid() async {
+    if (_audioBusy) return;
+    String? source;
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    if (e != null) {
+      source = e.entry.sourcePath;
+    } else if (_clips.isNotEmpty) {
+      source = _clips.first.sourcePath;
+    }
+    if (source == null) {
+      _showSnack(context, 'Import media first');
+      return;
+    }
+    setState(() => _audioBusy = true);
+    try {
+      final BeatGridResult r = await analyzeBeatsNative(sourcePath: source);
+      if (!mounted) return;
+      setState(() {
+        widget.project.beatGrid = BeatGrid(bpm: r.bpm, offsetMs: r.offsetMs);
+      });
+      _pushHistory();
+      await widget.store.update(widget.project);
+      _showSnack(
+        context,
+        'Beat grid: ${r.bpm.toStringAsFixed(1)} BPM, offset ${r.offsetMs} ms',
+      );
+    } on PlatformException catch (err) {
+      if (mounted) {
+        _showSnack(context, err.message ?? 'Beat analysis failed (${err.code}).');
+      }
+    } finally {
+      if (mounted) setState(() => _audioBusy = false);
+    }
+  }
+
+  Future<void> _clearBeatGrid() async {
+    setState(() {
+      widget.project.beatGrid = null;
+      widget.project.snapToBeat = false;
+    });
+    _pushHistory();
+    await widget.store.update(widget.project);
+  }
+
+  // ---- DJ blend ----
+
+  String _entryKey(int track, int index) => 'a$track:$index';
+
+  ({int track, int index, OverlayClip entry})? _entryByKey(String? key) {
+    if (key == null) return null;
+    final List<String> parts = key.split(':');
+    if (parts.length != 2) return null;
+    final int track = int.tryParse(parts[0].substring(1)) ?? -1;
+    final int index = int.tryParse(parts[1]) ?? -1;
+    if (track < 0 || track >= _aTracks.length) return null;
+    if (index < 0 || index >= _aTracks[track].length) return null;
+    return (track: track, index: index, entry: _aTracks[track][index]);
+  }
+
+  Future<void> _runDjBlend() async {
+    final ({int track, int index, OverlayClip entry})? a = _entryByKey(_blendAKey);
+    final ({int track, int index, OverlayClip entry})? b = _entryByKey(_blendBKey);
+    if (a == null || b == null || _blendAKey == _blendBKey) {
+      _showSnack(context, 'Pick two different A-track entries');
+      return;
+    }
+    if (_audioBusy) return;
+    setState(() => _audioBusy = true);
+    try {
+      final BlendResult r = await blendAudioNative(
+        sourceA: a.entry.sourcePath,
+        sourceB: b.entry.sourcePath,
+        beats: _blendBeats,
+        tempoMatch: _blendTempoMatch,
+        aVolume: a.entry.audio.volume,
+        bVolume: b.entry.audio.volume,
+        operationId: 'blend-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      if (!mounted) return;
+      // One mixed entry replaces both sources on A's track,
+      // spanning A-start to B-end; a single persist (one undo
+      // step) restores them.
+      final int start = a.entry.startOffsetMs;
+      final int end = b.entry.endOffsetMs > a.entry.endOffsetMs
+          ? b.entry.endOffsetMs
+          : a.entry.endOffsetMs;
+      final OverlayClip mixed = OverlayClip(
+        sourcePath: r.path,
+        startOffsetMs: start,
+        durationMs: (end - start).clamp(1, r.durationMs).toInt(),
+        sourceInMs: 0,
+      );
+      setState(() {
+        final List<OverlayClip> trackA =
+            List<OverlayClip>.of(_aTracks[a.track]);
+        final List<OverlayClip> trackB =
+            List<OverlayClip>.of(_aTracks[b.track]);
+        if (a.track == b.track) {
+          final int lo = a.index < b.index ? a.index : b.index;
+          final int hi = a.index < b.index ? b.index : a.index;
+          trackA.removeAt(hi);
+          trackA.removeAt(lo);
+          trackA.insert(lo, mixed);
+          _aTracks[a.track] = trackA;
+        } else {
+          trackA.removeAt(a.index);
+          trackA.insert(a.index, mixed);
+          trackB.removeAt(b.index);
+          _aTracks[a.track] = trackA;
+          _aTracks[b.track] = trackB;
+        }
+        _selectedOverlay = null;
+        _blendAKey = null;
+        _blendBKey = null;
+      });
+      await _persistOverlays();
+      _showSnack(context, 'DJ blend rendered — ${r.note}');
+    } on PlatformException catch (err) {
+      if (mounted) {
+        _showSnack(context, err.message ?? 'Blend failed (${err.code}).');
+      }
+    } catch (err) {
+      if (mounted) _showSnack(context, 'Blend failed: $err');
+    } finally {
+      if (mounted) setState(() => _audioBusy = false);
+    }
+  }
+
+  // ---- Audio split ----
+
+  /// Splits the targeted A-track entry at the playhead; with a
+  /// V1 clip targeted it runs the V1 split (A1 splits with V1).
+  void _audioSplit() {
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    if (e == null) {
+      _splitAtPlayhead();
+      return;
+    }
+    final VideoPlayerController? c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    final int editMs = _editPositionMs(c.value.position.inMilliseconds);
+    final OverlayClip entry = e.entry;
+    final int local = editMs - entry.startOffsetMs;
+    if (local <= _minSegmentMs || local >= entry.durationMs - _minSegmentMs) {
+      _showSnack(context, 'Playhead must sit inside the entry, away from its edges, to split it');
+      return;
+    }
+    // Envelope points are clip-local: points before the split
+    // stay with the first half; points after it move to the
+    // second half re-based. The pump copies to both halves.
+    final List<EnvelopePoint> firstPts = <EnvelopePoint>[
+      for (final EnvelopePoint pt in entry.audio.envelope)
+        if (pt.tMs < local) pt,
+    ];
+    final List<EnvelopePoint> secondPts = <EnvelopePoint>[
+      for (final EnvelopePoint pt in entry.audio.envelope)
+        if (pt.tMs >= local)
+          EnvelopePoint(tMs: pt.tMs - local, db: pt.db),
+    ];
+    final OverlayClip first = entry.copyWith(
+      durationMs: local,
+      audio: entry.audio.copyWith(envelope: firstPts),
+      clearAudioRender: true,
+    );
+    final OverlayClip second = entry.copyWith(
+      startOffsetMs: entry.startOffsetMs + local,
+      durationMs: entry.durationMs - local,
+      sourceInMs: entry.sourceInMs + local,
+      audio: entry.audio.copyWith(envelope: secondPts),
+      clearAudioRender: true,
+    );
+    setState(() {
+      _aTracks[e.track] = <OverlayClip>[
+        ..._aTracks[e.track].sublist(0, e.index),
+        first,
+        second,
+        ..._aTracks[e.track].sublist(e.index + 1),
+      ];
+      _selectedOverlay = (video: false, track: e.track, index: e.index + 1);
+    });
+    HapticFeedback.selectionClick();
+    _persistOverlays();
+  }
+
+  // ---- Panels ----
+
+  Widget _audioCardShell(String title, IconData icon, List<Widget> children) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        gradient: VydraColors.surfaceSheen,
+        borderRadius: VydraRadii.cardRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(icon, size: 18, color: VydraColors.silver),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '$title · $_audioTargetLabel',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+              ),
+              if (_audioBusy)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  Widget _audioSliderRow(
+    String label,
+    double value,
+    double min,
+    double max,
+    String valueText,
+    ValueChanged<double> onChanged,
+  ) {
+    return Row(
+      children: <Widget>[
+        SizedBox(
+          width: 92,
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max).toDouble(),
+            min: min,
+            max: max,
+            onChanged: onChanged,
+          ),
+        ),
+        SizedBox(
+          width: 52,
+          child: Text(
+            valueText,
+            textAlign: TextAlign.right,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textPrimary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAudioPanel() {
+    switch (_audioPanel) {
+      case 'tools':
+        return _buildAudioToolsCard();
+      case 'envelope':
+        return _buildEnvelopeCard();
+      case 'grid':
+        return _buildBeatGridCard();
+      case 'pump':
+        return _buildBeatPumpCard();
+      case 'blend':
+        return _buildDjBlendCard();
+      case 'voice':
+        return _buildVoiceCard();
+      default:
+        return _buildAudioToolsCard();
+    }
+  }
+
+  Widget _buildAudioToolsCard() {
+    final AudioSettings? s = _audioTargetSettings;
+    if (s == null) return _audioCardShell('Audio Tools', Icons.audiotrack,
+        <Widget>[const Text('Import media first')]);
+    final int dur = _audioTargetDurationMs;
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    final bool hasRender = e != null
+        ? e.entry.hasAudioRender
+        : (_clips.isNotEmpty && _clips[_audioClipTarget].hasAudioRender);
+    final bool dirty = e != null
+        ? e.entry.audioRenderDirty(widget.project.normalizeAudio) ||
+            e.entry.audioUnrendered
+        : (_clips.isNotEmpty &&
+            (_clips[_audioClipTarget]
+                    .audioRenderDirty(widget.project.normalizeAudio) ||
+                _clips[_audioClipTarget].audioUnrendered));
+    return _audioCardShell('Audio Tools', Icons.audiotrack, <Widget>[
+      _audioSliderRow(
+        'Volume',
+        s.volume * 100,
+        0,
+        200,
+        '${(s.volume * 100).round()}%',
+        (double v) => _applyTargetAudio(s.copyWith(volume: v / 100.0)),
+      ),
+      _audioSliderRow(
+        'Fade in',
+        s.fadeInMs.toDouble(),
+        0,
+        dur.toDouble().clamp(1, 1 << 30).toDouble(),
+        '${s.fadeInMs} ms',
+        (double v) => _applyTargetAudio(s.copyWith(fadeInMs: v.round())),
+      ),
+      _audioSliderRow(
+        'Fade out',
+        s.fadeOutMs.toDouble(),
+        0,
+        dur.toDouble().clamp(1, 1 << 30).toDouble(),
+        '${s.fadeOutMs} ms',
+        (double v) => _applyTargetAudio(s.copyWith(fadeOutMs: v.round())),
+      ),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Normalize loudness (project-wide, RMS toward '
+              '-14 LUFS — an estimate)',
+              style: TextStyle(fontSize: 12, color: VydraColors.textSecondary),
+            ),
+          ),
+          Switch(
+            value: widget.project.normalizeAudio,
+            onChanged: (bool v) async {
+              setState(() => widget.project.normalizeAudio = v);
+              _pushHistory();
+              await widget.store.update(widget.project);
+            },
+          ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 8,
+        children: <Widget>[
+          ElevatedButton(
+            onPressed: _audioBusy ? null : () => _renderTargetAudio(),
+            child: Text(hasRender ? 'Re-render audio' : 'Apply (render)'),
+          ),
+          if (hasRender)
+            TextButton(
+              onPressed: _audioBusy ? null : _removeTargetAudioRender,
+              child: const Text('Remove render'),
+            ),
+          if (dirty)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                '● Unrendered changes',
+                style: TextStyle(fontSize: 12, color: VydraColors.error),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      const Text(
+        'Preview approximates unrendered settings at the playhead '
+        '(gains above 100% preview at full volume); export renders '
+        'the true level — it re-renders automatically and fails '
+        'rather than exporting an approximation.',
+        style: TextStyle(fontSize: 11, color: VydraColors.textTertiary),
+      ),
+    ]);
+  }
+
+  Widget _buildEnvelopeCard() {
+    final AudioSettings? s = _audioTargetSettings;
+    if (s == null) return _audioCardShell('Volume Envelope', Icons.show_chart,
+        <Widget>[const Text('Import media first')]);
+    final int dur = _audioTargetDurationMs;
+    return _audioCardShell('Volume Envelope', Icons.show_chart, <Widget>[
+      SizedBox(
+        height: 110,
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final Size size = Size(constraints.maxWidth, 110);
+            return GestureDetector(
+              onTapDown: (TapDownDetails d) =>
+                  _envelopeTap(d.localPosition, size, s, dur),
+              onPanUpdate: (DragUpdateDetails d) =>
+                  _envelopeDrag(d.localPosition, size, s, dur),
+              child: CustomPaint(
+                painter: _EnvelopePainter(
+                  points: s.envelope,
+                  durationMs: dur <= 0 ? 1 : dur,
+                  selected: _envPointSel,
+                ),
+                child: const SizedBox.expand(),
+              ),
+            );
+          },
+        ),
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        children: <Widget>[
+          ElevatedButton(
+            onPressed: () => _envelopeAddAtPlayhead(s),
+            child: const Text('Add point at playhead'),
+          ),
+          if (_envPointSel != null &&
+              _envPointSel! >= 0 &&
+              _envPointSel! < s.envelope.length)
+            TextButton(
+              onPressed: () => _envelopeDeleteSelected(s),
+              child: const Text('Delete point'),
+            ),
+          if (s.envelope.isNotEmpty)
+            TextButton(
+              onPressed: () =>
+                  _applyTargetAudio(s.copyWith(envelope: const <EnvelopePoint>[])),
+              child: const Text('Clear envelope'),
+            ),
+        ],
+      ),
+      Text(
+        '${s.envelope.length} point(s) — drag a point to move it '
+        '(time + dB, -60..+12). Preview follows the curve; export '
+        'renders it.',
+        style: const TextStyle(fontSize: 11, color: VydraColors.textTertiary),
+      ),
+    ]);
+  }
+
+  void _envelopeAddAtPlayhead(AudioSettings s) {
+    final VideoPlayerController? c = _controller;
+    int local = 0;
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    if (c != null && c.value.isInitialized) {
+      if (e != null) {
+        local = _editPositionMs(c.value.position.inMilliseconds) -
+            e.entry.startOffsetMs;
+      } else if (_clips.isNotEmpty) {
+        final EditClip clip = _clips[_audioClipTarget];
+        local = ((c.value.position.inMilliseconds - clip.effectiveStartMs) /
+                (clip.speed > 0 ? clip.speed : 1.0))
+            .round();
+      }
+    }
+    local = local.clamp(0, _audioTargetDurationMs).toInt();
+    if (s.envelope.any((EnvelopePoint p) => p.tMs == local)) {
+      _showSnack(context, 'A point already sits at ${local} ms');
+      return;
+    }
+    if (s.envelope.length >= kEnvelopeMaxPoints) {
+      _showSnack(context, 'Envelope is at the $kEnvelopeMaxPoints-point limit');
+      return;
+    }
+    final List<EnvelopePoint> next = <EnvelopePoint>[
+      ...s.envelope,
+      EnvelopePoint(tMs: local, db: envelopeGainDb(s.envelope, local)),
+    ]..sort((EnvelopePoint a, EnvelopePoint b) => a.tMs.compareTo(b.tMs));
+    _envPointSel = next.indexWhere((EnvelopePoint p) => p.tMs == local);
+    _applyTargetAudio(s.copyWith(envelope: next));
+  }
+
+  void _envelopeDeleteSelected(AudioSettings s) {
+    final int? sel = _envPointSel;
+    if (sel == null || sel < 0 || sel >= s.envelope.length) return;
+    final List<EnvelopePoint> next = <EnvelopePoint>[...s.envelope]
+      ..removeAt(sel);
+    _envPointSel = null;
+    _applyTargetAudio(s.copyWith(envelope: next));
+  }
+
+  EnvelopePoint _envelopeFromOffset(
+    Offset pos,
+    Size size,
+    int durationMs,
+  ) {
+    final double fx = (pos.dx / size.width).clamp(0.0, 1.0).toDouble();
+    final double fy = (pos.dy / size.height).clamp(0.0, 1.0).toDouble();
+    final int t = (fx * durationMs).round();
+    // dB axis: top = +12, the 0 dB line sits at 12/72 of height.
+    final double db = 12.0 - fy * 72.0;
+    return EnvelopePoint(
+      tMs: t,
+      db: db.clamp(-60.0, 12.0).toDouble(),
+    );
+  }
+
+  void _envelopeTap(Offset pos, Size size, AudioSettings s, int dur) {
+    if (s.envelope.isEmpty) return;
+    int best = -1;
+    double bestDist = 24;
+    for (int i = 0; i < s.envelope.length; i++) {
+      final double x = dur <= 0 ? 0 : s.envelope[i].tMs / dur * size.width;
+      final double y = (12.0 - s.envelope[i].db) / 72.0 * size.height;
+      final double d = (Offset(x, y) - pos).distance;
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    }
+    setState(() => _envPointSel = best < 0 ? null : best);
+  }
+
+  void _envelopeDrag(Offset pos, Size size, AudioSettings s, int dur) {
+    final int? sel = _envPointSel;
+    if (sel == null || sel < 0 || sel >= s.envelope.length || dur <= 0) return;
+    final EnvelopePoint moved = _envelopeFromOffset(pos, size, dur);
+    final int lo = sel > 0 ? s.envelope[sel - 1].tMs + 1 : 0;
+    final int hi = sel + 1 < s.envelope.length
+        ? s.envelope[sel + 1].tMs - 1
+        : dur;
+    final List<EnvelopePoint> next = <EnvelopePoint>[...s.envelope];
+    next[sel] = EnvelopePoint(
+      tMs: moved.tMs.clamp(lo, hi).toInt(),
+      db: moved.db,
+    );
+    _applyTargetAudio(s.copyWith(envelope: next));
+  }
+
+  Widget _buildBeatGridCard() {
+    final BeatGrid? grid = widget.project.beatGrid;
+    return _audioCardShell('Beat Grid', Icons.grid_on, <Widget>[
+      if (grid == null)
+        const Text(
+          'No beat grid yet. Analyse fits a BPM + offset grid to '
+          'the first V1 clip (or the selected entry).',
+          style: TextStyle(fontSize: 12, color: VydraColors.textSecondary),
+        )
+      else
+        Text(
+          '${grid.bpm.toStringAsFixed(1)} BPM · offset ${grid.offsetMs} ms — '
+          'markers draw on the A1 lane.',
+          style: const TextStyle(fontSize: 12, color: VydraColors.textPrimary),
+        ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        children: <Widget>[
+          ElevatedButton(
+            onPressed: _audioBusy ? null : _analyseBeatGrid,
+            child: const Text('Analyse A1'),
+          ),
+          if (grid != null)
+            TextButton(
+              onPressed: _clearBeatGrid,
+              child: const Text('Clear grid'),
+            ),
+        ],
+      ),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Snap splits & trims to beats (within 90 ms)',
+              style: TextStyle(fontSize: 12, color: VydraColors.textSecondary),
+            ),
+          ),
+          Switch(
+            value: widget.project.snapToBeat && grid != null,
+            onChanged: grid == null
+                ? null
+                : (bool v) async {
+                    setState(() => widget.project.snapToBeat = v);
+                    _pushHistory();
+                    await widget.store.update(widget.project);
+                  },
+          ),
+        ],
+      ),
+    ]);
+  }
+
+  Widget _buildBeatPumpCard() {
+    final AudioSettings? s = _audioTargetSettings;
+    if (s == null) return _audioCardShell('Beat Pump', Icons.graphic_eq,
+        <Widget>[const Text('Import media first')]);
+    final BeatPump pump = s.beatPump ?? const BeatPump();
+    return _audioCardShell('Beat Pump', Icons.graphic_eq, <Widget>[
+      _audioSliderRow(
+        'Depth',
+        pump.depthDb,
+        0,
+        24,
+        '${pump.depthDb.toStringAsFixed(1)} dB',
+        (double v) => _applyTargetAudio(
+          s.copyWith(beatPump: pump.copyWith(depthDb: v)),
+        ),
+      ),
+      Row(
+        children: <Widget>[
+          const SizedBox(
+            width: 92,
+            child: Text('Rate',
+                style: TextStyle(fontSize: 12, color: VydraColors.textSecondary)),
+          ),
+          for (final double rate in <double>[0.5, 1.0, 2.0])
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: Text(rate == 0.5 ? '½×' : (rate == 1.0 ? '1×' : '2×')),
+                selected: pump.rate == rate,
+                onSelected: (_) => _applyTargetAudio(
+                  s.copyWith(beatPump: pump.copyWith(rate: rate)),
+                ),
+              ),
+            ),
+        ],
+      ),
+      _audioSliderRow(
+        'Attack',
+        pump.attack,
+        0,
+        1,
+        pump.attack.toStringAsFixed(2),
+        (double v) => _applyTargetAudio(
+          s.copyWith(
+            beatPump: pump.copyWith(
+              attack: v,
+              release: pump.release > 1 - v ? 1 - v : pump.release,
+            ),
+          ),
+        ),
+      ),
+      _audioSliderRow(
+        'Release',
+        pump.release,
+        0,
+        1,
+        pump.release.toStringAsFixed(2),
+        (double v) => _applyTargetAudio(
+          s.copyWith(
+            beatPump: pump.copyWith(
+              release: v,
+              attack: pump.attack > 1 - v ? 1 - v : pump.attack,
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 8,
+        children: <Widget>[
+          ElevatedButton(
+            onPressed: () async {
+              // BPM: the project grid when set, else native
+              // analysis of this clip/entry, stored in the pump.
+              double? bpm = widget.project.beatGrid?.bpm;
+              int offset = widget.project.beatGrid?.offsetMs ?? 0;
+              if (bpm == null) {
+                final ({int track, int index, OverlayClip entry})? e =
+                    _audioEntryTarget;
+                final String? src = e != null
+                    ? e.entry.sourcePath
+                    : (_clips.isNotEmpty
+                        ? _clips[_audioClipTarget].sourcePath
+                        : null);
+                if (src != null) {
+                  try {
+                    final BeatGridResult r =
+                        await analyzeBeatsNative(sourcePath: src);
+                    bpm = r.bpm;
+                    offset = r.offsetMs;
+                  } on PlatformException catch (err) {
+                    if (mounted) {
+                      _showSnack(context,
+                          err.message ?? 'Beat analysis failed (${err.code}).');
+                    }
+                    return;
+                  }
+                }
+              }
+              await _applyTargetAudio(
+                s.copyWith(
+                  beatPump: pump.copyWith(bpm: bpm, offsetMs: offset),
+                ),
+              );
+            },
+            child: Text(s.beatPump == null ? 'Apply pump' : 'Update pump'),
+          ),
+          if (s.beatPump != null)
+            TextButton(
+              onPressed: () =>
+                  _applyTargetAudio(s.copyWith(clearBeatPump: true)),
+              child: const Text('Clear'),
+            ),
+        ],
+      ),
+      Text(
+        s.beatPump?.bpm != null
+            ? 'Pump grid: ${s.beatPump!.bpm!.toStringAsFixed(1)} BPM, '
+                'offset ${s.beatPump!.offsetMs} ms (stored on the clip).'
+            : 'Apply stores the pump with its grid (project grid, '
+                'or this clip\u2019s analysed tempo). Preview and '
+                'export both follow it.',
+        style: const TextStyle(fontSize: 11, color: VydraColors.textTertiary),
+      ),
+    ]);
+  }
+
+  Widget _buildDjBlendCard() {
+    final List<({String key, String label})> options =
+        <({String key, String label})>[
+      for (int t = 0; t < _aTracks.length; t++)
+        for (int i = 0; i < _aTracks[t].length; i++)
+          (
+            key: _entryKey(t, i),
+            label: 'A${t + 2} entry ${i + 1}',
+          ),
+    ];
+    return _audioCardShell('DJ Blend', Icons.merge, <Widget>[
+      if (options.length < 2)
+        const Text(
+          'Add at least two entries on the extra audio tracks '
+          '(A2, A3, …) to blend them.',
+          style: TextStyle(fontSize: 12, color: VydraColors.textSecondary),
+        )
+      else ...<Widget>[
+        Row(
+          children: <Widget>[
+            const Text('Song A: ',
+                style: TextStyle(fontSize: 12, color: VydraColors.textSecondary)),
+            DropdownButton<String>(
+              value: _blendAKey,
+              hint: const Text('pick'),
+              items: <DropdownMenuItem<String>>[
+                for (final ({String key, String label}) o in options)
+                  DropdownMenuItem<String>(value: o.key, child: Text(o.label)),
+              ],
+              onChanged: (String? v) => setState(() => _blendAKey = v),
+            ),
+          ],
+        ),
+        Row(
+          children: <Widget>[
+            const Text('Song B: ',
+                style: TextStyle(fontSize: 12, color: VydraColors.textSecondary)),
+            DropdownButton<String>(
+              value: _blendBKey,
+              hint: const Text('pick'),
+              items: <DropdownMenuItem<String>>[
+                for (final ({String key, String label}) o in options)
+                  DropdownMenuItem<String>(value: o.key, child: Text(o.label)),
+              ],
+              onChanged: (String? v) => setState(() => _blendBKey = v),
+            ),
+          ],
+        ),
+        Row(
+          children: <Widget>[
+            const Text('Blend: ',
+                style: TextStyle(fontSize: 12, color: VydraColors.textSecondary)),
+            for (final int beats in <int>[4, 8])
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: Text('$beats beats'),
+                  selected: _blendBeats == beats,
+                  onSelected: (_) => setState(() => _blendBeats = beats),
+                ),
+              ),
+          ],
+        ),
+        Row(
+          children: <Widget>[
+            const Expanded(
+              child: Text(
+                'Tempo match (requested; see the honest note below)',
+                style: TextStyle(fontSize: 12, color: VydraColors.textSecondary),
+              ),
+            ),
+            Switch(
+              value: _blendTempoMatch,
+              onChanged: (bool v) => setState(() => _blendTempoMatch = v),
+            ),
+          ],
+        ),
+        ElevatedButton(
+          onPressed: _audioBusy ? null : _runDjBlend,
+          child: const Text('Blend'),
+        ),
+      ],
+      const SizedBox(height: 6),
+      const Text(
+        'Renders ONE mixed entry that replaces both songs (one '
+        'undo step restores them). B is phase-aligned to A\u2019s '
+        'grid at the handover with an equal-power crossfade. '
+        'Honest limit: this build does not tempo-stretch natively, '
+        'so tempos are NOT matched — beats align at the handover, '
+        'then drift. The result says so too.',
+        style: TextStyle(fontSize: 11, color: VydraColors.textTertiary),
+      ),
+    ]);
+  }
+
+  Widget _buildVoiceCard() {
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    final String? kind = e != null
+        ? e.entry.audioRenderKind
+        : (_clips.isNotEmpty ? _clips[_audioClipTarget].audioRenderKind : null);
+    return _audioCardShell('Voice Enhance', Icons.record_voice_over, <Widget>[
+      Text(
+        kind == 'voice'
+            ? 'Voice Enhance applied (rendered copy).'
+            : 'One tap renders a processed copy: loudness '
+                'normalize first, then three 80 Hz high-pass passes '
+                '(rumble), a +2.5 dB lift at 3 kHz (presence), light '
+                '2.5:1 compression and a limiter — the '
+                'creator_tools chain. The original file is untouched.',
+        style: const TextStyle(fontSize: 12, color: VydraColors.textSecondary),
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        children: <Widget>[
+          ElevatedButton(
+            onPressed: _audioBusy ? null : () => _renderTargetAudio(voice: true),
+            child: const Text('Enhance voice'),
+          ),
+          if (kind == 'voice')
+            TextButton(
+              onPressed: _audioBusy ? null : _removeTargetAudioRender,
+              child: const Text('Remove'),
+            ),
+        ],
+      ),
+    ]);
+  }
+
 
   void _toggleSpeedPanel() {
     if (!_canTrim) {
@@ -7843,6 +9103,25 @@ class _EditorScreenState extends State<EditorScreen> {
                     ),
                   ),
                 ],
+            // Beat-grid markers: a thin silver line on every
+            // grid line while a beat grid exists.
+            if (!_previewingExport &&
+                totalMs > 0 &&
+                widget.project.beatGrid != null)
+              for (int beatMs = widget.project.beatGrid!.offsetMs;
+                  beatMs <= totalMs;
+                  beatMs += (60000 / widget.project.beatGrid!.bpm).round())
+                Positioned(
+                  left: (xFor(beatMs / totalMs) - 0.5)
+                      .clamp(0.0, width - 1)
+                      .toDouble(),
+                  top: 0,
+                  bottom: 0,
+                  child: Container(
+                    width: 1,
+                    color: const Color(0x66C0C0C8),
+                  ),
+                ),
             // A darker line on every clip join, matching V1's
             // dividers.
             if (!_previewingExport && totalMs > 0)
@@ -8184,6 +9463,65 @@ class _EditorScreenState extends State<EditorScreen> {
             _toolTile(tool),
       ];
     }
+    if (_tab == 3) {
+      // The Audio tab: every tile is real (DJ engine round).
+      return <Widget>[
+        for (final EditorTool tool in kEditorTabs[3].tools)
+          if (tool.name == 'Audio Tools') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _audioPanel == 'tools',
+              onTap: () => _toggleAudioPanel('tools'),
+            ),
+          ] else if (tool.name == 'Volume Envelope') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              premium: true,
+              selected: _audioPanel == 'envelope',
+              onTap: () => _toggleAudioPanel('envelope'),
+            ),
+          ] else if (tool.name == 'Beat Grid') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _audioPanel == 'grid',
+              onTap: () => _toggleAudioPanel('grid'),
+            ),
+          ] else if (tool.name == 'Beat Pump') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              premium: true,
+              selected: _audioPanel == 'pump',
+              onTap: () => _toggleAudioPanel('pump'),
+            ),
+          ] else if (tool.name == 'DJ Blend') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              premium: true,
+              selected: _audioPanel == 'blend',
+              onTap: () => _toggleAudioPanel('blend'),
+            ),
+          ] else if (tool.name == 'Audio Split') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              onTap: _audioSplit,
+            ),
+          ] else if (tool.name == 'Voice Enhance') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _audioPanel == 'voice',
+              onTap: () => _toggleAudioPanel('voice'),
+            ),
+          ] else
+            _toolTile(tool),
+      ];
+    }
     return <Widget>[
       for (final EditorTool tool in kEditorTabs[_tab].tools)
         _toolTile(tool),
@@ -8267,6 +9605,20 @@ class _EditorScreenState extends State<EditorScreen> {
                 'Effects (spatial grade) are not rendered in the '
                     'iOS build yet',
             ].join(' · '),
+      audioNote: (_clips.any(
+                (EditClip c) => !c.audio.isDefault || c.hasAudioRender,
+              ) ||
+              _aTracks.any(
+                (List<OverlayClip> track) => track.any(
+                  (OverlayClip e) => !e.audio.isDefault || e.hasAudioRender,
+                ),
+              ) ||
+              widget.project.normalizeAudio)
+          ? 'Audio settings render natively before export '
+              '(volume, fades, envelope, beat pump, normalize) — '
+              'an unrendered clip is rendered first, never '
+              'approximated'
+          : null,
       presetId: _presetFrames.containsKey(widget.project.exportPreset)
           ? widget.project.exportPreset
           : 'source',
@@ -9563,6 +10915,7 @@ class _ExportCard extends StatelessWidget {
     required this.onTogglePreview,
     this.extraNote,
     this.gradeNote,
+    this.audioNote,
   });
 
   /// True for photo projects: the card explains that photo export
@@ -9585,6 +10938,10 @@ class _ExportCard extends StatelessWidget {
   /// non-neutral grade (M3) — the export renders the grade's
   /// LUT into the file; null when there is no grade.
   final String? gradeNote;
+
+  /// Audio pipeline line (DJ round): shown while any clip/entry
+  /// carries audio settings or a render, or normalize is on.
+  final String? audioNote;
   final bool exporting;
   final double? progress;
   final String? exportedPath;
@@ -9665,6 +11022,16 @@ class _ExportCard extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               gradeNote!,
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+          ],
+          if (audioNote != null && hasVideo && !photoProject) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              audioNote!,
               style: const TextStyle(
                 fontSize: 12,
                 color: VydraColors.textTertiary,
@@ -9983,4 +11350,63 @@ class _SettingsRow extends StatelessWidget {
       onTap: onTap,
     );
   }
+}
+
+/// The Volume Envelope panel's curve: dB (top +12, bottom -60)
+/// against clip-local time, piecewise-linear in dB like the
+/// engine's envelope_gain_db, with draggable points.
+class _EnvelopePainter extends CustomPainter {
+  const _EnvelopePainter({
+    required this.points,
+    required this.durationMs,
+    required this.selected,
+  });
+
+  final List<EnvelopePoint> points;
+  final int durationMs;
+  final int? selected;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Paint bg = Paint()..color = const Color(0xFF101010);
+    canvas.drawRect(Offset.zero & size, bg);
+    final double zeroY = (12.0 / 72.0) * size.height;
+    final Paint zeroLine = Paint()
+      ..color = const Color(0xFF3A3A40)
+      ..strokeWidth = 1;
+    canvas.drawLine(Offset(0, zeroY), Offset(size.width, zeroY), zeroLine);
+    double xFor(int tMs) =>
+        durationMs <= 0 ? 0 : tMs / durationMs * size.width;
+    double yFor(double db) => (12.0 - db) / 72.0 * size.height;
+    final Paint line = Paint()
+      ..color = VydraColors.silver
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke;
+    final Path path = Path();
+    if (points.isEmpty) {
+      path.moveTo(0, zeroY);
+      path.lineTo(size.width, zeroY);
+    } else {
+      path.moveTo(0, yFor(points.first.db));
+      for (final EnvelopePoint pt in points) {
+        path.lineTo(xFor(pt.tMs), yFor(pt.db));
+      }
+      path.lineTo(size.width, yFor(points.last.db));
+    }
+    canvas.drawPath(path, line);
+    for (int i = 0; i < points.length; i++) {
+      final Offset c = Offset(xFor(points[i].tMs), yFor(points[i].db));
+      final Paint dot = Paint()
+        ..color = i == selected
+            ? VydraColors.accent
+            : VydraColors.silver;
+      canvas.drawCircle(c, i == selected ? 6 : 4.5, dot);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_EnvelopePainter oldDelegate) =>
+      oldDelegate.points != points ||
+      oldDelegate.durationMs != durationMs ||
+      oldDelegate.selected != selected;
 }
