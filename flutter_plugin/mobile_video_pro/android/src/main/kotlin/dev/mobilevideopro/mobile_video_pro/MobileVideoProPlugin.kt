@@ -16,7 +16,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import androidx.media3.common.Effect
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -70,6 +73,26 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
     }
 
     private val jobs = mutableMapOf<String, ExportJob>()
+
+    /** One parsed clips-export entry: a kept range of its own
+     *  source file plus the playback rate to apply to it. */
+    private data class ClipSpec(
+        val sourcePath: String,
+        val startMs: Long,
+        val endMs: Long,
+        val speed: Double
+    )
+
+    /** A [SpeedProvider] holding one constant rate for a whole
+     *  item — the provider half of Media3's speed-changing effect
+     *  pair (see Effects.createExperimentalSpeedChangingEffect):
+     *  the rate never changes inside the item, so there is no
+     *  next change point. */
+    private class ConstantSpeedProvider(private val speed: Float) : SpeedProvider {
+        override fun getSpeed(timeUs: Long): Float = speed
+        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long =
+            androidx.media3.common.C.TIME_UNSET
+    }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         appContext = binding.applicationContext
@@ -387,7 +410,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         // Media3 concatenates into the one output file. This is the
         // segments shape generalised across sources. Mutually
         // exclusive with the trim range and with segments.
-        var clips: List<Triple<String, Long, Long>>? = null
+        var clips: List<ClipSpec>? = null
         if (clipsArg != null) {
             if (trimStartMs != null || trimEndMs != null || segments != null) {
                 result.error(
@@ -405,12 +428,19 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 )
                 return
             }
-            val parsedClips = mutableListOf<Triple<String, Long, Long>>()
+            val parsedClips = mutableListOf<ClipSpec>()
             for (entry in clipsArg) {
                 val map = entry as? Map<*, *>
                 val clipPath = map?.str("sourcePath")
                 val startMs = map?.long("startMs")
                 val endMs = map?.long("endMs")
+                // Per-clip playback rate (absent = normal speed).
+                // Media3's speed path (the experimental
+                // speed-changing effect pair) resamples audio and
+                // retimes video frames together, so the two stay
+                // in sync; the accepted band matches the Dart
+                // validator's.
+                val speed = (map?.get("speed") as? Number)?.toDouble() ?: 1.0
                 if (clipPath.isNullOrBlank() || startMs == null || endMs == null) {
                     result.error(
                         "invalid_clips",
@@ -443,7 +473,15 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     )
                     return
                 }
-                parsedClips.add(Triple(clipPath, startMs, endMs))
+                if (speed <= 0.0 || speed > 8.0) {
+                    result.error(
+                        "invalid_clips",
+                        "Clip speed must be a positive rate no greater than 8x.",
+                        null
+                    )
+                    return
+                }
+                parsedClips.add(ClipSpec(clipPath, startMs, endMs, speed))
             }
             clips = parsedClips
         }
@@ -499,7 +537,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         fun editedItemFor(
             sourcePath: String,
             startMs: Long?,
-            endMs: Long?
+            endMs: Long?,
+            speed: Double = 1.0
         ): EditedMediaItem {
             val mediaItemBuilder = androidx.media3.common.MediaItem.Builder()
                 .setUri(Uri.fromFile(File(sourcePath)))
@@ -510,6 +549,25 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 if (endMs != null) clipping.setEndPositionMs(endMs)
                 mediaItemBuilder.setClippingConfiguration(clipping.build())
             }
+            // The item's effects: the presentation first, then —
+            // for a sped-up or slowed-down clip — Media3's
+            // speed-changing pair. createExperimentalSpeedChanging-
+            // Effect is the one sanctioned route that retimes
+            // BOTH streams together: its audio processor resamples
+            // the sound (pitch-corrected) and its video effect
+            // re-times frames against the same SpeedProvider, so
+            // the item's audio and video durations both become
+            // (range / speed) and stay in sync. A rate of exactly
+            // 1.0 adds nothing.
+            val videoEffects = mutableListOf<Effect>(presentation)
+            val audioProcessors = mutableListOf<AudioProcessor>()
+            if (speed != 1.0) {
+                val speedPair = Effects.createExperimentalSpeedChangingEffect(
+                    ConstantSpeedProvider(speed.toFloat())
+                )
+                audioProcessors.add(speedPair.first)
+                videoEffects.add(speedPair.second)
+            }
             return EditedMediaItem.Builder(mediaItemBuilder.build())
                 // muteAudio silences exactly like includeAudio=false;
                 // this builder serves BOTH the single-item (trim)
@@ -517,7 +575,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 // so both export shapes honour it.
                 .setRemoveAudio(!includeAudio || muteAudio)
                 .setFrameRate(frameRate)
-                .setEffects(Effects(emptyList(), listOf(presentation)))
+                .setEffects(Effects(audioProcessors, videoEffects))
                 .build()
         }
         // A clips export builds one item per clip (each from its
@@ -525,7 +583,9 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         // of the one input; a plain or trimmed export is the
         // single-item case of the same shape.
         val editedItems: List<EditedMediaItem> =
-            clips?.map { (path, startMs, endMs) -> editedItemFor(path, startMs, endMs) }
+            clips?.map { spec ->
+                editedItemFor(spec.sourcePath, spec.startMs, spec.endMs, spec.speed)
+            }
                 ?: segments?.map { (startMs, endMs) ->
                     editedItemFor(inputPath, startMs, endMs)
                 }

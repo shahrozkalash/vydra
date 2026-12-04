@@ -127,6 +127,12 @@ List<ExportIssue> validateExportConfig(ExportConfig c) {
       if (clip.end <= clip.start) {
         error('invalid_clips', 'Clip end must be after clip start.');
       }
+      if (clip.speed.isNaN || clip.speed <= 0 || clip.speed > 8) {
+        error(
+          'invalid_clips',
+          'Clip speed must be a positive rate no greater than 8x.',
+        );
+      }
     }
   }
   return out;

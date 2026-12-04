@@ -94,7 +94,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
     tools: <EditorTool>[
       EditorTool('Video Tools', Icons.movie),
       EditorTool('Editor Core', Icons.tune),
-      EditorTool('Speed & Reverse', Icons.speed),
+      EditorTool('Speed', Icons.speed),
       EditorTool('Keyframes', Icons.timeline),
       EditorTool('Clean Cut (I-frame)', Icons.content_cut),
       EditorTool('Multicam', Icons.switch_video),
@@ -846,6 +846,15 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// Whether the trim sliders are expanded above the Edit tools dock.
   bool _trimOpen = false;
+
+  /// Whether the speed panel is expanded above the Edit tools
+  /// dock (the Speed tile's rate chips for one V1 clip).
+  bool _speedOpen = false;
+
+  /// The rates the Speed panel offers, slowest to fastest.
+  static const List<double> _speedRates = <double>[
+    0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0,
+  ];
   final ImagePicker _picker = ImagePicker();
   final MobileVideoExporter _exporter = MobileVideoExporter();
   VideoPlayerController? _controller;
@@ -1088,6 +1097,12 @@ class _EditorScreenState extends State<EditorScreen> {
         _initClipsFromProject(controller.value.duration.inMilliseconds);
       }
     });
+    if (!isExport && _clips.isNotEmpty) {
+      // The first clip's rate applies from the very first frame
+      // (export previews always play at normal speed).
+      final double rate = _clips.first.speed;
+      await controller.setPlaybackSpeed(rate > 0 ? rate : 1.0);
+    }
   }
 
   /// Loads the preview player for `_clips[index]`, positioned at
@@ -1130,6 +1145,12 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     controller.addListener(() => _onPlaybackTick(controller));
     await controller.setVolume(widget.project.muted ? 0.0 : 1.0);
+    // The clip's own playback rate: the preview plays the source
+    // at the clip's speed, exactly as the export will render it
+    // (the player's rate also shifts the audio's pitch — the
+    // export's Media3 speed processor pitch-corrects instead;
+    // timing is identical either way).
+    await controller.setPlaybackSpeed(clip.speed > 0 ? clip.speed : 1.0);
     _sourceDurations[clip.sourcePath] =
         controller.value.duration.inMilliseconds;
     _sourceSizes[clip.sourcePath] = controller.value.size;
@@ -1325,11 +1346,12 @@ class _EditorScreenState extends State<EditorScreen> {
   // SOURCE clock. These helpers translate between the two.
   // ------------------------------------------------------------------
 
-  /// Total duration of the edit: the clips' durations summed.
+  /// Total duration of the edit: the clips' EDIT durations
+  /// summed — each clip's source span divided by its speed.
   int get _editDurationMs {
     int total = 0;
     for (final EditClip clip in _clips) {
-      total += clip.durationMs;
+      total += clip.editDurationMs;
     }
     return total;
   }
@@ -1338,7 +1360,7 @@ class _EditorScreenState extends State<EditorScreen> {
   int _clipStartOffset(int index) {
     int offset = 0;
     for (int i = 0; i < index && i < _clips.length; i++) {
-      offset += _clips[i].durationMs;
+      offset += _clips[i].editDurationMs;
     }
     return offset;
   }
@@ -1346,14 +1368,17 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The playhead's position on the EDIT's clock, given the
   /// current controller's SOURCE position: whole clips before the
   /// current one, plus how far into the current clip the playhead
-  /// sits (clamped to the clip's kept range).
+  /// sits — the source distance from the clip's in-point divided
+  /// by the clip's speed (clamped to the clip's edit span).
   int _editPositionMs(int sourcePositionMs) {
     if (_clips.isEmpty || _currentClipIndex >= _clips.length) {
       return sourcePositionMs;
     }
     final EditClip clip = _clips[_currentClipIndex];
-    final int intoClip = (sourcePositionMs - clip.startMs)
-        .clamp(0, clip.durationMs)
+    final double rate = clip.speed > 0 ? clip.speed : 1.0;
+    final int intoClip = ((sourcePositionMs - clip.startMs) / rate)
+        .round()
+        .clamp(0, clip.editDurationMs)
         .toInt();
     return _clipStartOffset(_currentClipIndex) + intoClip;
   }
@@ -1364,7 +1389,7 @@ class _EditorScreenState extends State<EditorScreen> {
   int? _clipIndexAtEditMs(int editMs) {
     int offset = 0;
     for (int i = 0; i < _clips.length; i++) {
-      final int duration = _clips[i].durationMs;
+      final int duration = _clips[i].editDurationMs;
       if (editMs < offset + duration) return i;
       offset += duration;
     }
@@ -2056,6 +2081,9 @@ class _EditorScreenState extends State<EditorScreen> {
                   sourcePath: clip.sourcePath,
                   startMs: 0,
                   endMs: duration,
+                  // Reset widens the RANGE; the clip's speed is a
+                  // separate control (the Speed panel's 1x chip).
+                  speed: clip.speed,
                 )
               : _clips[i],
       ];
@@ -2098,11 +2126,15 @@ class _EditorScreenState extends State<EditorScreen> {
             sourcePath: clip.sourcePath,
             startMs: clip.startMs,
             endMs: positionMs,
+            // Both halves keep the clip's rate: a split divides
+            // the source range, not the speed.
+            speed: clip.speed,
           ),
           EditClip(
             sourcePath: clip.sourcePath,
             startMs: positionMs,
             endMs: clip.endMs,
+            speed: clip.speed,
           ),
           ..._clips.sublist(_currentClipIndex + 1),
         ];
@@ -2213,7 +2245,15 @@ class _EditorScreenState extends State<EditorScreen> {
           _previewingExport;
       setState(() {
         _clips = <EditClip>[
-          EditClip(sourcePath: source, startMs: 0, endMs: duration),
+          EditClip(
+            sourcePath: source,
+            startMs: 0,
+            endMs: duration,
+            // The range resets; the speed is kept from the first
+            // clip (a merge into one clip cannot keep several
+            // rates — the Speed panel's 1x chip resets it fully).
+            speed: _clips.first.speed,
+          ),
         ];
         _selectedClip = null;
         _selectedOverlay = null;
@@ -2232,6 +2272,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 sourcePath: c.sourcePath,
                 startMs: 0,
                 endMs: _sourceDurationOf(c.sourcePath) ?? c.endMs,
+                speed: c.speed,
               ),
             )
             .toList();
@@ -2318,6 +2359,7 @@ class _EditorScreenState extends State<EditorScreen> {
           _sourceDurationOf(firstClip.sourcePath);
       final bool untouchedSingle = _clips.length == 1 &&
           firstClip.startMs == 0 &&
+          firstClip.speed == 1.0 &&
           firstSourceDuration != null &&
           firstClip.endMs >= firstSourceDuration;
       final ExportConfig config = ExportConfig(
@@ -2332,6 +2374,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     sourcePath: c.sourcePath,
                     start: Duration(milliseconds: c.startMs),
                     end: Duration(milliseconds: c.endMs),
+                    speed: c.speed,
                   ),
                 )
                 .toList(),
@@ -2510,6 +2553,11 @@ class _EditorScreenState extends State<EditorScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: _buildTrimCard(),
                 ),
+              if (_tab == 0 && _speedOpen && _canTrim)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: _buildSpeedCard(),
+                ),
               if (_showTimeline) _buildTimeline(),
             ],
           ),
@@ -2640,6 +2688,8 @@ class _EditorScreenState extends State<EditorScreen> {
     HapticFeedback.selectionClick();
     setState(() {
       _trimOpen = !_trimOpen;
+      // One panel at a time above the strip.
+      if (_trimOpen) _speedOpen = false;
     });
     if (_trimOpen && !_previewingExport && _clips.isNotEmpty) {
       // Show the clip the sliders will edit: the selected clip if
@@ -2699,6 +2749,156 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The clip the Speed panel edits: the timeline-selected clip
+  /// when there is one, else the clip under the playhead (the one
+  /// the preview is showing) — the same targeting Trim uses.
+  int get _speedTargetIndex {
+    final int? selected = _validSelectedClip;
+    if (selected != null) return selected;
+    if (_currentClipIndex >= 0 && _currentClipIndex < _clips.length) {
+      return _currentClipIndex;
+    }
+    return 0;
+  }
+
+  void _toggleSpeedPanel() {
+    if (!_canTrim) {
+      _showSnack(context, 'Import a video first');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _speedOpen = !_speedOpen;
+      // One panel at a time above the strip.
+      if (_speedOpen) _trimOpen = false;
+    });
+  }
+
+  /// Sets the speed panel's target clip to [rate] and persists.
+  /// The preview follows immediately when the target is the clip
+  /// on screen; the export picks the rate up from the clips list.
+  Future<void> _applySpeed(double rate) async {
+    final int target = _speedTargetIndex;
+    if (target < 0 || target >= _clips.length) return;
+    if (_clips[target].speed == rate) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _clips = <EditClip>[
+        for (int i = 0; i < _clips.length; i++)
+          i == target ? _clips[i].copyWith(speed: rate) : _clips[i],
+      ];
+    });
+    if (target == _currentClipIndex && !_previewingExport) {
+      await _controller?.setPlaybackSpeed(rate);
+    }
+    await _persistClips();
+  }
+
+  static String _speedLabel(double rate) {
+    if (rate == rate.roundToDouble()) return '${rate.toInt()}×';
+    return '$rate×';
+  }
+
+  /// The Speed panel: one row of rate chips for the target clip.
+  /// Changing the rate rescales the clip's span on the edit
+  /// timeline (its source range is untouched), which the timeline,
+  /// the playhead mapping and the export all read from the same
+  /// clips model.
+  Widget _buildSpeedCard() {
+    final int target = _speedTargetIndex;
+    final EditClip clip = _clips[target];
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        gradient: VydraColors.surfaceSheen,
+        borderRadius: VydraRadii.cardRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.speed,
+                size: 18,
+                color: VydraColors.silver,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Speed · clip ${target + 1} of ${_clips.length}',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+              ),
+              Text(
+                '${_formatDuration(Duration(milliseconds: clip.durationMs))}'
+                ' → '
+                '${_formatDuration(Duration(milliseconds: clip.editDurationMs))}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final double rate in _speedRates)
+                GestureDetector(
+                  onTap: () => _applySpeed(rate),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: clip.speed == rate
+                          ? VydraColors.glassSelected
+                          : VydraColors.surfaceFrosted,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: clip.speed == rate
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                      ),
+                    ),
+                    child: Text(
+                      _speedLabel(rate),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: clip.speed == rate
+                            ? VydraColors.silver
+                            : VydraColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Slower stretches the clip on the timeline, faster '
+            'shrinks it. Sound is retimed with the picture in the '
+            'export.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Whether the timeline bar shows: Edit tab, a video project
   /// with an imported clip whose player is initialized.
   bool get _showTimeline =>
@@ -2720,8 +2920,11 @@ class _EditorScreenState extends State<EditorScreen> {
     final int clamped = editMs.clamp(0, _editDurationMs).toInt();
     final int index = _clipIndexAtEditMs(clamped) ?? 0;
     final EditClip clip = _clips[index];
-    final int sourceMs =
-        clip.startMs + (clamped - _clipStartOffset(index));
+    // Edit distance into the clip becomes source distance at the
+    // clip's rate.
+    final double rate = clip.speed > 0 ? clip.speed : 1.0;
+    final int sourceMs = clip.startMs +
+        ((clamped - _clipStartOffset(index)) * rate).round();
     if (index == _currentClipIndex) {
       controller.seekTo(Duration(milliseconds: sourceMs));
       _syncOverlayPlayers();
@@ -2835,7 +3038,7 @@ class _EditorScreenState extends State<EditorScreen> {
           ' long';
     } else if (clip != null) {
       label = 'Clip ${selected! + 1} of ${_clips.length} · '
-          '${_formatDuration(Duration(milliseconds: clip.durationMs))}'
+          '${_formatDuration(Duration(milliseconds: clip.editDurationMs))}'
           ' long';
     } else {
       label = '${_clips.length} clips — tap a clip to select it';
@@ -3796,7 +3999,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   top: 2,
                   bottom: 2,
                   width: xFor(
-                        (_clipStartOffset(i) + _clips[i].durationMs) /
+                        (_clipStartOffset(i) + _clips[i].editDurationMs) /
                             totalMs,
                       ) -
                       xFor(_clipStartOffset(i) / totalMs),
@@ -3805,7 +4008,7 @@ class _EditorScreenState extends State<EditorScreen> {
                           _clips[i],
                           xFor(
                                 (_clipStartOffset(i) +
-                                        _clips[i].durationMs) /
+                                        _clips[i].editDurationMs) /
                                     totalMs,
                               ) -
                               xFor(_clipStartOffset(i) / totalMs),
@@ -3832,7 +4035,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     top: 0,
                     bottom: 0,
                     width: xFor(
-                          (_clipStartOffset(i) + _clips[i].durationMs) /
+                          (_clipStartOffset(i) + _clips[i].editDurationMs) /
                               totalMs,
                         ) -
                         xFor(_clipStartOffset(i) / totalMs),
@@ -4146,7 +4349,19 @@ class _EditorScreenState extends State<EditorScreen> {
           onTap: _importing ? null : _onImportTileTap,
         ),
         for (final EditorTool tool in kEditorTabs[0].tools)
-          _toolTile(tool),
+          if (tool.name == 'Speed')
+            // The real Speed tool (video projects only — a still
+            // has no rate to change): its chips expand in the
+            // center stage above the strip, like Trim's sliders.
+            if (!widget.project.isPhoto)
+              _DockTile(
+                icon: Icons.speed,
+                label: 'Speed',
+                selected: _speedOpen,
+                onTap: _toggleSpeedPanel,
+              )
+          else
+            _toolTile(tool),
       ];
     }
     return <Widget>[
@@ -4182,7 +4397,7 @@ class _EditorScreenState extends State<EditorScreen> {
           ' – '
           '${_formatDuration(Duration(milliseconds: only.endMs))}'
           ' · '
-          '${_formatDuration(Duration(milliseconds: only.durationMs))}'
+          '${_formatDuration(Duration(milliseconds: only.editDurationMs))}'
           ' long';
     } else {
       rangeLabel = 'Full clip · no cuts';

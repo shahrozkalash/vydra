@@ -37,6 +37,7 @@ class EditClip {
     required this.sourcePath,
     required this.startMs,
     required this.endMs,
+    this.speed = 1.0,
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -44,6 +45,9 @@ class EditClip {
       sourcePath: json['sourcePath'] as String? ?? '',
       startMs: (json['startMs'] as num?)?.toInt() ?? 0,
       endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+      // Projects saved before per-clip speed existed have no
+      // 'speed' key: they load at normal speed.
+      speed: (json['speed'] as num?)?.toDouble() ?? 1.0,
     );
   }
 
@@ -51,13 +55,36 @@ class EditClip {
   final int startMs;
   final int endMs;
 
+  /// Playback rate of this clip (1.0 = normal). The clip's source
+  /// range still spans [startMs, endMs); on the EDIT timeline it
+  /// occupies [editDurationMs] — the source span divided by the
+  /// rate. Every edit-clock computation (total duration, playhead
+  /// mapping, splits, export) must use [editDurationMs], never
+  /// [durationMs].
+  final double speed;
+
+  /// The clip's span on its own source clock.
   int get durationMs => endMs - startMs;
 
-  EditClip copyWith({String? sourcePath, int? startMs, int? endMs}) {
+  /// The clip's span on the EDIT clock: the source span played at
+  /// [speed]. A non-positive stored speed (corrupt data) is read
+  /// as normal speed rather than dividing by zero.
+  int get editDurationMs {
+    final double rate = speed > 0 ? speed : 1.0;
+    return (durationMs / rate).round();
+  }
+
+  EditClip copyWith({
+    String? sourcePath,
+    int? startMs,
+    int? endMs,
+    double? speed,
+  }) {
     return EditClip(
       sourcePath: sourcePath ?? this.sourcePath,
       startMs: startMs ?? this.startMs,
       endMs: endMs ?? this.endMs,
+      speed: speed ?? this.speed,
     );
   }
 
@@ -66,6 +93,10 @@ class EditClip {
       'sourcePath': sourcePath,
       'startMs': startMs,
       'endMs': endMs,
+      // Written only when it differs from normal speed, so older
+      // files stay byte-stable and the key's absence keeps its
+      // "pre-speed project" meaning.
+      if (speed != 1.0) 'speed': speed,
     };
   }
 }

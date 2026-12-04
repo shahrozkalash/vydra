@@ -30,16 +30,28 @@ class ExportClip {
     required this.sourcePath,
     required this.start,
     required this.end,
+    this.speed = 1.0,
   });
 
   final String sourcePath;
   final Duration start;
   final Duration end;
 
+  /// Playback rate applied to this clip (1.0 = normal speed). The
+  /// clip still renders the source range [start, end); in the
+  /// output it occupies (end − start) / speed. Sent as `speed`
+  /// only when it differs from 1.0. Android (Media3) applies it
+  /// through the transformer's experimental speed-changing effect
+  /// (a paired audio processor + video effect, so sound and
+  /// picture stay in sync); the iOS build refuses clips entirely,
+  /// speed included.
+  final double speed;
+
   Map<String, Object?> toMap() => {
     'sourcePath': sourcePath,
     'startMs': start.inMilliseconds,
     'endMs': end.inMilliseconds,
+    if (speed != 1.0) 'speed': speed,
   };
 }
 
