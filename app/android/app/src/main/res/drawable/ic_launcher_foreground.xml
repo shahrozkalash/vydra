@@ -1,10 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher foreground: the full "Vydra" wordmark, drawn as monoline
+     stroke letterforms (vector drawables have no text element) in flat
+     chrome-silver — stroke gradients are not reliably applied by
+     VectorDrawable, so the brief's flat-silver fallback is used.
+     Baseline y=64, cap top y=44, x-height y=52, descender to ~73;
+     ink spans x 24-82.5, inside the adaptive-icon safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#8B7CFF"
-        android:pathData="M30,32 L54,80 L78,32 L67,32 L54,60 L41,32 Z"/>
+        android:fillColor="#00000000"
+        android:strokeColor="#D9D9DE"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M24,44 L29.5,64 L35,44 M37.5,52 L42.8,61 M47.5,52 L42.8,61 L41.2,69.5 Q40.6,73.6 37.6,72.8 M61,44 L61,64 M61,53.2 C58.5,51.2 54.5,51.2 52.6,54.2 C50.8,57 50.8,59.5 52.6,61.8 C54.5,64.3 58.5,64.3 61,62.2 M63.5,52 L63.5,64 M63.5,58 C64,53 67.5,51.5 70.5,52.3 M82.5,52 L82.5,64 M82.2,54.8 C80.2,51.8 75,51.8 73.9,56.8 C73,61.8 76.8,64.6 79.8,63.8 C81,63.4 82,62.6 82.4,61.6"/>
 </vector>
