@@ -1,0 +1,82 @@
+name: Build iOS
+
+# Builds an UNSIGNED Vydra iOS IPA in the cloud so the iOS side of the
+# app — including the mobile_video_pro plugin's Swift code, which the
+# Android workflow never compiles — gets CI-verified.
+#
+# COST: macOS runners on a private repo bill at 10x the Linux rate.
+# That is why this workflow is MANUAL (workflow_dispatch) only: run it
+# deliberately for iOS checks, never on every push.
+#
+# The first run also generates the missing app/ios/ scaffold with
+# `flutter create --platforms=ios` (the M1 scaffold was Android-only),
+# adds the photo-library usage descriptions the app needs, and commits
+# the scaffold back to the repo so later runs skip generation.
+#
+# The IPA is unsigned (--no-codesign): it proves the code compiles and
+# packages. Installing on a real iPhone still needs signing (a paid
+# Apple Developer account + TestFlight, or a sideload signer).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v5
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate iOS scaffold if missing
+        run: |
+          if [ ! -d ios ]; then
+            cp lib/main.dart /tmp/main.dart.bak
+            cp pubspec.yaml /tmp/pubspec.yaml.bak
+            flutter create --platforms=ios --org com.vydra --project-name vydra .
+            cp /tmp/main.dart.bak lib/main.dart
+            cp /tmp/pubspec.yaml.bak pubspec.yaml
+            echo "SCAFFOLD_GENERATED=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Add photo usage descriptions and iOS 14 floor
+        run: |
+          PLIST=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Vydra needs access to your photo library so you can import videos and photos to edit.'" "$PLIST" || /usr/libexec/PlistBuddy -c "Set :NSPhotoLibraryUsageDescription 'Vydra needs access to your photo library so you can import videos and photos to edit.'" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryAddUsageDescription string 'Vydra saves your exported videos and images to your photo library.'" "$PLIST" || /usr/libexec/PlistBuddy -c "Set :NSPhotoLibraryAddUsageDescription 'Vydra saves your exported videos and images to your photo library.'" "$PLIST"
+          if [ -f ios/Podfile ]; then
+            sed -E -i '' "s/platform :ios, '[0-9.]+'/platform :ios, '14.0'/" ios/Podfile || true
+          fi
+
+      - name: Commit the generated scaffold back to the repo
+        if: env.SCAFFOLD_GENERATED == 'true'
+        working-directory: ${{ github.workspace }}
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add app/ios app/.metadata
+          git commit -m "Add iOS scaffold (generated in CI) + photo usage descriptions"
+          git push
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build unsigned IPA
+        run: flutter build ipa --no-codesign
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: vydra-ios-ipa
+          path: app/build/ios/ipa/*.ipa
