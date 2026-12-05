@@ -1938,6 +1938,34 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }.start()
     }
 
+    /** Parses a keyframe point list in the wire form the app
+     *  sends ({tMs, easing, v} maps — see _kfToMaps in the
+     *  app): null when the value is absent or not a list, so
+     *  specs without keyframes keep their old shape. */
+    private fun parseKfPoints(
+        raw: Any?
+    ): List<NativeMediaEngine.KfPoint>? {
+        val list = raw as? List<*> ?: return null
+        return list.mapNotNull { e ->
+            val p = e as? Map<*, *>
+            val t = (p?.get("tMs") as? Number)?.toLong()
+            val rawV = p?.get("v") as? Map<*, *>
+            if (t == null || rawV == null) {
+                null
+            } else {
+                val values = mutableMapOf<String, Double>()
+                for ((k, v) in rawV) {
+                    if (v is Number) values[k.toString()] = v.toDouble()
+                }
+                NativeMediaEngine.KfPoint(
+                    t,
+                    p["easing"] as? String ?: "linear",
+                    values
+                )
+            }
+        }
+    }
+
     private fun compositeOverlays(call: MethodCall, result: MethodChannel.Result) {
         val basePath = call.argument<String>("basePath")
         val outputPath = call.argument<String>("outputPath")
@@ -2146,7 +2174,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             )
         }
         // Per-clip video effects (Phase D): {startMs, endMs,
-        // kind, intensity} maps on the base clock.
+        // kind, intensity} maps on the base clock. Batch-2
+        // Phase C adds two optional keys: 'flavour' (the shake
+        // flavour; absent = 'both', the original shake) and
+        // 'kf' (the 'fx' strength keyframes over the span).
         val fxSpecs = mutableListOf<NativeMediaEngine.FxSpec>()
         for (entry in call.argument<List<*>>("fx") ?: emptyList<Any>()) {
             val map = entry as? Map<*, *>
@@ -2166,14 +2197,45 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 return
             }
             fxSpecs.add(
-                NativeMediaEngine.FxSpec(startMs, endMs, kind, intensity)
+                NativeMediaEngine.FxSpec(
+                    startMs, endMs, kind, intensity,
+                    flavour = map?.get("flavour") as? String ?: "both",
+                    kf = parseKfPoints(map?.get("kf"))
+                )
+            )
+        }
+        // V1 clip transform keyframes (Batch-2 Phase C):
+        // {startMs, endMs, kf} maps on the base clock — the
+        // span is the clip's edit span, the points are local
+        // to it and drive 'x' / 'y' / 'scale' / 'rot'.
+        val clipTransformSpecs =
+            mutableListOf<NativeMediaEngine.ClipTransformSpec>()
+        for (entry in call.argument<List<*>>("clipTransforms")
+            ?: emptyList<Any>()) {
+            val map = entry as? Map<*, *>
+            val startMs = (map?.get("startMs") as? Number)?.toLong()
+            val endMs = (map?.get("endMs") as? Number)?.toLong()
+            if (startMs == null || endMs == null) {
+                result.error(
+                    "invalid_arguments",
+                    "Every clip transform needs startMs and endMs.",
+                    null
+                )
+                return
+            }
+            clipTransformSpecs.add(
+                NativeMediaEngine.ClipTransformSpec(
+                    startMs, endMs,
+                    kf = parseKfPoints(map?.get("kf"))
+                )
             )
         }
         Thread {
             try {
                 nativeEngine.compositeOverlays(
                     basePath, specs, outputPath, operationId,
-                    particleSpecs, splitSpec, transitionSpecs, fxSpecs
+                    particleSpecs, splitSpec, transitionSpecs, fxSpecs,
+                    clipTransformSpecs
                 )
                 mainHandler.post {
                     result.success(

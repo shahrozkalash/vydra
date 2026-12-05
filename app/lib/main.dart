@@ -4599,6 +4599,10 @@ class _EditorScreenState extends State<EditorScreen> {
                   // The speed curve is span-relative too:
                   // cleared with the span it was authored over.
                   clearSpeedCurve: true,
+                  // The transform / FX keyframes are relative
+                  // to the clip's edit span: cleared with it,
+                  // the same rule.
+                  clearKf: true,
                 )
               : _clips[i],
       ];
@@ -4659,6 +4663,10 @@ class _EditorScreenState extends State<EditorScreen> {
                   clearChain: true,
                   clearAudioRender: true,
                   clearSpeedCurve: true,
+                  // The keyframe tracks are relative to the
+                  // edit span the trim just shortened: cleared,
+                  // like the speed curve above.
+                  clearKf: true,
                 )
               : _clips[i],
       ];
@@ -6777,14 +6785,20 @@ class _EditorScreenState extends State<EditorScreen> {
           _clips.length > 1 &&
           _clips.any((EditClip c) => c.hasTransition);
       // Phase D: per-clip effects also need the composite
-      // pass (they render in its base phase too).
+      // pass (they render in its base phase too). Batch-2
+      // Phase C: an FX whose strength is keyframed from 0
+      // counts too (hasFxSpec), and so do V1 transform
+      // keyframes — both render in the same base phase.
       final bool clipFxNeeded = Platform.isAndroid &&
-          _clips.any((EditClip c) => c.hasFx);
+          _clips.any((EditClip c) => c.hasFxSpec);
+      final bool clipTransformNeeded = Platform.isAndroid &&
+          _clips.any((EditClip c) => c.hasTransformKf);
       final bool compositeNeeded = overlayEntries.isNotEmpty ||
           fxCompositeNeeded ||
           textCompositeNeeded ||
           transitionsNeeded ||
-          clipFxNeeded;
+          clipFxNeeded ||
+          clipTransformNeeded;
       // The spatial grade pass (grade round 2): when any spatial
       // op, perspective tilt, or the mask is active, a native GL
       // grade pass runs AFTER the Media3 pass and BEFORE the
@@ -6926,6 +6940,8 @@ class _EditorScreenState extends State<EditorScreen> {
       final List<Map<String, Object?>> compositeTransitions =
           <Map<String, Object?>>[];
       final List<Map<String, Object?>> compositeFx =
+          <Map<String, Object?>>[];
+      final List<Map<String, Object?>> compositeClipTransforms =
           <Map<String, Object?>>[];
       if (compositeNeeded) {
         final int baseW = presetFrame?.width ?? config.profile.width;
@@ -7183,18 +7199,36 @@ class _EditorScreenState extends State<EditorScreen> {
           });
         }
         // Phase D clip effects: each clip's effect over its
-        // own edit span.
+        // own edit span. Batch-2 Phase C: the shake flavour
+        // rides along, and so do the FX strength keyframes
+        // (points local to the span, like the native spec).
         int fxCursorMs = 0;
         for (final EditClip c in _clips) {
-          if (c.hasFx) {
+          if (c.hasFxSpec) {
             compositeFx.add(<String, Object?>{
               'startMs': fxCursorMs,
               'endMs': fxCursorMs + c.editDurationMs,
               'kind': c.fxKind,
               'intensity': c.fxIntensity,
+              'flavour': c.fxFlavour,
+              if (c.fxKf.isNotEmpty) 'kf': _kfToMaps(c.fxKf),
             });
           }
           fxCursorMs += c.editDurationMs;
+        }
+        // Batch-2 Phase C clip transforms: each keyframed
+        // clip's transform track over its own edit span
+        // (points local to the span).
+        int xfCursorMs = 0;
+        for (final EditClip c in _clips) {
+          if (c.kf.isNotEmpty) {
+            compositeClipTransforms.add(<String, Object?>{
+              'startMs': xfCursorMs,
+              'endMs': xfCursorMs + c.editDurationMs,
+              'kf': _kfToMaps(c.kf),
+            });
+          }
+          xfCursorMs += c.editDurationMs;
         }
       }
       // One progress bar across the passes this export runs:
@@ -7271,6 +7305,7 @@ class _EditorScreenState extends State<EditorScreen> {
           split: compositeSplit,
           transitions: compositeTransitions,
           fx: compositeFx,
+          clipTransforms: compositeClipTransforms,
         );
         exportedPath = finalOutputPath;
       }
@@ -13953,6 +13988,24 @@ class _EditorScreenState extends State<EditorScreen> {
       _persistClips();
     }
 
+    // The Shake flavours (Batch-2 Phase C): which motion the
+    // shake's jitter takes in the export's blit.
+    const List<(String, String)> flavours = <(String, String)>[
+      ('both', 'Both ways'),
+      ('vertical', 'Vertical rock'),
+      ('horizontal', 'Horizontal'),
+      ('zoom', 'Zoom tremble'),
+    ];
+    void setFlavour(String flavour) {
+      setState(() {
+        _clips[target] = clip.copyWith(fxFlavour: flavour);
+        _exportedPath = null;
+        _exportedSizeBytes = null;
+        _exportError = null;
+      });
+      _persistClips();
+    }
+
     return _colorPanelCard(
       icon: Icons.auto_fix_high,
       title: 'Clip FX · clip ${target + 1} of ${_clips.length}',
@@ -13969,6 +14022,21 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
           ],
         ),
+        if (clip.fxKind == 'shake') ...<Widget>[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final (String, String) f in flavours)
+                _panelChip(
+                  label: f.$2,
+                  selected: clip.fxFlavour == f.$1,
+                  onTap: () => setFlavour(f.$1),
+                ),
+            ],
+          ),
+        ],
         if (clip.fxKind != 'none') ...<Widget>[
           const SizedBox(height: 10),
           _fxSliderRow(
@@ -13992,12 +14060,33 @@ class _EditorScreenState extends State<EditorScreen> {
               _persistClips();
             },
           ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              _panelActionChip(
+                clip.fxKf.isNotEmpty
+                    ? 'Strength keyframed — edit in Keyframes'
+                    : 'Animate strength in Keyframes',
+                selected: clip.fxKf.isNotEmpty,
+                onTap: () => _openKeyframesFor('fx:$target'),
+              ),
+            ],
+          ),
         ],
         const SizedBox(height: 8),
         _fxNote(
-          'The effect covers this whole clip in the export. '
-          'The preview shows the plain clip — effects render '
-          'while exporting, like transitions.',
+          clip.fxKf.isNotEmpty
+              ? 'The effect covers this whole clip in the '
+                  'export, with its strength following the '
+                  'keyframes (they replace the slider where '
+                  'set). The preview shows the plain clip — '
+                  'effects render while exporting, like '
+                  'transitions.'
+              : 'The effect covers this whole clip in the export. '
+                  'The preview shows the plain clip — effects render '
+                  'while exporting, like transitions.',
         ),
       ],
     );
@@ -17296,7 +17385,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// (the values undriven channels fall back to). A video
   /// overlay's base is its corner-inset placement (centre
   /// ≈ (0.825, 0.8), width 0.35) until Phase C gives entries
-  /// authored geometry.
+  /// authored geometry. Batch-2 Phase C adds the V1 clips:
+  /// a 'clip:<i>' target drives the clip's transform channels
+  /// (base = the identity transform: centre, full size, no
+  /// rotation) and, for a clip carrying an effect, an
+  /// 'fx:<i>' target drives its FX strength channel.
   List<
       ({
         String key,
@@ -17315,6 +17408,40 @@ class _EditorScreenState extends State<EditorScreen> {
           KfTrack kf,
           Map<String, double> base,
         })>[
+      for (int i = 0; i < _clips.length; i++) ...<
+          ({
+            String key,
+            String label,
+            int startMs,
+            int endMs,
+            KfTrack kf,
+            Map<String, double> base,
+          })>[
+        (
+          key: 'clip:$i',
+          label: 'Clip ${i + 1} · move',
+          startMs: _clipStartOffset(i),
+          endMs: _clipStartOffset(i) + _clips[i].editDurationMs,
+          kf: _clips[i].kf,
+          base: <String, double>{
+            'x': 0.5,
+            'y': 0.5,
+            'scale': 1.0,
+            'rot': 0.0,
+          },
+        ),
+        if (_clips[i].fxKind != 'none')
+          (
+            key: 'fx:$i',
+            label: 'Clip ${i + 1} · FX strength',
+            startMs: _clipStartOffset(i),
+            endMs: _clipStartOffset(i) + _clips[i].editDurationMs,
+            kf: _clips[i].fxKf,
+            base: <String, double>{
+              'fx': _clips[i].fxIntensity.toDouble(),
+            },
+          ),
+      ],
       for (final TextItem t in _texts)
         (
           key: 'text:${t.id}',
@@ -17383,7 +17510,19 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// Writes a new keyframe track back to the item [key] names.
   void _kfApplyTrack(String key, KfTrack next, {bool persist = true}) {
-    if (key.startsWith('text:')) {
+    if (key.startsWith('clip:') || key.startsWith('fx:')) {
+      final int index = int.parse(key.split(':')[1]);
+      if (index < 0 || index >= _clips.length) return;
+      setState(() {
+        _clips[index] = key.startsWith('clip:')
+            ? _clips[index].copyWith(kf: next)
+            : _clips[index].copyWith(fxKf: next);
+        _exportedPath = null;
+        _exportedSizeBytes = null;
+        _exportError = null;
+      });
+      if (persist) _persistClips();
+    } else if (key.startsWith('text:')) {
       _updateText(
         key.substring(5),
         (TextItem t) => t.copyWith(kf: next),
@@ -17430,6 +17569,8 @@ class _EditorScreenState extends State<EditorScreen> {
       _persistTexts();
     } else if (key.startsWith('image:')) {
       _persistImageOverlays();
+    } else if (key.startsWith('clip:') || key.startsWith('fx:')) {
+      _persistClips();
     } else {
       _persistOverlays();
     }
@@ -17452,6 +17593,14 @@ class _EditorScreenState extends State<EditorScreen> {
     final Map<String, double> frame =
         Map<String, double>.of(target.base);
     frame.addAll(target.kf.frameAt(localMs));
+    // Channels outside the shared channel list (the FX
+    // strength channel 'fx') are not covered by frameAt:
+    // resolve every base channel through the track directly
+    // so a driven base channel still wins.
+    for (final String channel in target.base.keys) {
+      final double? v = target.kf.value(channel, localMs);
+      if (v != null) frame[channel] = v;
+    }
     return frame;
   }
 
@@ -17558,6 +17707,20 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// Deletes one keyframe from a V1 clip (lane diamond tap):
+  /// its transform track, or its FX strength track when [fx].
+  void _kfDeleteClipPoint(int index, int tMs, {bool fx = false}) {
+    if (index < 0 || index >= _clips.length) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _clips[index] = fx
+          ? _clips[index]
+              .copyWith(fxKf: _clips[index].fxKf.removeAt(tMs))
+          : _clips[index].copyWith(kf: _clips[index].kf.removeAt(tMs));
+    });
+    _persistClips();
+  }
+
   /// Deletes one keyframe from a video overlay entry (lane
   /// diamond tap).
   void _kfDeleteVideoPoint(int track, int index, int tMs) {
@@ -17626,8 +17789,9 @@ class _EditorScreenState extends State<EditorScreen> {
         title: 'Keyframes',
         children: <Widget>[
           _fxNote(
-            'Nothing to keyframe yet — add a text (Edit tab), an '
-            'image overlay or a video overlay first.',
+            'Nothing to keyframe yet — import a video, or add a '
+            'text (Edit tab), an image overlay or a video '
+            'overlay first.',
           ),
         ],
       );
@@ -17677,6 +17841,8 @@ class _EditorScreenState extends State<EditorScreen> {
               final Map<String, double> frame =
                   _kfFrameAt(target, localMs);
               final bool isText = target.key.startsWith('text:');
+              final bool isClip = target.key.startsWith('clip:');
+              final bool isFxKf = target.key.startsWith('fx:');
               final List<
                   ({
                     String channel,
@@ -17692,43 +17858,109 @@ class _EditorScreenState extends State<EditorScreen> {
                     double max,
                     String Function(double) fmt,
                   })>[
-                (
-                  channel: 'x',
-                  label: 'X',
-                  min: 0.0,
-                  max: 1.0,
-                  fmt: (double v) => '${(v * 100).round()}%',
-                ),
-                (
-                  channel: 'y',
-                  label: 'Y',
-                  min: 0.0,
-                  max: 1.0,
-                  fmt: (double v) => '${(v * 100).round()}%',
-                ),
-                (
-                  channel: 'scale',
-                  label: 'Size',
-                  min: isText ? 0.2 : 0.05,
-                  max: isText ? 3.0 : 2.0,
-                  fmt: isText
-                      ? (double v) => '×${v.toStringAsFixed(2)}'
-                      : (double v) => '${(v * 100).round()}%',
-                ),
-                (
-                  channel: 'rot',
-                  label: 'Spin',
-                  min: -180.0,
-                  max: 180.0,
-                  fmt: (double v) => '${v.round()}°',
-                ),
-                (
-                  channel: 'opacity',
-                  label: 'Opacity',
-                  min: 0.0,
-                  max: 1.0,
-                  fmt: (double v) => '${(v * 100).round()}%',
-                ),
+                if (isClip) ...<
+                    ({
+                      String channel,
+                      String label,
+                      double min,
+                      double max,
+                      String Function(double) fmt,
+                    })>[
+                  // Batch-2 Phase C: a V1 clip's transform —
+                  // centre, zoom (1.00× is the plain picture)
+                  // and rotation. No opacity: the base picture
+                  // has nothing under it to fade into.
+                  (
+                    channel: 'x',
+                    label: 'X',
+                    min: 0.0,
+                    max: 1.0,
+                    fmt: (double v) => '${(v * 100).round()}%',
+                  ),
+                  (
+                    channel: 'y',
+                    label: 'Y',
+                    min: 0.0,
+                    max: 1.0,
+                    fmt: (double v) => '${(v * 100).round()}%',
+                  ),
+                  (
+                    channel: 'scale',
+                    label: 'Zoom',
+                    min: 0.25,
+                    max: 4.0,
+                    fmt: (double v) => '×${v.toStringAsFixed(2)}',
+                  ),
+                  (
+                    channel: 'rot',
+                    label: 'Spin',
+                    min: -180.0,
+                    max: 180.0,
+                    fmt: (double v) => '${v.round()}°',
+                  ),
+                ] else if (isFxKf) ...<
+                    ({
+                      String channel,
+                      String label,
+                      double min,
+                      double max,
+                      String Function(double) fmt,
+                    })>[
+                  // Batch-2 Phase C: the clip's FX strength,
+                  // animated over its span (the 'fx' channel).
+                  (
+                    channel: 'fx',
+                    label: 'FX strength',
+                    min: 0.0,
+                    max: 100.0,
+                    fmt: (double v) => '${v.round()}',
+                  ),
+                ] else ...<
+                    ({
+                      String channel,
+                      String label,
+                      double min,
+                      double max,
+                      String Function(double) fmt,
+                    })>[
+                  (
+                    channel: 'x',
+                    label: 'X',
+                    min: 0.0,
+                    max: 1.0,
+                    fmt: (double v) => '${(v * 100).round()}%',
+                  ),
+                  (
+                    channel: 'y',
+                    label: 'Y',
+                    min: 0.0,
+                    max: 1.0,
+                    fmt: (double v) => '${(v * 100).round()}%',
+                  ),
+                  (
+                    channel: 'scale',
+                    label: 'Size',
+                    min: isText ? 0.2 : 0.05,
+                    max: isText ? 3.0 : 2.0,
+                    fmt: isText
+                        ? (double v) => '×${v.toStringAsFixed(2)}'
+                        : (double v) => '${(v * 100).round()}%',
+                  ),
+                  (
+                    channel: 'rot',
+                    label: 'Spin',
+                    min: -180.0,
+                    max: 180.0,
+                    fmt: (double v) => '${v.round()}°',
+                  ),
+                  (
+                    channel: 'opacity',
+                    label: 'Opacity',
+                    min: 0.0,
+                    max: 1.0,
+                    fmt: (double v) => '${(v * 100).round()}%',
+                  ),
+                ],
               ];
               // Phase C: video overlays also carry the blend
               // strength (the R5 splice ramp) and the mask
@@ -17880,10 +18112,26 @@ class _EditorScreenState extends State<EditorScreen> {
                   ],
                   const SizedBox(height: 4),
                   _fxNote(
-                    'Keyframes play live in the preview and '
-                    'render into the export. On Android, text '
-                    'keyframes render smoothly in exports too — '
-                    'texts now draw in the same pass as overlays.',
+                    isClip
+                        ? 'Move keyframes play live in the '
+                            'preview and render into the export. '
+                            'Zooming in crops the frame edges; '
+                            'zooming out or moving off-centre '
+                            'leaves black where the picture no '
+                            'longer covers the frame. Trimming '
+                            'the clip clears its move keyframes.'
+                        : isFxKf
+                            ? 'Strength keyframes render into '
+                                'the export with the effect — '
+                                'the preview shows the plain '
+                                'clip, like the effect itself. '
+                                'Where a keyframe drives the '
+                                'strength it replaces the Clip '
+                                'FX slider.'
+                            : 'Keyframes play live in the preview and '
+                                'render into the export. On Android, text '
+                                'keyframes render smoothly in exports too — '
+                                'texts now draw in the same pass as overlays.',
                   ),
                 ],
               );
@@ -20609,6 +20857,11 @@ class _EditorScreenState extends State<EditorScreen> {
                   _splitAtPlayhead),
               _barAction(Icons.call_split, 'Separate audio', _separateAudio),
               _barAction(Icons.speed, 'Speed', _toggleSpeedPanel),
+              _barAction(
+                Icons.diamond_outlined,
+                'Keyframes',
+                () => _openKeyframesFor('clip:$selected'),
+              ),
               if (Platform.isAndroid)
                 _barAction(Icons.swap_horiz, 'Reverse', _toggleReverse),
               _barAction(
@@ -22557,6 +22810,39 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
                   ),
+                // Keyframe diamonds (Batch-2 Phase C): the
+                // clip's transform keyframes and its FX
+                // strength keyframes, at their edit positions;
+                // tap deletes the keyframe, like the overlay
+                // lanes.
+                if (_clips[i].kf.isNotEmpty)
+                  for (final KfPoint p in _clips[i].kf.points)
+                    Positioned(
+                      left: (xFor(
+                                (_clipStartOffset(i) + p.tMs) / totalMs,
+                              ) -
+                              5.5)
+                          .clamp(0.0, width)
+                          .toDouble(),
+                      top: (laneHeight ?? _v1LaneHeight) / 2 - 5.5,
+                      child: _kfDiamond(
+                        () => _kfDeleteClipPoint(i, p.tMs),
+                      ),
+                    ),
+                if (_clips[i].fxKf.isNotEmpty)
+                  for (final KfPoint p in _clips[i].fxKf.points)
+                    Positioned(
+                      left: (xFor(
+                                (_clipStartOffset(i) + p.tMs) / totalMs,
+                              ) -
+                              5.5)
+                          .clamp(0.0, width)
+                          .toDouble(),
+                      top: (laneHeight ?? _v1LaneHeight) / 2 - 5.5,
+                      child: _kfDiamond(
+                        () => _kfDeleteClipPoint(i, p.tMs, fx: true),
+                      ),
+                    ),
               ],
             // The filmstrip controls, overlaid at the lane's
             // top-left corner: the rounded arrow opens/closes
@@ -28250,6 +28536,32 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The V1 clip covering edit-clock [editMs], with its
+  /// transform keyframes evaluated there (Batch-2 Phase C):
+  /// null when no clip covers the instant or the covering
+  /// clip carries no transform track — the stage then draws
+  /// the plain picture, exactly as before. The channels are
+  /// the same ones the export's composite pass evaluates
+  /// (KfTrack.frameAt over the clip's edit span), so the
+  /// preview move is the export move.
+  ({int index, Map<String, double> frame})? _clipTransformAt(
+    int editMs,
+  ) {
+    int cursor = 0;
+    for (int i = 0; i < _clips.length; i++) {
+      final int span = _clips[i].editDurationMs;
+      if (editMs >= cursor && editMs < cursor + span) {
+        if (_clips[i].kf.isEmpty) return null;
+        return (
+          index: i,
+          frame: _clips[i].kf.frameAt(editMs - cursor),
+        );
+      }
+      cursor += span;
+    }
+    return null;
+  }
+
   Widget _buildPreviewContent() {
     if (widget.project.isPhoto) return _buildPhotoPreviewContent();
     final VideoPlayerController? controller = _controller;
@@ -28295,10 +28607,63 @@ class _EditorScreenState extends State<EditorScreen> {
                               ? null
                               : _splitPartnerAt(editMs);
                       if (split == null) {
+                        // The covering clip's transform
+                        // keyframes (Batch-2 Phase C), evaluated
+                        // at the playhead: the base picture is
+                        // drawn through the same centre / zoom /
+                        // rotation the export's composite pass
+                        // applies, so a punch-in previews live.
+                        // (While split screen runs, the halves
+                        // keep their plain cover fit in the
+                        // preview; the export still applies the
+                        // transform inside the split.)
+                        final ({int index, Map<String, double> frame})?
+                            xform = _previewingExport
+                                ? null
+                                : _clipTransformAt(editMs);
                         return Positioned.fill(
                           child: GestureDetector(
                             onTap: _togglePlay,
-                            child: VideoPlayer(controller),
+                            child: xform == null
+                                ? VideoPlayer(controller)
+                                : LayoutBuilder(
+                                    builder: (
+                                      BuildContext context,
+                                      BoxConstraints c,
+                                    ) {
+                                      final Map<String, double> f =
+                                          xform.frame;
+                                      final Offset center = Offset(
+                                        c.maxWidth / 2,
+                                        c.maxHeight / 2,
+                                      );
+                                      final Matrix4 transform =
+                                          Matrix4.identity()
+                                            ..translate(
+                                              center.dx +
+                                                  ((f['x'] ?? 0.5) -
+                                                          0.5) *
+                                                      c.maxWidth,
+                                              center.dy +
+                                                  ((f['y'] ?? 0.5) -
+                                                          0.5) *
+                                                      c.maxHeight,
+                                            )
+                                            ..rotateZ(
+                                              (f['rot'] ?? 0.0) *
+                                                  0.017453292519943295,
+                                            )
+                                            ..scale(f['scale'] ?? 1.0)
+                                            ..translate(
+                                              -center.dx,
+                                              -center.dy,
+                                            );
+                                      return Transform(
+                                        transform: transform,
+                                        child: VideoPlayer(controller),
+                                      );
+                                    },
+                                  ),
                           ),
                         );
                       }

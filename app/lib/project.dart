@@ -623,6 +623,9 @@ class EditClip {
     this.transitionMs = 500,
     this.fxKind = 'none',
     this.fxIntensity = 50,
+    this.fxFlavour = 'both',
+    this.kf = const KfTrack(),
+    this.fxKf = const KfTrack(),
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -745,6 +748,13 @@ class EditClip {
       transitionMs: (json['transitionMs'] as num?)?.toInt() ?? 500,
       fxKind: json['fxKind'] as String? ?? 'none',
       fxIntensity: (json['fxIntensity'] as num?)?.toInt() ?? 50,
+      // Projects saved before the Batch-2 keyframe round have
+      // none of these keys: no shake flavour (the original
+      // two-axis shake), no transform keyframes, no animated
+      // FX strength — exactly the old behaviour.
+      fxFlavour: json['fxFlavour'] as String? ?? 'both',
+      kf: KfTrack.fromJson(json['kf']),
+      fxKf: KfTrack.fromJson(json['fxKf']),
     );
   }
 
@@ -935,6 +945,47 @@ class EditClip {
   final int fxIntensity;
 
   bool get hasFx => fxKind != 'none' && fxIntensity > 0;
+
+  /// The Shake flavour (Batch-2 Phase C): 'both' (the original
+  /// two-axis jitter), 'vertical' (up-down rock only),
+  /// 'horizontal' (side-to-side only) or 'zoom' (a scale
+  /// tremble with no translation). Only read while [fxKind]
+  /// is 'shake'; honoured by the composite pass's blit math.
+  final String fxFlavour;
+
+  /// True when this clip needs an FX spec in the export: an
+  /// effect kind with either a positive base intensity or
+  /// strength keyframes (a keyframed strength can rise from
+  /// 0 even while the base sits at 0).
+  bool get hasFxSpec =>
+      fxKind != 'none' && (fxIntensity > 0 || fxKf.isNotEmpty);
+
+  /// Transform keyframes on this V1 clip (Batch-2 Phase C):
+  /// the SAME [KfTrack] model the overlays use, driving the
+  /// 'x' / 'y' centre fractions, the 'scale' zoom multiplier
+  /// (1.0 = the plain full-frame picture) and 'rot' degrees
+  /// clockwise. Point times are local to the clip's EDIT span
+  /// (0 at the clip's first timeline frame), so the composite
+  /// pass evaluates them per frame in its base phase and the
+  /// stage preview evaluates the same track per frame. An
+  /// empty track is the identity transform — the export takes
+  /// the old code path untouched. Trimming clears the track
+  /// (the span it was authored over changed — the speed
+  /// curve's rule); a flat-speed change retimes it (see
+  /// [copyWith]).
+  final KfTrack kf;
+
+  bool get hasTransformKf => kf.isNotEmpty;
+
+  /// FX strength keyframes (Batch-2 Phase C): a [KfTrack]
+  /// driving the single channel 'fx' (0..100, the same scale
+  /// as [fxIntensity]) over the clip's EDIT span. Evaluated
+  /// per frame by the composite pass's base phase; where a
+  /// point drives the channel it replaces [fxIntensity].
+  /// (The channel is deliberately not in [kKfChannels] —
+  /// that list is the overlay/text channel set; [KfTrack.value]
+  /// reads any channel a point carries.)
+  final KfTrack fxKf;
 
   bool get hasSpeedCurve => speedCurve.isNotEmpty;
 
@@ -1165,11 +1216,27 @@ class EditClip {
     int? transitionMs,
     String? fxKind,
     int? fxIntensity,
+    String? fxFlavour,
+    KfTrack? kf,
+    KfTrack? fxKf,
     bool clearChain = false,
     bool clearGrade = false,
     bool clearAudioRender = false,
     bool clearSpeedCurve = false,
+    bool clearKf = false,
   }) {
+    // A flat-speed change rescales the clip's EDIT span (the
+    // span divided by the rate), and the keyframe tracks live
+    // on that clock: retime them by the span's scale factor so
+    // the keyframes stay on the same picture moments — unless
+    // the caller passes a track (or clears them) in the same
+    // call, which wins as-is.
+    final double kfFactor = (speed != null &&
+            speed != this.speed &&
+            speed > 0 &&
+            this.speed > 0)
+        ? this.speed / speed
+        : 1.0;
     return EditClip(
       sourcePath: sourcePath ?? this.sourcePath,
       startMs: startMs ?? this.startMs,
@@ -1210,6 +1277,13 @@ class EditClip {
       transitionMs: transitionMs ?? this.transitionMs,
       fxKind: fxKind ?? this.fxKind,
       fxIntensity: fxIntensity ?? this.fxIntensity,
+      fxFlavour: fxFlavour ?? this.fxFlavour,
+      kf: clearKf
+          ? const KfTrack()
+          : (kf ?? this.kf.retime(kfFactor)),
+      fxKf: clearKf
+          ? const KfTrack()
+          : (fxKf ?? this.fxKf.retime(kfFactor)),
     );
   }
 
@@ -1257,6 +1331,12 @@ class EditClip {
       if (fxKind != 'none') 'fxKind': fxKind,
       if (fxKind != 'none' && fxIntensity != 50)
         'fxIntensity': fxIntensity,
+      if (fxKind != 'none' && fxFlavour != 'both')
+        'fxFlavour': fxFlavour,
+      // The Batch-2 keyframe tracks: written only while they
+      // carry points, so untouched clips keep their old shape.
+      if (kf.isNotEmpty) 'kf': kf.toJson(),
+      if (fxKf.isNotEmpty) 'fxKf': fxKf.toJson(),
     }..addAll(audioJsonExtras());
   }
 
@@ -1989,6 +2069,19 @@ class KfTrack {
     return KfTrack(<KfPoint>[
       for (final KfPoint p in points)
         p.tMs == tMs ? p.copyWith(easing: easing) : p,
+    ]);
+  }
+
+  /// Every point's tMs multiplied by [factor] (rounded): the
+  /// retime a track on a clip's EDIT clock needs when the
+  /// clip's flat speed changes — the edit span scales by the
+  /// inverse of the rate, so the points scale with it and the
+  /// keyframes stay locked to the same picture moments.
+  KfTrack retime(double factor) {
+    if (points.isEmpty || factor == 1.0) return this;
+    return KfTrack(<KfPoint>[
+      for (final KfPoint p in points)
+        p.copyWith(tMs: (p.tMs * factor).round()),
     ]);
   }
 }

@@ -237,6 +237,8 @@ class MobileVideoNative {
     List<Map<String, Object?>> transitions =
         const <Map<String, Object?>>[],
     List<Map<String, Object?>> fx = const <Map<String, Object?>>[],
+    List<Map<String, Object?>> clipTransforms =
+        const <Map<String, Object?>>[],
   }) async {
     await _methods.invokeMethod<Object?>(
       'compositeOverlays',
@@ -251,6 +253,8 @@ class MobileVideoNative {
         if (split != null) 'split': split,
         if (transitions.isNotEmpty) 'transitions': transitions,
         if (fx.isNotEmpty) 'fx': fx,
+        if (clipTransforms.isNotEmpty)
+          'clipTransforms': clipTransforms,
       },
     );
   }

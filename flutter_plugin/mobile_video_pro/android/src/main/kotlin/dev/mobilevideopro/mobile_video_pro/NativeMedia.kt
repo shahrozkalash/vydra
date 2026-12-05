@@ -172,12 +172,36 @@ internal class NativeMediaEngine(
     /** One per-clip video effect (Phase D): [kind] 'shake' |
      *  'rgb' | 'ripple' at [intensity] 0..100 over the base
      *  clock span [startMs, endMs). Shake jitters the base
-     *  FBO blit; rgb/ripple run in the base draw's shader. */
+     *  FBO blit; rgb/ripple run in the base draw's shader.
+     *  Batch-2 Phase C: [flavour] picks the shake's motion
+     *  ('both' the original two-axis jitter, 'vertical',
+     *  'horizontal', 'zoom' — read only for shake), and [kf],
+     *  when present, drives the 'fx' channel (0..100) over
+     *  the span (point times local to the span), replacing
+     *  [intensity] wherever a point drives it. */
     data class FxSpec(
         val startMs: Long,
         val endMs: Long,
         val kind: String,
-        val intensity: Int
+        val intensity: Int,
+        val flavour: String = "both",
+        val kf: List<KfPoint>? = null
+    )
+
+    /** One V1 clip's transform keyframes (Batch-2 Phase C):
+     *  the clip's edit-clock span [startMs, endMs) and its
+     *  keyframe points (times local to the span) driving the
+     *  'x' / 'y' centre fractions, the 'scale' zoom multiplier
+     *  and 'rot' degrees clockwise. Evaluated per frame in
+     *  the base phase and applied to that clip's base draws —
+     *  during a transition window the outgoing side uses the
+     *  outgoing clip's transform and the incoming side the
+     *  incoming clip's. No spec (or an all-identity frame)
+     *  leaves the draw on the old identity path. */
+    data class ClipTransformSpec(
+        val startMs: Long,
+        val endMs: Long,
+        val kf: List<KfPoint>? = null
     )
 
     /** One keyframe (the Kotlin mirror of project.dart's
@@ -1331,14 +1355,16 @@ internal class NativeMediaEngine(
         particles: List<ParticleSpec> = emptyList(),
         split: SplitSpec? = null,
         transitions: List<TransitionSpec> = emptyList(),
-        fx: List<FxSpec> = emptyList()
+        fx: List<FxSpec> = emptyList(),
+        clipTransforms: List<ClipTransformSpec> = emptyList()
     ) {
         val base = File(basePath)
         if (!base.exists()) {
             throw NativeException("input_missing", "Base file does not exist: $basePath")
         }
         if (overlays.isEmpty() && particles.isEmpty() && split == null &&
-            transitions.isEmpty() && fx.isEmpty()
+            transitions.isEmpty() && fx.isEmpty() &&
+            clipTransforms.isEmpty()
         ) {
             throw NativeException("invalid_arguments", "No overlays to composite.")
         }
@@ -1392,7 +1418,8 @@ internal class NativeMediaEngine(
         try {
             renderCompositeVideo(
                 basePath, overlays, videoTemp, outW, outH, baseRotation,
-                operationId, particles, split, transitions, fx
+                operationId, particles, split, transitions, fx,
+                clipTransforms
             )
             progress(operationId, "composite", 0.92)
             mergeAv(
@@ -1574,7 +1601,8 @@ internal class NativeMediaEngine(
         particles: List<ParticleSpec> = emptyList(),
         split: SplitSpec? = null,
         transitions: List<TransitionSpec> = emptyList(),
-        fx: List<FxSpec> = emptyList()
+        fx: List<FxSpec> = emptyList(),
+        clipTransforms: List<ClipTransformSpec> = emptyList()
     ) {
         // --- Encoder (surface input) + muxer for the temp file. ---
         val baseFps = try {
@@ -2532,6 +2560,56 @@ internal class NativeMediaEngine(
                 }
                 return m
             }
+            // Clip transform keyframes (Batch-2 Phase C): the
+            // MVP of the V1 clip covering base-clock [atMs],
+            // its keyframes evaluated at that instant — the
+            // same channel conventions as the overlay MVPs
+            // below (centre fractions -> NDC via (c*2-1,
+            // 1-c*2), clockwise degrees -> a negative GL
+            // rotation, scale about the centre). Null when no
+            // clip covers the instant, no channel is driven, or
+            // the evaluated frame is exactly the identity — the
+            // caller then draws on the old identity path, so
+            // un-keyframed exports are unchanged.
+            fun clipTransformMvp(atMs: Long): FloatArray? {
+                val spec = clipTransforms.firstOrNull {
+                    atMs >= it.startMs && atMs < it.endMs
+                } ?: return null
+                val localMs = atMs - spec.startMs
+                val scale = kfValue(spec.kf, "scale", localMs) ?: 1.0
+                val cx = kfValue(spec.kf, "x", localMs) ?: 0.5
+                val cy = kfValue(spec.kf, "y", localMs) ?: 0.5
+                val rot = kfValue(spec.kf, "rot", localMs) ?: 0.0
+                if (scale == 1.0 && cx == 0.5 && cy == 0.5 &&
+                    rot == 0.0
+                ) {
+                    return null
+                }
+                val m = FloatArray(16)
+                Matrix.setIdentityM(m, 0)
+                Matrix.translateM(
+                    m, 0, (cx * 2 - 1).toFloat(),
+                    (1 - cy * 2).toFloat(), 0f
+                )
+                Matrix.rotateM(m, 0, -rot.toFloat(), 0f, 0f, 1f)
+                Matrix.scaleM(
+                    m, 0, scale.toFloat(), scale.toFloat(), 1f
+                )
+                return m
+            }
+            // [outer] with a clip transform composed INSIDE it
+            // (the transform moves the picture first, the outer
+            // placement — a split half, a slide offset — then
+            // places the moved picture). A null transform
+            // returns [outer] itself, untouched.
+            fun composeMvp(
+                outer: FloatArray, inner: FloatArray?
+            ): FloatArray {
+                if (inner == null) return outer
+                val m = FloatArray(16)
+                Matrix.multiplyMM(m, 0, outer, 0, inner, 0)
+                return m
+            }
             var lastPts = -1L
             var frames = 0
             while (true) {
@@ -2567,8 +2645,21 @@ internal class NativeMediaEngine(
                     "ripple" -> 3
                     else -> 0
                 }
-                val fxAmt = (fxNow?.intensity ?: 0) / 100f
+                // Batch-2 Phase C: a driven 'fx' keyframe
+                // channel replaces the spec's flat intensity
+                // for this frame.
+                val fxAmt = if (fxNow != null) {
+                    ((kfValue(fxNow.kf, "fx", ptsMs - fxNow.startMs)
+                        ?: fxNow.intensity.toDouble()) / 100.0)
+                        .toFloat()
+                } else {
+                    0f
+                }
                 val fxTime = (ptsMs / 1000.0).toFloat()
+                // The V1 clip transform at this frame (Batch-2
+                // Phase C): applied to this clip's base draws
+                // below; null keeps the old identity path.
+                val xformA = clipTransformMvp(ptsMs)
                 val splitActive = split != null && partnerSpec != null &&
                     ptsMs >= partnerSpec.startOffsetMs &&
                     ptsMs < partnerSpec.startOffsetMs + partnerSpec.durationMs
@@ -2581,7 +2672,8 @@ internal class NativeMediaEngine(
                     )
                     drawQuad(
                         base.textureId, baseTransform,
-                        halfMvp(split.layout, true), baseTexRot,
+                        composeMvp(halfMvp(split.layout, true), xformA),
+                        baseTexRot,
                         fxKind = fxKindCode, fxAmount = fxAmt,
                         fxTime = fxTime
                     )
@@ -2624,7 +2716,8 @@ internal class NativeMediaEngine(
                             aMvp, 0, (-transP * 2).toFloat(), 0f, 0f
                         )
                         drawQuad(
-                            base.textureId, base.transformMatrix, aMvp,
+                            base.textureId, base.transformMatrix,
+                            composeMvp(aMvp, xformA),
                             baseTexRot,
                             fxKind = fxKindCode, fxAmount = fxAmt,
                             fxTime = fxTime
@@ -2632,7 +2725,7 @@ internal class NativeMediaEngine(
                     } else {
                         drawQuad(
                             base.textureId, base.transformMatrix,
-                            identity, baseTexRot,
+                            xformA ?: identity, baseTexRot,
                             fxKind = fxKindCode, fxAmount = fxAmt,
                             fxTime = fxTime
                         )
@@ -2664,6 +2757,13 @@ internal class NativeMediaEngine(
                                 // when the window closes.
                                 val boundary = trans.atMs +
                                     trans.durationMs / 2
+                                // The B side is the incoming
+                                // clip's frame AT the window end:
+                                // it keeps the INCOMING clip's
+                                // own transform, evaluated at
+                                // that same instant (Batch-2
+                                // Phase C).
+                                val xformB = clipTransformMvp(boundary)
                                 if (transSource == null ||
                                     transBoundary != boundary
                                 ) {
@@ -2679,7 +2779,7 @@ internal class NativeMediaEngine(
                                         "crossfade" -> drawQuad(
                                             bSrc.textureId,
                                             bSrc.transformMatrix,
-                                            identity, baseTexRot,
+                                            xformB ?: identity, baseTexRot,
                                             transP.toFloat(),
                                             fxKind = fxKindCode,
                                             fxAmount = fxAmt,
@@ -2697,7 +2797,8 @@ internal class NativeMediaEngine(
                                             drawQuad(
                                                 bSrc.textureId,
                                                 bSrc.transformMatrix,
-                                                identity, baseTexRot,
+                                                xformB ?: identity,
+                                                baseTexRot,
                                                 fxKind = fxKindCode,
                                                 fxAmount = fxAmt,
                                                 fxTime = fxTime
@@ -2718,7 +2819,8 @@ internal class NativeMediaEngine(
                                             drawQuad(
                                                 bSrc.textureId,
                                                 bSrc.transformMatrix,
-                                                bMvp, baseTexRot,
+                                                composeMvp(bMvp, xformB),
+                                                baseTexRot,
                                                 fxKind = fxKindCode,
                                                 fxAmount = fxAmt,
                                                 fxTime = fxTime
@@ -2753,15 +2855,37 @@ internal class NativeMediaEngine(
                 ) {
                     val amp = 0.07f * fxAmt
                     val tSec = ptsMs / 1000.0
-                    val jx = (Math.sin(tSec * 91.7) * 0.6 +
-                        Math.sin(tSec * 47.3 + 1.7) * 0.4).toFloat() *
-                        amp
-                    val jy = (Math.cos(tSec * 83.1 + 0.6) * 0.6 +
-                        Math.sin(tSec * 59.9 + 2.9) * 0.4).toFloat() *
-                        amp
+                    // The two shake waves (Batch-2 Phase C):
+                    // the flavour picks which of them moves
+                    // the blit — 'both' is the original
+                    // two-axis jitter, unchanged.
+                    val waveX = (Math.sin(tSec * 91.7) * 0.6 +
+                        Math.sin(tSec * 47.3 + 1.7) * 0.4).toFloat()
+                    val waveY = (Math.cos(tSec * 83.1 + 0.6) * 0.6 +
+                        Math.sin(tSec * 59.9 + 2.9) * 0.4).toFloat()
                     val m = FloatArray(16)
                     Matrix.setIdentityM(m, 0)
-                    Matrix.translateM(m, 0, jx, jy, 0f)
+                    when (fxNow.flavour) {
+                        "vertical" -> Matrix.translateM(
+                            m, 0, 0f, waveY * amp, 0f
+                        )
+                        "horizontal" -> Matrix.translateM(
+                            m, 0, waveX * amp, 0f, 0f
+                        )
+                        "zoom" -> {
+                            // A scale tremble about the centre
+                            // (the finished base is a centred
+                            // quad, so a plain scale pulses it
+                            // in place), at 60% of the
+                            // translation amplitude so the pulse
+                            // reads as a tremble, not a zoom.
+                            val z = 1f + waveX * amp * 0.6f
+                            Matrix.scaleM(m, 0, z, z, 1f)
+                        }
+                        else -> Matrix.translateM(
+                            m, 0, waveX * amp, waveY * amp, 0f
+                        )
+                    }
                     m
                 } else {
                     identity
