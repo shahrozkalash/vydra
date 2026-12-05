@@ -289,6 +289,31 @@ internal class NativeMediaEngine(
             val b = next.v.getValue(channel)
             return a + (b - a) * eased
         }
+
+        /** The speed curve's speed at span-local [uMs] (the
+         *  mirror of project.dart's speedCurveSpeedAt):
+         *  piecewise between [points] (sorted by atMs) with
+         *  smoothstep interpolation; end values hold outside
+         *  the point range. */
+        fun speedCurveSpeedAt(
+            points: List<Pair<Long, Double>>,
+            uMs: Long
+        ): Double {
+            if (points.isEmpty()) return 1.0
+            if (uMs <= points.first().first) return points.first().second
+            if (uMs >= points.last().first) return points.last().second
+            for (i in 0 until points.size - 1) {
+                val a = points[i]
+                val b = points[i + 1]
+                if (uMs >= a.first && uMs <= b.first) {
+                    val p = (uMs - a.first).toDouble() /
+                        (b.first - a.first).toDouble()
+                    val e = p * p * (3 - 2 * p)
+                    return a.second + (b.second - a.second) * e
+                }
+            }
+            return points.last().second
+        }
     }
 
     // ------------------------------------------------------------------
@@ -3393,6 +3418,192 @@ internal class NativeMediaEngine(
             }
             return PreRenderOutcome(
                 outFile.absolutePath, spanMs, outW, outH, audioOk
+            )
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    /** Speed-curve pre-render (Curves & Time, Phase B): the
+     *  span [startMs, endMs) remapped through [points] — the
+     *  output's duration is the integral of 1/speed over the
+     *  span (a 1 ms left-rule sum, identical to the Dart side's
+     *  speedCurveOutMs, so the panel's readout and the render
+     *  agree). Output frames are emitted at the source's frame
+     *  rate on the OUTPUT clock: each shows the latest source
+     *  frame at or before its mapped source time (the mapping
+     *  is monotonic, so the decode streams forward holding one
+     *  frame). VIDEO-ONLY output: a varying curve cannot
+     *  retime the sound honestly (the app's constant-tempo
+     *  WSOLA would drift against it), so no audio is merged —
+     *  the app states the sound drop before applying. Caps
+     *  mirror the other pre-renders: 60 s span
+     *  ('speed_span_too_long'), 1080 long side, cached by
+     *  source + span + points. */
+    fun speedRemapClip(
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        points: List<Pair<Long, Double>>,
+        operationId: String
+    ): PreRenderOutcome {
+        val source = File(sourcePath)
+        if (!source.exists()) {
+            throw NativeException(
+                "input_missing", "Source file does not exist: $sourcePath"
+            )
+        }
+        val spanMs = endMs - startMs
+        if (startMs < 0 || spanMs <= 0) {
+            throw NativeException(
+                "invalid_arguments",
+                "A speed curve needs 0 <= startMs < endMs."
+            )
+        }
+        if (spanMs > MAX_REVERSE_SPAN_MS) {
+            throw NativeException(
+                "speed_span_too_long",
+                "The speed curve is limited to " +
+                    "${MAX_REVERSE_SPAN_MS / 1000} seconds per clip; " +
+                    "this span is ${(spanMs + 999) / 1000} seconds. " +
+                    "Trim the clip first."
+            )
+        }
+        val sorted = points.sortedBy { it.first }
+        if (sorted.size < 2) {
+            throw NativeException(
+                "invalid_arguments",
+                "A speed curve needs at least two points."
+            )
+        }
+        for (p in sorted) {
+            if (p.second < 0.1 || p.second > 10.0) {
+                throw NativeException(
+                    "invalid_arguments",
+                    "Speed points must stay between 0.1x and 10x."
+                )
+            }
+        }
+        val pointsKey = sorted.joinToString(",") { "${it.first}:${it.second}" }
+        val dir = File(context.cacheDir, "speedcurve")
+        dir.mkdirs()
+        val key = Integer.toHexString(sourcePath.hashCode()) + "_" +
+            source.length() + "_" + startMs + "_" + endMs + "_" +
+            Integer.toHexString(pointsKey.hashCode())
+        val outFile = File(dir, "curve_$key.mp4")
+        // The integral table (1 ms left rule) and the output
+        // duration it implies.
+        val span = spanMs.toInt()
+        val cum = DoubleArray(span + 1)
+        for (u in 0 until span) {
+            cum[u + 1] = cum[u] + 1.0 / speedCurveSpeedAt(sorted, u.toLong())
+        }
+        val outMs = cum[span].roundToInt()
+        if (outFile.exists() && outFile.length() > 0) {
+            val (w, h, _) = metadata(outFile.absolutePath)
+            return PreRenderOutcome(outFile.absolutePath, outMs.toLong(), w, h, false)
+        }
+        val (srcW, srcH, rotation) = metadata(sourcePath)
+        if (srcW <= 0 || srcH <= 0) {
+            throw NativeException("prerender_failed", "The source has no size.")
+        }
+        val longSide = max(srcW, srcH)
+        val scale = if (longSide > MAX_LONG_SIDE) {
+            MAX_LONG_SIDE.toDouble() / longSide
+        } else {
+            1.0
+        }
+        val outW = evenDown((srcW * scale).roundToInt())
+        val outH = evenDown((srcH * scale).roundToInt())
+        val fps = try {
+            val ext = MediaExtractor()
+            ext.setDataSource(sourcePath)
+            val t = findTrack(ext, "video/")
+            val f = if (t >= 0) ext.getTrackFormat(t) else null
+            val rate = if (f != null && f.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                f.getInteger(MediaFormat.KEY_FRAME_RATE)
+            } else {
+                30
+            }
+            ext.release()
+            rate.coerceIn(1, 120)
+        } catch (e: Exception) {
+            30
+        }
+        // The inverse map: the source time (ms) an output time
+        // shows, by binary search over the integral table.
+        fun srcMsAt(tMs: Double): Double {
+            if (tMs <= 0) return 0.0
+            if (tMs >= cum[span]) return spanMs.toDouble()
+            var lo = 0
+            var hi = span
+            while (lo + 1 < hi) {
+                val mid = (lo + hi) / 2
+                if (cum[mid] <= tMs) lo = mid else hi = mid
+            }
+            val seg = cum[lo + 1] - cum[lo]
+            val frac = if (seg > 0) (tMs - cum[lo]) / seg else 0.0
+            return lo + frac
+        }
+        val totalOut = max(1, (outMs.toLong() * fps / 1000).toInt())
+        val workDir = File(dir, "work_$key")
+        workDir.deleteRecursively()
+        workDir.mkdirs()
+        try {
+            val videoTemp = File(workDir, "video.mp4")
+            val encoder = SpanEncoder(videoTemp, outW, outH, fps)
+            var held: ByteArray? = null
+            var nextOut = 0
+            var seen = 0
+            try {
+                decodeSpanFrames(
+                    sourcePath, startMs * 1000, endMs * 1000, outW, outH
+                ) { frame, tUs ->
+                    val tMs = tUs / 1000.0
+                    // Emit every output frame whose mapped
+                    // source time precedes this frame's time,
+                    // showing the held (previous) frame.
+                    while (nextOut < totalOut) {
+                        val outT = nextOut * 1000.0 / fps
+                        if (srcMsAt(outT) >= tMs) break
+                        encoder.queue(held ?: frame)
+                        nextOut++
+                    }
+                    held = frame
+                    seen++
+                    progress(
+                        operationId, "speedcurve",
+                        0.8 * seen.toDouble() /
+                            max(1, spanMs * fps / 1000)
+                    )
+                }
+                // The tail: remaining output frames show the
+                // last decoded frame.
+                val last = held
+                if (last != null) {
+                    while (nextOut < totalOut) {
+                        encoder.queue(last)
+                        nextOut++
+                    }
+                }
+            } finally {
+                encoder.finish()
+            }
+            if (seen == 0 || nextOut == 0) {
+                throw NativeException(
+                    "prerender_failed",
+                    "No frames could be decoded from the span."
+                )
+            }
+            mergeAv(videoTemp, null, outFile, rotation)
+            progress(operationId, "speedcurve", 1.0)
+            if (!outFile.exists() || outFile.length() == 0L) {
+                throw NativeException(
+                    "prerender_failed", "The derived file could not be written."
+                )
+            }
+            return PreRenderOutcome(
+                outFile.absolutePath, outMs.toLong(), outW, outH, false
             )
         } finally {
             workDir.deleteRecursively()

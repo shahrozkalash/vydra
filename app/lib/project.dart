@@ -400,6 +400,70 @@ class AudioSeg {
   final bool muted;
 }
 
+/// One speed-curve control point (Curves & Time, Phase B): at
+/// span-local [atMs] — milliseconds into the clip's effective
+/// span — the playback speed is [speed]× (0.1..10). Between
+/// points the speed interpolates smoothly (smoothstep); the
+/// end values hold outside the point range.
+class SpeedPoint {
+  const SpeedPoint({required this.atMs, required this.speed});
+
+  final int atMs;
+  final double speed;
+
+  factory SpeedPoint.fromJson(Map<String, dynamic> json) {
+    return SpeedPoint(
+      atMs: (json['a'] as num?)?.toInt() ?? 0,
+      speed: (json['s'] as num?)?.toDouble() ?? 1.0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'a': atMs,
+        's': speed,
+      };
+}
+
+/// The curve's speed at span-local [uMs]: piecewise between
+/// [points] (sorted by atMs) with smoothstep interpolation;
+/// the end values hold outside the point range. Mirrored in
+/// NativeMedia.kt (speedCurveSpeedAt) — keep the two in step.
+double speedCurveSpeedAt(List<SpeedPoint> points, int uMs) {
+  if (points.isEmpty) return 1.0;
+  if (uMs <= points.first.atMs) return points.first.speed;
+  if (uMs >= points.last.atMs) return points.last.speed;
+  for (int i = 0; i + 1 < points.length; i++) {
+    final SpeedPoint a = points[i];
+    final SpeedPoint b = points[i + 1];
+    if (uMs >= a.atMs && uMs <= b.atMs) {
+      final double p = (uMs - a.atMs) / (b.atMs - a.atMs);
+      final double e = p * p * (3 - 2 * p);
+      return a.speed + (b.speed - a.speed) * e;
+    }
+  }
+  return points.last.speed;
+}
+
+/// The output duration of a span of [spanMs] played through
+/// the curve: the integral of 1/speed over the span, summed
+/// at 1 ms steps (the left rule — the native pass sums
+/// identically, so the panel's readout and the render agree).
+int speedCurveOutMs(List<SpeedPoint> points, int spanMs) {
+  if (points.isEmpty || spanMs <= 0) return spanMs;
+  double acc = 0;
+  for (int u = 0; u < spanMs; u++) {
+    acc += 1.0 / speedCurveSpeedAt(points, u);
+  }
+  return acc.round();
+}
+
+/// A stable key for a point list (the applied render's
+/// staleness check: editing the points after applying makes
+/// the render stale, and the Speed panel offers a re-apply).
+String speedCurvePointsKey(List<SpeedPoint> points) => points
+    .map((SpeedPoint p) => '${p.atMs}:${p.speed.toStringAsFixed(3)}')
+    .join(',');
+
 /// One clip on the V1 timeline (multi-clip round): the half-open
 /// range [startMs, endMs) of its OWN source file. A project's V1
 /// track is a list of these, played back to back in order — the
@@ -424,6 +488,11 @@ class EditClip {
     this.audioRenderKind,
     this.audioRenderSignature,
     this.audioSegs = const <AudioSeg>[],
+    this.speedCurve = const <SpeedPoint>[],
+    this.speedCurvePath,
+    this.speedCurveOutMs = 0,
+    this.speedCurveSpanMs = 0,
+    this.speedCurveSignature,
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -471,6 +540,17 @@ class EditClip {
               muted: raw['m'] as bool? ?? false,
             ),
       ],
+      // Projects saved before the speed curve existed have
+      // none of these keys: no curve, no render.
+      speedCurve: <SpeedPoint>[
+        for (final dynamic raw
+            in (json['speedCurve'] as List?) ?? const <dynamic>[])
+          if (raw is Map<String, dynamic>) SpeedPoint.fromJson(raw),
+      ],
+      speedCurvePath: json['speedCurvePath'] as String?,
+      speedCurveOutMs: (json['speedCurveOutMs'] as num?)?.toInt() ?? 0,
+      speedCurveSpanMs: (json['speedCurveSpanMs'] as num?)?.toInt() ?? 0,
+      speedCurveSignature: json['speedCurveSignature'] as String?,
     );
   }
 
@@ -643,20 +723,71 @@ class EditClip {
         .join(',');
   }
 
+  /// The clip's speed curve (Phase B): control points over
+  /// the clip's EFFECTIVE span (the span the curve editor
+  /// shows — the source span, or the reversed file's span
+  /// when reversed). The points are the authored data; they
+  /// take effect in exports only through the applied render
+  /// ([speedCurvePath]) — the preview follows a draft curve
+  /// approximately by riding the player's rate (the Speed
+  /// panel says so).
+  final List<SpeedPoint> speedCurve;
+
+  /// The native `speedRemapClip` render of [speedCurve]: a
+  /// VIDEO-ONLY derived file (a varying curve cannot retime
+  /// the sound honestly — WSOLA is constant-tempo — so the
+  /// render drops the clip's audio; the Speed panel states
+  /// this BEFORE applying). It sits in the effective chain
+  /// ABOVE reverse and BELOW the pre-render:
+  /// audioRender ?? preRender ?? speedCurve ?? reversed ??
+  /// source — applying it clears the pre-render and the
+  /// audio render (both were rendered from the old chain),
+  /// and it embodies the reverse below it (the render reads
+  /// the effective source). [speedCurveOutMs] is the render's
+  /// own duration — the integral of the curve over
+  /// [speedCurveSpanMs], the input span it consumed;
+  /// [speedCurveSignature] is '<points key>|<input path>|<input
+  /// span>' at apply time, so editing the points afterwards
+  /// reads as a stale render the panel offers to re-apply.
+  final String? speedCurvePath;
+  final int speedCurveOutMs;
+  final int speedCurveSpanMs;
+  final String? speedCurveSignature;
+
+  bool get hasSpeedCurve => speedCurve.isNotEmpty;
+  bool get hasSpeedCurveRender => speedCurvePath != null;
+
+  /// True when a curve render exists but the points have been
+  /// edited since it was rendered.
+  bool get speedCurveStale =>
+      speedCurvePath != null &&
+      (speedCurveSignature == null ||
+          !speedCurveSignature!
+              .startsWith('${speedCurvePointsKey(speedCurve)}|'));
+
   bool get isReversed => reversedPath != null;
   bool get hasPreRender => preRenderPath != null;
 
   /// True when any derived file stands in for the source: the
   /// effective clock is then the derived file's own 0-based one.
   bool get hasDerived =>
-      audioRenderPath != null || preRenderPath != null || reversedPath != null;
+      audioRenderPath != null ||
+      preRenderPath != null ||
+      speedCurvePath != null ||
+      reversedPath != null;
 
   /// The file the preview and the export must actually read:
-  /// the pre-render when one is set (it was rendered FROM the
-  /// effective source, so it already embodies a reverse), else
-  /// the derived reversed file while reversed, else the source.
+  /// the audio render when one is set (it tops the chain), else
+  /// the pre-render (rendered FROM the chain below, so it
+  /// already embodies a curve/reverse), else the speed-curve
+  /// render, else the derived reversed file while reversed,
+  /// else the source.
   String get effectiveSourcePath =>
-      audioRenderPath ?? preRenderPath ?? reversedPath ?? sourcePath;
+      audioRenderPath ??
+      preRenderPath ??
+      speedCurvePath ??
+      reversedPath ??
+      sourcePath;
 
   /// The clip's in-point on its EFFECTIVE source's clock: 0 for
   /// a clip with a derived file (the derived file starts at the
@@ -665,8 +796,13 @@ class EditClip {
 
   /// The clip's out-point on its EFFECTIVE source's clock: the
   /// span length for a clip with a derived file (the derived
-  /// file is exactly the span long), else [endMs].
-  int get effectiveEndMs => hasDerived ? durationMs : endMs;
+  /// file is exactly the span long) — EXCEPT the speed-curve
+  /// render, whose length is the curve's integral
+  /// ([speedCurveOutMs]); stages above the curve preserve its
+  /// output duration, so the rule holds through the chain.
+  int get effectiveEndMs => hasDerived
+      ? (speedCurvePath != null ? speedCurveOutMs : durationMs)
+      : endMs;
 
   /// Maps a position on the clip's ORIGINAL source clock to the
   /// effective source's clock (identity unless a derived file
@@ -678,12 +814,14 @@ class EditClip {
   /// The clip's span on its own source clock.
   int get durationMs => endMs - startMs;
 
-  /// The clip's span on the EDIT clock: the source span played at
-  /// [speed]. A non-positive stored speed (corrupt data) is read
-  /// as normal speed rather than dividing by zero.
+  /// The clip's span on the EDIT clock: the EFFECTIVE span
+  /// played at [speed] (the effective span, so a speed-curve
+  /// render's changed duration counts). A non-positive stored
+  /// speed (corrupt data) is read as normal speed rather than
+  /// dividing by zero.
   int get editDurationMs {
     final double rate = speed > 0 ? speed : 1.0;
-    return (durationMs / rate).round();
+    return ((effectiveEndMs - effectiveStartMs) / rate).round();
   }
 
   EditClip copyWith({
@@ -704,10 +842,17 @@ class EditClip {
     String? audioRenderKind,
     String? audioRenderSignature,
     List<AudioSeg>? audioSegs,
+    List<SpeedPoint>? speedCurve,
+    String? speedCurvePath,
+    int? speedCurveOutMs,
+    int? speedCurveSpanMs,
+    String? speedCurveSignature,
     bool clearReversedPath = false,
     bool clearPreRender = false,
     bool clearGrade = false,
     bool clearAudioRender = false,
+    bool clearSpeedCurveRender = false,
+    bool clearSpeedCurve = false,
   }) {
     return EditClip(
       sourcePath: sourcePath ?? this.sourcePath,
@@ -742,6 +887,21 @@ class EditClip {
           ? null
           : (audioRenderSignature ?? this.audioRenderSignature),
       audioSegs: audioSegs ?? this.audioSegs,
+      speedCurve: clearSpeedCurve
+          ? const <SpeedPoint>[]
+          : (speedCurve ?? this.speedCurve),
+      speedCurvePath: (clearSpeedCurve || clearSpeedCurveRender)
+          ? null
+          : (speedCurvePath ?? this.speedCurvePath),
+      speedCurveOutMs: (clearSpeedCurve || clearSpeedCurveRender)
+          ? 0
+          : (speedCurveOutMs ?? this.speedCurveOutMs),
+      speedCurveSpanMs: (clearSpeedCurve || clearSpeedCurveRender)
+          ? 0
+          : (speedCurveSpanMs ?? this.speedCurveSpanMs),
+      speedCurveSignature: (clearSpeedCurve || clearSpeedCurveRender)
+          ? null
+          : (speedCurveSignature ?? this.speedCurveSignature),
     );
   }
 
@@ -774,6 +934,18 @@ class EditClip {
       // The Smart Continuity correction: written only while set
       // and non-neutral.
       if (grade != null && !grade!.isNeutral) 'grade': grade!.toJson(),
+      // The speed curve: points written only while the clip
+      // carries a curve; the render keys only while a render
+      // is applied.
+      if (speedCurve.isNotEmpty)
+        'speedCurve': <Map<String, dynamic>>[
+          for (final SpeedPoint p in speedCurve) p.toJson(),
+        ],
+      if (speedCurvePath != null) 'speedCurvePath': speedCurvePath,
+      if (speedCurvePath != null) 'speedCurveOutMs': speedCurveOutMs,
+      if (speedCurvePath != null) 'speedCurveSpanMs': speedCurveSpanMs,
+      if (speedCurvePath != null && speedCurveSignature != null)
+        'speedCurveSignature': speedCurveSignature,
     }..addAll(audioJsonExtras());
   }
 

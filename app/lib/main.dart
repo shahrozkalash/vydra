@@ -103,6 +103,126 @@ class VydraWordmark extends StatelessWidget {
   }
 }
 
+/// The Speed panel's curve graph (Curves & Time, Phase B):
+/// a log-scale speed chart — x is the clip's original span,
+/// y is speed from 0.1x (bottom) to 10x (top) — with the
+/// smoothstep curve sampled from the same function the Dart
+/// duration readout and the native render use.
+class _SpeedCurvePainter extends CustomPainter {
+  _SpeedCurvePainter({
+    required this.points,
+    required this.spanMs,
+    required this.selectedIndex,
+  });
+
+  final List<SpeedPoint> points;
+  final int spanMs;
+  final int selectedIndex;
+
+  double _yForSpeed(double speed, double height) {
+    final double logSpeed = math.log(speed) / math.ln10;
+    final double t = (logSpeed + 1) / 2;
+    return (1 - t.clamp(0.0, 1.0).toDouble()) * height;
+  }
+
+  Offset _pointOffset(SpeedPoint point, Size size) {
+    final double x = spanMs <= 0
+        ? 0
+        : (point.atMs / spanMs).clamp(0.0, 1.0).toDouble() * size.width;
+    return Offset(x, _yForSpeed(point.speed, size.height));
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Rect full = Offset.zero & size;
+    final Paint grid = Paint()
+      ..color = Colors.white.withValues(alpha: 0.10)
+      ..strokeWidth = 1;
+    final Paint oneLine = Paint()
+      ..color = VydraColors.silver.withValues(alpha: 0.45)
+      ..strokeWidth = 1;
+    for (final double speed in <double>[0.5, 1.0, 2.0, 4.0]) {
+      final double y = _yForSpeed(speed, size.height);
+      canvas.drawLine(
+        Offset(0, y),
+        Offset(size.width, y),
+        speed == 1.0 ? oneLine : grid,
+      );
+    }
+    canvas.drawRect(
+      full,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.14)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+    );
+    if (points.length >= 2 && spanMs > 0) {
+      final Path path = Path();
+      final int steps = math.max(24, size.width.round());
+      for (int i = 0; i <= steps; i++) {
+        final int atMs = (spanMs * i / steps).round();
+        final double speed = speedCurveSpeedAt(points, atMs);
+        final Offset p = Offset(
+          size.width * i / steps,
+          _yForSpeed(speed, size.height),
+        );
+        if (i == 0) {
+          path.moveTo(p.dx, p.dy);
+        } else {
+          path.lineTo(p.dx, p.dy);
+        }
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = VydraColors.silver
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.5
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+    for (int i = 0; i < points.length; i++) {
+      final Offset center = _pointOffset(points[i], size);
+      final bool selected = i == selectedIndex;
+      canvas.drawCircle(
+        center,
+        selected ? 9 : 7,
+        Paint()..color = const Color(0xFF131317),
+      );
+      canvas.drawCircle(
+        center,
+        selected ? 9 : 7,
+        Paint()
+          ..color = VydraColors.silver
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = selected ? 3 : 2,
+      );
+      canvas.drawCircle(
+        center,
+        2.5,
+        Paint()..color = VydraColors.silver,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SpeedCurvePainter oldDelegate) {
+    if (oldDelegate.spanMs != spanMs ||
+        oldDelegate.selectedIndex != selectedIndex ||
+        oldDelegate.points.length != points.length) {
+      return true;
+    }
+    for (int i = 0; i < points.length; i++) {
+      if (oldDelegate.points[i].atMs != points[i].atMs ||
+          oldDelegate.points[i].speed != points[i].speed) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
 /// Crafted chrome emblem art (Premium Feel round): the play
 /// logo, clapperboard, photo frame and audio wave drawn as
 /// vector chrome — silver gradients, dark glass bodies, a
@@ -2790,6 +2910,18 @@ class _EditorScreenState extends State<EditorScreen> {
   double? _reverseProgress;
   StreamSubscription<Map<Object?, Object?>>? _reverseSub;
 
+  /// Speed-curve render state (Phase B): the apply pass's
+  /// busy flag, progress and event subscription, mirroring
+  /// the reverse trio.
+  bool _curveRendering = false;
+  double? _curveProgress;
+  StreamSubscription<Map<Object?, Object?>>? _curveSub;
+
+  /// The curve editor's dragged point index (-1 = none) and
+  /// whether the next canvas tap adds a point or the drag
+  /// started on empty canvas.
+  int _curveDragIndex = -1;
+
   /// True while the preview shows the exported file instead of the
   /// source clip.
   bool _previewingExport = false;
@@ -3024,6 +3156,7 @@ class _EditorScreenState extends State<EditorScreen> {
   void dispose() {
     _progressSub?.cancel();
     _reverseSub?.cancel();
+    _curveSub?.cancel();
     _preRenderSub?.cancel();
     _trackSub?.cancel();
     _planTextController.dispose();
@@ -3504,6 +3637,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // a reversed clip: 0 and the span length).
     final int positionMs = value.position.inMilliseconds;
     final EditClip clip = _clips[_currentClipIndex];
+    _sampleCurvePreview(controller, clip, positionMs);
     if (positionMs >= clip.effectiveStartMs &&
         positionMs < clip.effectiveEndMs) {
       return;
@@ -4380,6 +4514,9 @@ class _EditorScreenState extends State<EditorScreen> {
                   clearReversedPath: true,
                   clearPreRender: true,
                   clearAudioRender: true,
+                  // The speed curve is span-relative too:
+                  // cleared with the span it was authored over.
+                  clearSpeedCurve: true,
                 )
               : _clips[i],
       ];
@@ -4440,6 +4577,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   clearReversedPath: true,
                   clearPreRender: true,
                   clearAudioRender: true,
+                  clearSpeedCurve: true,
                 )
               : _clips[i],
       ];
@@ -5824,6 +5962,16 @@ class _EditorScreenState extends State<EditorScreen> {
                 'cannot be split'
             : 'Remove the clip\'s pre-render (Motion Blur / '
                 'LockSteady) to split it',
+      );
+      return;
+    }
+    if (_clips[_currentClipIndex].hasSpeedCurve) {
+      // Same honesty for the speed curve: its points are
+      // span-local to the whole clip, so a split would strand
+      // them. Removing the curve restores splitting.
+      _showSnack(
+        context,
+        'Remove the clip\'s speed curve (Speed panel) to split it',
       );
       return;
     }
@@ -11065,6 +11213,17 @@ class _EditorScreenState extends State<EditorScreen> {
         if (_clips.isEmpty) return;
         final int target = _audioClipTarget;
         final EditClip clip = _clips[target];
+        if (clip.hasSpeedCurveRender) {
+          // The curve render dropped this clip's sound (the
+          // Speed panel states it): there is nothing to render
+          // audio from until the curve comes off.
+          _showSnack(
+            context,
+            'This clip\'s speed curve dropped its sound — '
+            'remove the curve (Speed panel) to work on its audio.',
+          );
+          return;
+        }
         final AudioRenderResult r = await processAudioClip(
           // Re-rendering reads the stage BELOW the audio render
           // (pre-render ?? reversed ?? source), never the old
@@ -11148,6 +11307,13 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool norm = widget.project.normalizeAudio;
     for (int i = 0; i < _clips.length; i++) {
       final EditClip clip = _clips[i];
+      // A clip with an applied speed-curve render is SILENT
+      // by design (the curve render drops its sound — the
+      // Speed panel states it before applying): there is no
+      // audio stage to bake over it, and rendering one from
+      // the chain below would stamp the old timing back on
+      // top of the curve.
+      if (clip.hasSpeedCurveRender) continue;
       // A clip whose only audio state is A1 segment mutes
       // still needs its render — the mutes live there.
       if (clip.audio.isDefault &&
@@ -12523,6 +12689,230 @@ class _EditorScreenState extends State<EditorScreen> {
     await _persistClips();
   }
 
+  /// The preview's draft-curve sampler (Phase B): while the
+  /// current clip carries an UNAPPLIED curve (points but no
+  /// render), the preview rides the player's rate to follow
+  /// the curve approximately. An applied render plays exactly
+  /// and needs no sampling. [_curvePreviewRate] is the last
+  /// rate set, so the player is only touched on real changes.
+  double _curvePreviewRate = 0;
+
+  void _sampleCurvePreview(
+    VideoPlayerController controller,
+    EditClip clip,
+    int positionMs,
+  ) {
+    if (clip.hasSpeedCurveRender || clip.speedCurve.length < 2) {
+      _curvePreviewRate = 0;
+      return;
+    }
+    final int spanLocal = (positionMs - clip.effectiveStartMs)
+        .clamp(0, clip.durationMs)
+        .toInt();
+    final double want = (clip.speed > 0 ? clip.speed : 1.0) *
+        speedCurveSpeedAt(clip.speedCurve, spanLocal);
+    if ((want - _curvePreviewRate).abs() > 0.02) {
+      _curvePreviewRate = want;
+      controller.setPlaybackSpeed(want.clamp(0.1, 10.0).toDouble());
+    }
+  }
+
+  /// Replaces the target clip's curve points (the editor's
+  /// mutation route: live during drags, persisted on release).
+  void _setCurvePoints(
+    int target,
+    List<SpeedPoint> points, {
+    bool persist = true,
+  }) {
+    if (target < 0 || target >= _clips.length) return;
+    final List<SpeedPoint> sorted = List<SpeedPoint>.of(points)
+      ..sort((SpeedPoint a, SpeedPoint b) => a.atMs.compareTo(b.atMs));
+    setState(() {
+      _clips = <EditClip>[
+        for (int i = 0; i < _clips.length; i++)
+          i == target
+              ? _clips[i].copyWith(speedCurve: sorted)
+              : _clips[i],
+      ];
+    });
+    if (persist) _persistClips();
+  }
+
+  /// Applies the target clip's speed curve (Android only, like
+  /// Reverse): renders the curve's INPUT span — the chain
+  /// below the curve stage — through the native
+  /// `speedRemapClip` pass and stores the derived file on the
+  /// clip. The input span is always the clip's original span
+  /// (every stage below the curve preserves duration, and
+  /// trims/splits clear the curve, so the points' clock never
+  /// drifts). Applying clears the pre-render (embodied in the
+  /// render) and the audio render (the curve render is
+  /// video-only; its sound drop is stated in the panel BEFORE
+  /// applying). A re-apply after editing points reads the
+  /// input path recorded in the render's signature, never the
+  /// old curve file.
+  Future<void> _applySpeedCurve() async {
+    if (_curveRendering) return;
+    final int target = _speedTargetIndex;
+    if (target < 0 || target >= _clips.length) return;
+    final EditClip clip = _clips[target];
+    if (clip.speedCurve.length < 2) return;
+    if (clip.durationMs > 60000) {
+      _showSnack(
+        context,
+        'The speed curve renders up to 1 minute of video — '
+        'this clip is '
+        '${_formatDuration(Duration(milliseconds: clip.durationMs))} '
+        'long. Trim it first.',
+      );
+      return;
+    }
+    String inputPath;
+    if (clip.hasSpeedCurveRender && clip.speedCurveSignature != null) {
+      final List<String> parts = clip.speedCurveSignature!.split('|');
+      inputPath = parts.length >= 3
+          ? parts.sublist(1, parts.length - 1).join('|')
+          : (clip.reversedPath ?? clip.sourcePath);
+      if (inputPath.isEmpty) {
+        inputPath = clip.reversedPath ?? clip.sourcePath;
+      }
+    } else {
+      inputPath =
+          clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath;
+    }
+    final int inputStart =
+        inputPath == clip.sourcePath ? clip.startMs : 0;
+    final int inputEnd = inputStart + clip.durationMs;
+    HapticFeedback.selectionClick();
+    final String operationId =
+        'cur-${DateTime.now().microsecondsSinceEpoch}';
+    setState(() {
+      _curveRendering = true;
+      _curveProgress = null;
+    });
+    _curveSub = _exporter.progressEvents.listen(
+      (Map<Object?, Object?> event) {
+        if (event['phase'] != 'speedcurve' ||
+            event['jobId'] != operationId) {
+          return;
+        }
+        final Object? progress = event['progress'];
+        if (progress is num && mounted) {
+          setState(() {
+            _curveProgress = progress.toDouble();
+          });
+        }
+      },
+      onError: (Object _) {},
+    );
+    try {
+      final PreRenderResult result =
+          await MobileVideoNative.speedRemapClip(
+        sourcePath: inputPath,
+        startMs: inputStart,
+        endMs: inputEnd,
+        points: <Map<String, Object?>>[
+          for (final SpeedPoint p in clip.speedCurve)
+            <String, Object?>{'atMs': p.atMs, 'speed': p.speed},
+        ],
+        operationId: operationId,
+      );
+      if (!mounted) return;
+      if (result.path.isEmpty) {
+        _showSnack(context, 'Speed curve failed — no file was produced');
+        return;
+      }
+      if (target >= _clips.length || !_sameClip(_clips[target], clip)) {
+        _showSnack(
+          context,
+          'Timeline changed while rendering — render discarded',
+        );
+        return;
+      }
+      setState(() {
+        _clips = <EditClip>[
+          for (int i = 0; i < _clips.length; i++)
+            i == target
+                ? _clips[i].copyWith(
+                    speedCurvePath: result.path,
+                    speedCurveOutMs: result.durationMs,
+                    speedCurveSpanMs: clip.durationMs,
+                    speedCurveSignature:
+                        '${speedCurvePointsKey(clip.speedCurve)}'
+                        '|$inputPath|${clip.durationMs}',
+                    clearPreRender: true,
+                    clearAudioRender: true,
+                  )
+                : _clips[i],
+        ];
+      });
+      await _persistClips();
+      if (target == _currentClipIndex && !_previewingExport) {
+        await _loadClipAt(target, clip.startMs);
+      }
+      if (mounted) {
+        _showSnack(
+          context,
+          'Speed curve applied — the clip now runs '
+          '${_formatDuration(Duration(milliseconds: result.durationMs))} '
+          'and its sound is dropped (the curve render is '
+          'video-only)',
+        );
+      }
+    } on PlatformException catch (err) {
+      if (mounted) {
+        _showSnack(context, 'Speed curve failed: ${err.message ?? err.code}');
+      }
+    } catch (err) {
+      if (mounted) {
+        _showSnack(context, 'Speed curve failed: $err');
+      }
+    } finally {
+      await _curveSub?.cancel();
+      _curveSub = null;
+      if (mounted) {
+        setState(() {
+          _curveRendering = false;
+          _curveProgress = null;
+        });
+      }
+    }
+  }
+
+  /// Removes the target clip's speed curve (points and
+  /// render). A pre-render applied OVER the curve goes too —
+  /// it was rendered from the curve file, so it embodies the
+  /// curve.
+  Future<void> _removeSpeedCurve() async {
+    final int target = _speedTargetIndex;
+    if (target < 0 || target >= _clips.length) return;
+    final EditClip clip = _clips[target];
+    if (!clip.hasSpeedCurve && !clip.hasSpeedCurveRender) return;
+    HapticFeedback.selectionClick();
+    final bool hadRender = clip.hasSpeedCurveRender;
+    setState(() {
+      _clips = <EditClip>[
+        for (int i = 0; i < _clips.length; i++)
+          i == target
+              ? _clips[i].copyWith(
+                  clearSpeedCurve: true,
+                  clearPreRender: true,
+                )
+              : _clips[i],
+      ];
+    });
+    await _persistClips();
+    if (target == _currentClipIndex && !_previewingExport) {
+      await _controller?.setPlaybackSpeed(
+        clip.speed > 0 ? clip.speed : 1.0,
+      );
+      if (hadRender) {
+        await _loadClipAt(target, clip.startMs);
+      }
+    }
+    if (mounted) _showSnack(context, 'Speed curve removed');
+  }
+
   /// The Speed & Reverse panel's Reverse toggle (Android only —
   /// the tile's panel does not offer it on iOS, where the native
   /// pass refuses with `reverse_not_supported`).
@@ -12550,6 +12940,12 @@ class _EditorScreenState extends State<EditorScreen> {
                 ? _clips[i].copyWith(
                     clearReversedPath: true,
                     clearPreRender: true,
+                    // A curve render on top of the reverse was
+                    // rendered FROM the reversed file: it goes
+                    // too (its points stay — the span is the
+                    // same length, so they still map; the panel
+                    // offers a re-apply).
+                    clearSpeedCurveRender: true,
                   )
                 : _clips[i],
         ];
@@ -12559,6 +12955,19 @@ class _EditorScreenState extends State<EditorScreen> {
         await _loadClipAt(target, clip.startMs);
       }
       if (mounted) _showSnack(context, 'Reverse removed');
+      return;
+    }
+    if (clip.hasSpeedCurve) {
+      // Reverse renders the effective span backwards; a curve
+      // (draft or rendered) is authored over the FORWARD span
+      // and would silently mis-map. The combination is built
+      // the other way round: reverse first, then the curve.
+      _showSnack(
+        context,
+        'This clip has a speed curve — remove it first '
+        '(Speed panel), then reverse, then add the curve again '
+        'on the reversed clip to combine them.',
+      );
       return;
     }
     if (clip.durationMs > 60000) {
@@ -12843,6 +13252,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
             ],
+            const SizedBox(height: 14),
+            _buildSpeedCurveSection(clip, target),
           ],
           const SizedBox(height: 8),
           const Text(
@@ -12856,6 +13267,431 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  /// The Speed panel's curve editor (Curves & Time, Phase B).
+  /// Points live on the clip's ORIGINAL span — the curve's
+  /// input clock — and the readout beside the title is the
+  /// exact output duration the native render will produce
+  /// (the same integral in Dart, Kotlin and the panel). The
+  /// preview of a draft curve is approximate by design (it
+  /// rides the player's rate; see [_sampleCurvePreview]); the
+  /// applied render plays and exports exactly.
+  Widget _buildSpeedCurveSection(EditClip clip, int target) {
+    final int spanMs = clip.durationMs;
+    final List<SpeedPoint> points = clip.speedCurve;
+    final bool hasPoints = points.length >= 2;
+    final int outMs = hasPoints ? speedCurveOutMs(points, spanMs) : spanMs;
+    final bool applied = clip.hasSpeedCurveRender;
+    final bool stale = clip.speedCurveStale;
+    final String stateText;
+    if (points.isEmpty) {
+      stateText = 'No curve yet — tap the graph to start a flat '
+          'curve, or pick a preset.';
+    } else if (!hasPoints) {
+      stateText = 'A curve needs at least two points.';
+    } else if (!applied) {
+      stateText = 'Draft curve — the timeline length updates '
+          'when you apply it.';
+    } else if (stale) {
+      stateText = 'Edited since it was rendered — re-apply to '
+          'update the render.';
+    } else {
+      stateText = 'Curve applied — this clip now runs '
+          '${_formatDuration(Duration(milliseconds: clip.speedCurveOutMs))}.';
+    }
+
+    double yForSpeed(double speed, double height) {
+      final double logSpeed = math.log(speed) / math.ln10;
+      final double t = (logSpeed + 1) / 2;
+      return (1 - t.clamp(0.0, 1.0).toDouble()) * height;
+    }
+
+    double speedForY(double y, double height) {
+      if (height <= 0) return 1.0;
+      final double t = (1 - y / height).clamp(0.0, 1.0).toDouble();
+      return math.pow(10, t * 2 - 1).toDouble();
+    }
+
+    double roundSpeed(double value) =>
+        ((value * 20).round() / 20).clamp(0.1, 10.0).toDouble();
+
+    int msForX(double x, double width) {
+      if (width <= 0 || spanMs <= 0) return 0;
+      return (x / width * spanMs).round().clamp(0, spanMs).toInt();
+    }
+
+    Offset pointOffset(SpeedPoint point, Size size) {
+      final double x = spanMs <= 0
+          ? 0
+          : (point.atMs / spanMs).clamp(0.0, 1.0).toDouble() * size.width;
+      return Offset(x, yForSpeed(point.speed, size.height));
+    }
+
+    int hitIndex(Offset local, Size size) {
+      for (int i = 0; i < points.length; i++) {
+        if ((pointOffset(points[i], size) - local).distance <= 26) {
+          return i;
+        }
+      }
+      return -1;
+    }
+
+    List<SpeedPoint> movedPoint(int index, Offset local, Size size) {
+      final int minAt = index == 0 ? 0 : points[index - 1].atMs + 40;
+      final int maxAt = index == points.length - 1
+          ? spanMs
+          : points[index + 1].atMs - 40;
+      if (minAt > maxAt) return points;
+      final int at = msForX(local.dx, size.width).clamp(minAt, maxAt).toInt();
+      final double speed = roundSpeed(speedForY(local.dy, size.height));
+      return <SpeedPoint>[
+        for (int i = 0; i < points.length; i++)
+          i == index ? SpeedPoint(atMs: at, speed: speed) : points[i],
+      ];
+    }
+
+    List<SpeedPoint> preset(String kind) {
+      return switch (kind) {
+        'down' => <SpeedPoint>[
+            SpeedPoint(atMs: 0, speed: 3.0),
+            SpeedPoint(atMs: spanMs, speed: 0.3),
+          ],
+        'up' => <SpeedPoint>[
+            SpeedPoint(atMs: 0, speed: 0.3),
+            SpeedPoint(atMs: spanMs, speed: 3.0),
+          ],
+        'pulse' => <SpeedPoint>[
+            SpeedPoint(atMs: 0, speed: 0.6),
+            SpeedPoint(atMs: (spanMs * 0.45).round(), speed: 4.0),
+            SpeedPoint(atMs: spanMs, speed: 0.6),
+          ],
+        'flow' => <SpeedPoint>[
+            SpeedPoint(atMs: 0, speed: 2.6),
+            SpeedPoint(atMs: (spanMs * 0.5).round(), speed: 0.35),
+            SpeedPoint(atMs: spanMs, speed: 2.6),
+          ],
+        _ => <SpeedPoint>[
+            SpeedPoint(atMs: 0, speed: 1.0),
+            SpeedPoint(atMs: spanMs, speed: 1.0),
+          ],
+      };
+    }
+
+    Widget chip(String label, VoidCallback? onTap, {bool filled = false}) {
+      return GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: filled
+                ? VydraColors.silver
+                : VydraColors.surfaceFrosted,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: filled ? VydraColors.silver : VydraColors.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: filled
+                  ? VydraColors.onAccent
+                  : onTap == null
+                      ? VydraColors.textTertiary
+                      : VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            const Icon(
+              Icons.show_chart,
+              size: 18,
+              color: VydraColors.silver,
+            ),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'Speed curve',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+            ),
+            Text(
+              hasPoints
+                  ? '${_formatDuration(Duration(milliseconds: spanMs))}'
+                      ' → '
+                      '${_formatDuration(Duration(milliseconds: outMs))}'
+                  : _formatDuration(Duration(milliseconds: spanMs)),
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final Size size = Size(constraints.maxWidth, 118);
+            return Stack(
+              children: <Widget>[
+                Container(
+                  width: double.infinity,
+                  height: 118,
+                  decoration: BoxDecoration(
+                    color: VydraColors.surfaceFrosted,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapUp: (TapUpDetails details) {
+                      if (_curveRendering || spanMs <= 0) return;
+                      final int hit = hitIndex(details.localPosition, size);
+                      if (hit >= 0) {
+                        setState(() {
+                          _curveDragIndex = hit;
+                        });
+                        return;
+                      }
+                      if (points.isEmpty) {
+                        final double speed = roundSpeed(
+                          speedForY(details.localPosition.dy, size.height),
+                        );
+                        _setCurvePoints(target, <SpeedPoint>[
+                          SpeedPoint(atMs: 0, speed: speed),
+                          SpeedPoint(atMs: spanMs, speed: speed),
+                        ]);
+                        return;
+                      }
+                      final SpeedPoint added = SpeedPoint(
+                        atMs: msForX(details.localPosition.dx, size.width),
+                        speed: roundSpeed(
+                          speedForY(details.localPosition.dy, size.height),
+                        ),
+                      );
+                      _curveDragIndex = -1;
+                      _setCurvePoints(
+                        target,
+                        <SpeedPoint>[...points, added],
+                      );
+                    },
+                    onPanStart: (DragStartDetails details) {
+                      _curveDragIndex =
+                          hitIndex(details.localPosition, size);
+                    },
+                    onPanUpdate: (DragUpdateDetails details) {
+                      final int index = _curveDragIndex;
+                      if (index < 0 || index >= points.length) return;
+                      _setCurvePoints(
+                        target,
+                        movedPoint(index, details.localPosition, size),
+                        persist: false,
+                      );
+                    },
+                    onPanEnd: (DragEndDetails details) {
+                      final bool hadDrag = _curveDragIndex >= 0;
+                      _curveDragIndex = -1;
+                      if (hadDrag) _persistClips();
+                    },
+                    onPanCancel: () {
+                      _curveDragIndex = -1;
+                    },
+                    onLongPressStart: (LongPressStartDetails details) {
+                      final int hit = hitIndex(details.localPosition, size);
+                      if (hit >= 0 && points.length > 2) {
+                        final List<SpeedPoint> next =
+                            List<SpeedPoint>.of(points)..removeAt(hit);
+                        _curveDragIndex = -1;
+                        _setCurvePoints(target, next);
+                      }
+                    },
+                    child: CustomPaint(
+                      painter: _SpeedCurvePainter(
+                        points: points,
+                        spanMs: spanMs,
+                        selectedIndex: _curveDragIndex,
+                      ),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+                if (points.isEmpty)
+                  const Positioned.fill(
+                    child: IgnorePointer(
+                      child: Center(
+                        child: Text(
+                          'Tap to start a curve',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: VydraColors.textTertiary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 6),
+        const Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: <Widget>[
+            Text(
+              '0.1× slow',
+              style: TextStyle(
+                fontSize: 11,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+            Text(
+              'Drag points · tap empty space to add · '
+              'long-press a point to delete',
+              style: TextStyle(
+                fontSize: 11,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+            Text(
+              '10× fast',
+              style: TextStyle(
+                fontSize: 11,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            chip(
+              'Ramp down',
+              _curveRendering
+                  ? null
+                  : () {
+                      _setCurvePoints(target, preset('down'));
+                    },
+            ),
+            chip(
+              'Ramp up',
+              _curveRendering
+                  ? null
+                  : () {
+                      _setCurvePoints(target, preset('up'));
+                    },
+            ),
+            chip(
+              'Pulse',
+              _curveRendering
+                  ? null
+                  : () {
+                      _setCurvePoints(target, preset('pulse'));
+                    },
+            ),
+            chip(
+              'Flow',
+              _curveRendering
+                  ? null
+                  : () {
+                      _setCurvePoints(target, preset('flow'));
+                    },
+            ),
+            chip(
+              'Flat 1×',
+              _curveRendering
+                  ? null
+                  : () {
+                      _setCurvePoints(target, preset('flat'));
+                    },
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            chip(
+              _curveRendering
+                  ? 'Rendering…'
+                  : applied
+                      ? stale
+                          ? 'Re-apply curve'
+                          : 'Curve applied'
+                      : 'Apply curve',
+              (!_curveRendering && hasPoints && (!applied || stale))
+                  ? () {
+                      _applySpeedCurve();
+                    }
+                  : null,
+              filled: hasPoints && (!applied || stale) && !_curveRendering,
+            ),
+            if (points.isNotEmpty || applied)
+              chip(
+                'Remove curve',
+                _curveRendering
+                    ? null
+                    : () {
+                        _removeSpeedCurve();
+                      },
+              ),
+          ],
+        ),
+        if (_curveRendering) ...<Widget>[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: _curveProgress,
+            color: VydraColors.silver,
+            backgroundColor: VydraColors.surfaceFrosted,
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Rendering the speed curve…',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        Text(
+          stateText,
+          style: const TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'The preview follows a draft curve approximately (it '
+          'rides the player\'s speed); the export renders the '
+          'curve exactly once applied. Applying renders up to '
+          '1 minute of video and drops the clip\'s sound — a '
+          'changing speed can\'t retime sound honestly. To '
+          'combine with Reverse: reverse first, then add the '
+          'curve.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+      ],
     );
   }
 

@@ -94,6 +94,39 @@ class MobileVideoNative {
     );
   }
 
+  /// Renders the span [startMs, endMs) of [sourcePath] through
+  /// a SPEED CURVE (Curves & Time, Phase B): [points] are
+  /// {atMs, speed} control points on the span's own clock
+  /// (speed 0.1×–10×, smoothstep-interpolated); the output's
+  /// duration is the integral of 1/speed over the span, which
+  /// the result's durationMs reports exactly. The output is
+  /// VIDEO-ONLY — a varying curve cannot retime the sound
+  /// honestly, so [PreRenderResult.audioCopied] is always
+  /// false and the app says so before applying. Same caps as
+  /// the other pre-renders: span at most 60 s
+  /// (`speed_span_too_long`), 1080p long-side cap, cached by
+  /// source + span + points. Progress phase: 'speedcurve'.
+  /// iOS refuses with `speedcurve_not_supported`.
+  static Future<PreRenderResult> speedRemapClip({
+    required String sourcePath,
+    required int startMs,
+    required int endMs,
+    required List<Map<String, Object?>> points,
+    required String operationId,
+  }) async {
+    final Object? raw = await _methods.invokeMethod<Object?>(
+      'speedRemapClip',
+      <String, Object?>{
+        'sourcePath': sourcePath,
+        'startMs': startMs,
+        'endMs': endMs,
+        'points': points,
+        'operationId': operationId,
+      },
+    );
+    return PreRenderResult.fromRaw(raw, 'speed curve');
+  }
+
   /// Composites overlay videos over the finished base video at
   /// [basePath] and writes the result to [outputPath]: each
   /// overlay is drawn as a textured quad at its rectangle for

@@ -412,6 +412,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "compositeOverlays" -> compositeOverlays(call, result)
             "gradeVideo" -> gradeVideo(call, result)
             "motionBlurClip" -> motionBlurClip(call, result)
+            "speedRemapClip" -> speedRemapClip(call, result)
             "processAudio" -> processAudio(call, result)
             "analyzeBeats" -> analyzeBeats(call, result)
             "computePeaks" -> computePeaks(call, result)
@@ -2640,6 +2641,67 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     result.error(
                         "prerender_failed",
                         e.message ?: "The motion blur render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun speedRemapClip(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val operationId = call.argument<String>("operationId") ?: ""
+        val pointsArg = call.argument<List<*>>("points")
+        if (sourcePath.isNullOrBlank() || startMs == null || endMs == null ||
+            pointsArg == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "speedRemapClip needs sourcePath, startMs, endMs and points.",
+                null
+            )
+            return
+        }
+        val points = mutableListOf<Pair<Long, Double>>()
+        for (entry in pointsArg) {
+            val map = entry as? Map<*, *>
+            val at = (map?.get("atMs") as? Number)?.toLong()
+            val speed = (map?.get("speed") as? Number)?.toDouble()
+            if (at == null || speed == null) {
+                result.error(
+                    "invalid_arguments",
+                    "Every speed point needs atMs and speed.",
+                    null
+                )
+                return
+            }
+            points.add(at to speed)
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.speedRemapClip(
+                    sourcePath, startMs, endMs, points, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "durationMs" to outcome.durationMs,
+                            "width" to outcome.width,
+                            "height" to outcome.height,
+                            "audioCopied" to outcome.audioCopied
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "prerender_failed",
+                        e.message ?: "The speed curve render failed.",
                         null
                     )
                 }
