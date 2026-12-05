@@ -124,7 +124,7 @@ class BeatPump {
           .clamp(0.0, 1.0),
       release: ((json['release'] as num?)?.toDouble() ?? 0.6)
           .clamp(0.0, 1.0),
-      shape: json['shape'] as String? == 'swell' ? 'swell' : 'duck',
+      shape: (json['shape'] as String?) == 'swell' ? 'swell' : 'duck',
       bpm: (json['bpm'] as num?)?.toDouble(),
       offsetMs: (json['offset_ms'] as num?)?.toInt() ?? 0,
     );
@@ -1799,7 +1799,7 @@ class MaskBlurRegion {
     double readD(String key, double fallback) =>
         ((json[key] as num?)?.toDouble() ?? fallback).clamp(0.0, 1.0);
     return MaskBlurRegion(
-      shape: json['shape'] as String? == 'oval' ? 'oval' : 'rect',
+      shape: (json['shape'] as String?) == 'oval' ? 'oval' : 'rect',
       x: readD('x', 0.25),
       y: readD('y', 0.25),
       w: readD('w', 0.5),
