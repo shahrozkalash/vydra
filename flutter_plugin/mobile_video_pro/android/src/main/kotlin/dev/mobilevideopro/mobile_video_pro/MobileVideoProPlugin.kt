@@ -1745,7 +1745,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             gridBpm = (specMap["gridBpm"] as? Number)?.toDouble(),
             gridOffsetMs = (specMap["gridOffsetMs"] as? Number)?.toLong() ?: 0L,
             normalize = specMap["normalize"] as? Boolean ?: false,
-            voiceEnhance = specMap["voiceEnhance"] as? Boolean ?: false
+            voiceEnhance = specMap["voiceEnhance"] as? Boolean ?: false,
+            noiseStrength = (specMap["noiseStrength"] as? Number)
+                ?.toDouble()?.coerceIn(0.0, 1.0) ?: 0.0,
+            noiseGateDb = (specMap["noiseGateDb"] as? Number)?.toDouble()
         )
         val signature = specMap.toString()
         Thread {

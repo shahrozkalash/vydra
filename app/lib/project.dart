@@ -256,6 +256,8 @@ class AudioSettings {
     this.fadeOutMs = 0,
     this.envelope = const <EnvelopePoint>[],
     this.beatPump,
+    this.noiseStrength = 0.0,
+    this.noiseGateDb,
   });
   factory AudioSettings.fromJson(Map<String, dynamic> json) {
     return AudioSettings(
@@ -267,6 +269,11 @@ class AudioSettings {
       beatPump: json['beat_pump'] == null
           ? null
           : BeatPump.fromJson(json['beat_pump'] as Map<String, dynamic>),
+      // Projects saved before Noise Reduce (7c-2) existed have
+      // neither key: no reduction, gate off.
+      noiseStrength: ((json['noise_strength'] as num?)?.toDouble() ?? 0.0)
+          .clamp(0.0, 1.0),
+      noiseGateDb: (json['noise_gate_db'] as num?)?.toDouble(),
     );
   }
   final double volume;
@@ -275,12 +282,22 @@ class AudioSettings {
   final List<EnvelopePoint> envelope;
   final BeatPump? beatPump;
 
+  /// Noise Reduce strength 0..1 (0 = off): classical spectral
+  /// gating in the native render, auto-profiling the clip's
+  /// quietest 0.5 s. NOT an AI noise remover.
+  final double noiseStrength;
+
+  /// Noise-gate threshold in dB; null = gate off.
+  final double? noiseGateDb;
+
   bool get isDefault =>
       volume == 1.0 &&
       fadeInMs == 0 &&
       fadeOutMs == 0 &&
       envelope.isEmpty &&
-      beatPump == null;
+      beatPump == null &&
+      noiseStrength == 0.0 &&
+      noiseGateDb == null;
 
   /// A stable signature of the settings, used as the audio
   /// render's cache key component and its dirty check.
@@ -298,6 +315,7 @@ class AudioSettings {
       b.write('${pump.depthDb},${pump.rate},${pump.attack},'
           '${pump.release},${pump.shape},${pump.bpm},${pump.offsetMs}');
     }
+    b.write(';nr=${noiseStrength.toStringAsFixed(2)};gate=$noiseGateDb');
     return b.toString();
   }
 
@@ -329,6 +347,9 @@ class AudioSettings {
     List<EnvelopePoint>? envelope,
     BeatPump? beatPump,
     bool clearBeatPump = false,
+    double? noiseStrength,
+    double? noiseGateDb,
+    bool clearNoiseGate = false,
   }) {
     return AudioSettings(
       volume: volume ?? this.volume,
@@ -336,6 +357,8 @@ class AudioSettings {
       fadeOutMs: fadeOutMs ?? this.fadeOutMs,
       envelope: envelope ?? this.envelope,
       beatPump: clearBeatPump ? null : (beatPump ?? this.beatPump),
+      noiseStrength: noiseStrength ?? this.noiseStrength,
+      noiseGateDb: clearNoiseGate ? null : (noiseGateDb ?? this.noiseGateDb),
     );
   }
 
@@ -351,6 +374,8 @@ class AudioSettings {
           envelope.map((EnvelopePoint e) => e.toJson()).toList();
     }
     if (beatPump != null) json['beat_pump'] = beatPump!.toJson();
+    if (noiseStrength != 0.0) json['noise_strength'] = noiseStrength;
+    if (noiseGateDb != null) json['noise_gate_db'] = noiseGateDb;
   }
 }
 

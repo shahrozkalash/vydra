@@ -526,7 +526,9 @@ class CompositeOverlay {
 /// [volume] 0..2, edge fades in ms, the volume envelope as
 /// {t, db} points, an optional beat pump map, the project
 /// normalize flag, and the Voice Enhance preset flag. The native
-/// pass applies them in order: voice chain (when [voiceEnhance])
+/// pass applies them in order: Noise Reduce (when
+/// [noiseStrength] > 0) + noise gate (when [noiseGateDb] set)
+/// on the raw PCM -> voice chain (when [voiceEnhance])
 /// -> volume -> fades -> envelope -> pump -> normalize.
 class AudioProcessSpec {
   const AudioProcessSpec({
@@ -539,6 +541,8 @@ class AudioProcessSpec {
     this.gridOffsetMs = 0,
     this.normalize = false,
     this.voiceEnhance = false,
+    this.noiseStrength = 0.0,
+    this.noiseGateDb,
   });
 
   final double volume;
@@ -551,6 +555,13 @@ class AudioProcessSpec {
   final bool normalize;
   final bool voiceEnhance;
 
+  /// Spectral Noise Reduce strength 0..1 (0 = off). Classical
+  /// spectral gating, auto-profiling the span's quietest 0.5 s.
+  final double noiseStrength;
+
+  /// Noise-gate threshold in dB; null = gate off.
+  final double? noiseGateDb;
+
   Map<String, Object?> toMap() {
     return <String, Object?>{
       'volume': volume,
@@ -562,6 +573,8 @@ class AudioProcessSpec {
       'gridOffsetMs': gridOffsetMs,
       'normalize': normalize,
       'voiceEnhance': voiceEnhance,
+      if (noiseStrength > 0) 'noiseStrength': noiseStrength,
+      if (noiseGateDb != null) 'noiseGateDb': noiseGateDb,
     };
   }
 
@@ -574,6 +587,7 @@ class AudioProcessSpec {
       b.write('${pt['t']}:${(pt['db'] as num?)?.toStringAsFixed(2)},');
     }
     b.write(';pump=$beatPump;norm=$normalize;voice=$voiceEnhance');
+    b.write(';nr=${noiseStrength.toStringAsFixed(2)};gate=$noiseGateDb');
     return b.toString();
   }
 }

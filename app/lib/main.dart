@@ -154,6 +154,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
       EditorTool('DJ Blend', Icons.merge_type, premium: true),
       EditorTool('Audio Split', Icons.call_split),
       EditorTool('Voice Enhance', Icons.record_voice_over),
+      EditorTool('Noise Reduce', Icons.waves),
     ],
   ),
   EditorTab(
@@ -7240,6 +7241,8 @@ class _EditorScreenState extends State<EditorScreen> {
       gridOffsetMs: widget.project.beatGrid?.offsetMs ?? 0,
       normalize: widget.project.normalizeAudio,
       voiceEnhance: voice,
+      noiseStrength: s.noiseStrength,
+      noiseGateDb: s.noiseGateDb,
     );
   }
 
@@ -7732,6 +7735,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildDjBlendCard();
       case 'voice':
         return _buildVoiceCard();
+      case 'noise':
+        return _buildNoiseReduceCard();
       default:
         return _buildAudioToolsCard();
     }
@@ -8285,6 +8290,98 @@ class _EditorScreenState extends State<EditorScreen> {
               child: const Text('Remove'),
             ),
         ],
+      ),
+    ]);
+  }
+
+  /// Noise Reduce (7c-2): the Audio Editor's spectral gate on
+  /// the video editor's own render path. Settings live on the
+  /// targeted clip/entry like every other audio setting; the
+  /// native processAudio pass applies them first, on the raw
+  /// PCM, auto-profiling the span's quietest 0.5 s (there is
+  /// no learn-region picker in this panel).
+  Widget _buildNoiseReduceCard() {
+    final AudioSettings? s = _audioTargetSettings;
+    if (s == null) {
+      return _audioCardShell('Noise Reduce', Icons.waves,
+          <Widget>[const Text('Import media first')]);
+    }
+    final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
+    final bool hasRender = e != null
+        ? e.entry.hasAudioRender
+        : (_clips.isNotEmpty && _clips[_audioClipTarget].hasAudioRender);
+    final bool dirty = e != null
+        ? e.entry.audioRenderDirty(widget.project.normalizeAudio) ||
+            e.entry.audioUnrendered
+        : (_clips.isNotEmpty &&
+            (_clips[_audioClipTarget]
+                    .audioRenderDirty(widget.project.normalizeAudio) ||
+                _clips[_audioClipTarget].audioUnrendered));
+    final bool gateOn = s.noiseGateDb != null;
+    return _audioCardShell('Noise Reduce', Icons.waves, <Widget>[
+      _audioSliderRow(
+        'Strength',
+        s.noiseStrength * 100,
+        0,
+        100,
+        '${(s.noiseStrength * 100).round()}%',
+        (double v) => _applyTargetAudio(s.copyWith(noiseStrength: v / 100.0)),
+      ),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Noise gate (silences the gaps between sounds)',
+              style: TextStyle(fontSize: 12, color: VydraColors.textSecondary),
+            ),
+          ),
+          Switch(
+            value: gateOn,
+            onChanged: (bool v) => _applyTargetAudio(
+              v
+                  ? s.copyWith(noiseGateDb: -45.0)
+                  : s.copyWith(clearNoiseGate: true),
+            ),
+          ),
+        ],
+      ),
+      if (gateOn)
+        _audioSliderRow(
+          'Gate threshold',
+          s.noiseGateDb!,
+          -60,
+          -20,
+          '${s.noiseGateDb!.round()} dB',
+          (double v) => _applyTargetAudio(s.copyWith(noiseGateDb: v)),
+        ),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 8,
+        children: <Widget>[
+          ElevatedButton(
+            onPressed: _audioBusy ? null : () => _renderTargetAudio(),
+            child: Text(hasRender ? 'Re-render audio' : 'Apply (render)'),
+          ),
+          if (dirty)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                '● Unrendered changes',
+                style: TextStyle(fontSize: 12, color: VydraColors.error),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      const Text(
+        'Classical spectral reduction: the render profiles the '
+        'background noise from the quietest half-second of the '
+        'clip and subtracts it throughout. Best on steady noise '
+        '(fan, hiss, room hum); strong settings can leave a '
+        'faint watery sound behind the voice. This is NOT an AI '
+        'noise remover. Export re-renders automatically, like '
+        'every audio setting.',
+        style: TextStyle(fontSize: 11, color: VydraColors.textTertiary),
       ),
     ]);
   }
@@ -13972,6 +14069,13 @@ class _EditorScreenState extends State<EditorScreen> {
               label: tool.name,
               selected: _audioPanel == 'voice',
               onTap: () => _toggleAudioPanel('voice'),
+            ),
+          ] else if (tool.name == 'Noise Reduce') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _audioPanel == 'noise',
+              onTap: () => _toggleAudioPanel('noise'),
             ),
           ] else
             _toolTile(tool),

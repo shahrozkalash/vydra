@@ -4206,7 +4206,14 @@ internal class NativeMediaEngine(
         val gridBpm: Double?,
         val gridOffsetMs: Long,
         val normalize: Boolean,
-        val voiceEnhance: Boolean
+        val voiceEnhance: Boolean,
+        // Phase 7c-2: Noise Reduce in the video editor's Audio
+        // tab rides this same spec — spectral strength 0..1
+        // (0 = off) and an optional noise-gate threshold in dB
+        // (null = gate off). The renderAudioFx path leaves both
+        // at their defaults; it has its own FX chain.
+        val noiseStrength: Double = 0.0,
+        val noiseGateDb: Double? = null
     )
 
     data class AudioOutcome(
@@ -4656,11 +4663,25 @@ internal class NativeMediaEngine(
             return AudioOutcome(outFile.absolutePath, endMs - startMs, keepVideo, 0.0)
         }
         progress(operationId, "audio", 0.05)
-        val (pcm, sr) = decodeAudioPcm(sourcePath, startMs * 1000, endMs * 1000)
-        if (pcm.isEmpty()) {
+        val (rawPcm, sr) = decodeAudioPcm(sourcePath, startMs * 1000, endMs * 1000)
+        if (rawPcm.isEmpty()) {
             throw NativeException("no_audio", "The file has no usable audio in that span.")
         }
         progress(operationId, "audio", 0.45)
+        // Phase 7c-2: Noise Reduce runs FIRST, on the raw PCM,
+        // before any gain stage — the same spectral gate the
+        // Audio Editor's FX chain uses, auto-profiling the
+        // quietest 0.5 s of the span (no learn region in this
+        // path), then the optional noise gate.
+        var pcm = rawPcm
+        if (spec.noiseStrength > 0.0) {
+            pcm = spectralDenoise(
+                pcm, sr, spec.noiseStrength, null, null, startMs
+            )
+        }
+        if (spec.noiseGateDb != null) {
+            applyNoiseGate(pcm, sr, spec.noiseGateDb)
+        }
         val normGain = applyAudioSpec(pcm, sr, spec)
         val workDir = File(dir, "work_$key")
         workDir.deleteRecursively()
