@@ -2063,7 +2063,25 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     // Batch-2 transparent cutout: the per-frame
                     // mask video paired with this overlay's
                     // colour source.
-                    alphaMaskPath = map?.get("alphaMaskPath") as? String
+                    alphaMaskPath = map?.get("alphaMaskPath") as? String,
+                    // Batch-2 Phase B: the cutout outline
+                    // (video overlays with a mask source) and
+                    // the image border.
+                    outlineColorArgb =
+                        (map?.get("outlineColorArgb") as? Number)?.toLong(),
+                    outlineWidth =
+                        (map?.get("outlineWidth") as? Number)?.toDouble()
+                            ?: 0.35,
+                    outlineOpacity =
+                        (map?.get("outlineOpacity") as? Number)?.toDouble()
+                            ?: 1.0,
+                    outlineGlow =
+                        map?.get("outlineGlow") as? Boolean ?: false,
+                    borderColorArgb =
+                        (map?.get("borderColorArgb") as? Number)?.toLong(),
+                    borderWidth =
+                        (map?.get("borderWidth") as? Number)?.toDouble()
+                            ?: 0.3
                 )
             )
         }

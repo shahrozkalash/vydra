@@ -645,6 +645,12 @@ class CompositeOverlay {
     this.maskInvert = false,
     this.paintPath,
     this.alphaMaskPath,
+    this.outlineColorArgb,
+    this.outlineWidth = 0.35,
+    this.outlineOpacity = 1.0,
+    this.outlineGlow = false,
+    this.borderColorArgb,
+    this.borderWidth = 0.3,
   });
 
   final String sourcePath;
@@ -725,6 +731,25 @@ class CompositeOverlay {
   /// per-frame mask.
   final String? alphaMaskPath;
 
+  /// The cutout outline (Batch-2 Phase B, video overlays
+  /// carrying [alphaMaskPath] or [paintPath]): the composite
+  /// pass derives a coloured band just outside the cut-out
+  /// subject from the SAME mask texture. [outlineColorArgb]
+  /// ARGB; null = no outline. [outlineWidth] 0..1 scales the
+  /// band, [outlineOpacity] 0..1 its strength, [outlineGlow]
+  /// blurs the band into a soft glow instead of a hard edge.
+  final int? outlineColorArgb;
+  final double outlineWidth;
+  final double outlineOpacity;
+  final bool outlineGlow;
+
+  /// The image border (Batch-2 Phase B, kind 'image'): a
+  /// coloured band at the image quad's edges, drawn in the
+  /// same composite draw. [borderColorArgb] ARGB; null = no
+  /// border. [borderWidth] 0..1 scales the band.
+  final int? borderColorArgb;
+  final double borderWidth;
+
   Map<String, Object?> toMap() => {
     'sourcePath': sourcePath,
     'startOffsetMs': startOffset.inMilliseconds,
@@ -760,6 +785,15 @@ class CompositeOverlay {
     if (maskKind != null && maskInvert) 'maskInvert': true,
     if (paintPath != null) 'paintPath': paintPath,
     if (alphaMaskPath != null) 'alphaMaskPath': alphaMaskPath,
+    if (outlineColorArgb != null) 'outlineColorArgb': outlineColorArgb,
+    if (outlineColorArgb != null && outlineWidth != 0.35)
+      'outlineWidth': outlineWidth,
+    if (outlineColorArgb != null && outlineOpacity != 1.0)
+      'outlineOpacity': outlineOpacity,
+    if (outlineColorArgb != null && outlineGlow) 'outlineGlow': true,
+    if (borderColorArgb != null) 'borderColorArgb': borderColorArgb,
+    if (borderColorArgb != null && borderWidth != 0.3)
+      'borderWidth': borderWidth,
   };
 }
 

@@ -7034,6 +7034,10 @@ class _EditorScreenState extends State<EditorScreen> {
                     maskInvert: item.entry.maskInvert,
                     paintPath: item.entry.paintMaskPath,
                     alphaMaskPath: item.entry.alphaMaskPath,
+                    outlineColorArgb: item.entry.outlineColorArgb,
+                    outlineWidth: item.entry.outlineWidth,
+                    outlineOpacity: item.entry.outlineOpacity,
+                    outlineGlow: item.entry.outlineGlow,
                   )
                 : CompositeOverlay(
                     sourcePath: item.entry.sourcePath,
@@ -7063,6 +7067,10 @@ class _EditorScreenState extends State<EditorScreen> {
                     maskInvert: item.entry.maskInvert,
                     paintPath: item.entry.paintMaskPath,
                     alphaMaskPath: item.entry.alphaMaskPath,
+                    outlineColorArgb: item.entry.outlineColorArgb,
+                    outlineWidth: item.entry.outlineWidth,
+                    outlineOpacity: item.entry.outlineOpacity,
+                    outlineGlow: item.entry.outlineGlow,
                   ),
           );
           // The split partner's index in this list, resolved
@@ -7127,6 +7135,8 @@ class _EditorScreenState extends State<EditorScreen> {
               animDurationMs: o.anim.durationMs,
               trackPath: imageTrackPath,
               kf: _kfToMaps(o.kf),
+              borderColorArgb: o.borderColorArgb,
+              borderWidth: o.borderWidth,
             ),
           );
         }
@@ -17035,6 +17045,73 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
             onChangeEnd: _persistImageOverlays,
           ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              const SizedBox(
+                width: 52,
+                child: Text(
+                  'Border',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ),
+              for (final int colorValue in _textColors)
+                GestureDetector(
+                  onTap: () => _updateImageOverlay(
+                    selected.id,
+                    (ImageOverlay o) =>
+                        o.copyWith(borderColorArgb: colorValue),
+                  ),
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: Color(colorValue),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: selected.borderColorArgb == colorValue
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                        width:
+                            selected.borderColorArgb == colorValue ? 2 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+              if (selected.hasBorder)
+                _panelChip(
+                  label: 'Off',
+                  selected: false,
+                  onTap: () => _updateImageOverlay(
+                    selected.id,
+                    (ImageOverlay o) => o.copyWith(clearBorder: true),
+                  ),
+                ),
+            ],
+          ),
+          if (selected.hasBorder)
+            _fxSliderRow(
+              label: 'Width',
+              value: selected.borderWidth * 100,
+              min: 2,
+              max: 100,
+              display: '${(selected.borderWidth * 100).round()}%',
+              onChanged: (double v) => _updateImageOverlay(
+                selected.id,
+                (ImageOverlay o) => o.copyWith(borderWidth: v / 100),
+                persist: false,
+              ),
+              onChangeEnd: _persistImageOverlays,
+            ),
+          const SizedBox(height: 4),
+          _fxNote(
+            'The border shows on the stage and in the export, '
+            'and follows the image when you rotate or move it.',
+          ),
           Align(
             alignment: Alignment.centerRight,
             child: TextButton.icon(
@@ -18553,6 +18630,109 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
           ],
         ),
+        section('Outline'),
+        if (entry.alphaMaskPath == null &&
+            entry.paintMaskPath == null) ...<Widget>[
+          _fxNote(
+            'Outline needs a cut-out overlay: add the '
+            'transparent overlay copy in the Cutout panel, or '
+            'paint a brush cutout above — the outline follows '
+            'the cut-out edge.',
+          ),
+        ] else ...<Widget>[
+          Row(
+            children: <Widget>[
+              const SizedBox(
+                width: 52,
+                child: Text(
+                  'Colour',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ),
+              for (final int colorValue in _textColors)
+                GestureDetector(
+                  onTap: () => upd(
+                    (OverlayClip e) =>
+                        e.copyWith(outlineColorArgb: colorValue),
+                  ),
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: Color(colorValue),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: entry.outlineColorArgb == colorValue
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                        width:
+                            entry.outlineColorArgb == colorValue ? 2 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+              if (entry.outlineColorArgb != null)
+                _panelChip(
+                  label: 'Off',
+                  selected: false,
+                  onTap: () => upd(
+                    (OverlayClip e) => e.copyWith(clearOutline: true),
+                  ),
+                ),
+            ],
+          ),
+          if (entry.outlineColorArgb != null) ...<Widget>[
+            _fxSliderRow(
+              label: 'Width',
+              value: entry.outlineWidth,
+              min: 0.05,
+              max: 1,
+              display: pct(entry.outlineWidth),
+              onChanged: (double v) => upd(
+                (OverlayClip e) => e.copyWith(outlineWidth: v),
+                persist: false,
+              ),
+              onChangeEnd: _persistOverlays,
+            ),
+            _fxSliderRow(
+              label: 'Opacity',
+              value: entry.outlineOpacity,
+              min: 0,
+              max: 1,
+              display: pct(entry.outlineOpacity),
+              onChanged: (double v) => upd(
+                (OverlayClip e) => e.copyWith(outlineOpacity: v),
+                persist: false,
+              ),
+              onChangeEnd: _persistOverlays,
+            ),
+            const SizedBox(height: 6),
+            _panelChip(
+              label: entry.outlineGlow ? 'Glow outline' : 'Glow',
+              selected: entry.outlineGlow,
+              onTap: () => upd(
+                (OverlayClip e) =>
+                    e.copyWith(outlineGlow: !e.outlineGlow),
+              ),
+            ),
+            const SizedBox(height: 8),
+            _fxNote(
+              'The outline is drawn in the export — the stage '
+              'preview shows this overlay without it, like the '
+              'cutout itself.',
+            ),
+          ] else ...<Widget>[
+            const SizedBox(height: 6),
+            _fxNote(
+              'Pick a colour to draw an outline around the '
+              'cut-out subject.',
+            ),
+          ],
+        ],
         const SizedBox(height: 8),
         _fxNote(
           'Placement, rotation and opacity preview live on '
@@ -28559,15 +28739,37 @@ class _EditorScreenState extends State<EditorScreen> {
                                             child: Container(
                                               decoration: BoxDecoration(
                                                 border: Border.all(
-                                                  color:
-                                                      _selectedImageOverlayId ==
+                                                  color: item.hasBorder
+                                                      ? Color(item
+                                                          .borderColorArgb!)
+                                                      : _selectedImageOverlayId ==
                                                               item.id
                                                           ? VydraColors
                                                               .silver
                                                           : Colors
                                                               .transparent,
-                                                  width: 1,
+                                                  width: item.hasBorder
+                                                      ? (item.borderWidth *
+                                                              0.10 *
+                                                              w)
+                                                          .clamp(1.0, 40.0)
+                                                          .toDouble()
+                                                      : 1,
                                                 ),
+                                                boxShadow:
+                                                    item.hasBorder &&
+                                                            _selectedImageOverlayId ==
+                                                                item.id
+                                                        ? const <
+                                                            BoxShadow>[
+                                                            BoxShadow(
+                                                              color: VydraColors
+                                                                  .silver,
+                                                              spreadRadius:
+                                                                  2,
+                                                            ),
+                                                          ]
+                                                        : null,
                                               ),
                                               child: Image.file(
                                                 File(item.sourcePath),

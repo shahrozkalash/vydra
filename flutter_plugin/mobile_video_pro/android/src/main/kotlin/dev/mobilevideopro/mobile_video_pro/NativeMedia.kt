@@ -137,7 +137,24 @@ internal class NativeMediaEngine(
         // decodes it on its own OES texture alongside the
         // colour source and multiplies the overlay's alpha by
         // the mask's luma per frame.
-        val alphaMaskPath: String? = null
+        val alphaMaskPath: String? = null,
+        // Batch-2 Phase B: the cutout outline — a coloured
+        // band the composite pass derives from the SAME alpha
+        // source ([alphaMaskPath]'s mask video or [paintPath]'s
+        // painted mask) and draws just outside the subject.
+        // [outlineColorArgb] null = no outline; [outlineWidth]
+        // 0..1 scales the band's thickness; [outlineOpacity]
+        // 0..1 its strength; [outlineGlow] blurs the band into
+        // a soft glow instead of a hard edge. The image border:
+        // [borderColorArgb] null = no border; [borderWidth]
+        // 0..1 scales the band at the image quad's edges
+        // (kind 'image' only).
+        val outlineColorArgb: Long? = null,
+        val outlineWidth: Double = 0.35,
+        val outlineOpacity: Double = 1.0,
+        val outlineGlow: Boolean = false,
+        val borderColorArgb: Long? = null,
+        val borderWidth: Double = 0.3
     )
 
     /** One between-clip transition for the composite pass
@@ -1719,6 +1736,15 @@ internal class NativeMediaEngine(
         val overlayDims = overlays.map {
             if (it.kind == "video") metadata(it.sourcePath) else Triple(0, 0, 0)
         }
+        // Alpha-mask video dimensions per overlay (Phase B:
+        // the outline's sampling offsets are scaled by these).
+        val maskDims = overlays.map {
+            if (it.alphaMaskPath != null) {
+                metadata(it.alphaMaskPath)
+            } else {
+                Triple(0, 0, 0)
+            }
+        }
         // Image overlays: bitmap textures decoded once, keyed by
         // overlay index — (texture id, pixel width, pixel height).
         val imageTextures = mutableMapOf<Int, Triple<Int, Int, Int>>()
@@ -1787,6 +1813,16 @@ internal class NativeMediaEngine(
                 GLES20.glGetUniformLocation(program, "uAlphaTexRot")
             val uAlphaEnabled =
                 GLES20.glGetUniformLocation(program, "uAlphaEnabled")
+            val uOutlineColor =
+                GLES20.glGetUniformLocation(program, "uOutlineColor")
+            val uOutlineOpacity =
+                GLES20.glGetUniformLocation(program, "uOutlineOpacity")
+            val uOutlineGlow =
+                GLES20.glGetUniformLocation(program, "uOutlineGlow")
+            val uOutlineRadiusA =
+                GLES20.glGetUniformLocation(program, "uOutlineRadiusA")
+            val uOutlineRadiusP =
+                GLES20.glGetUniformLocation(program, "uOutlineRadiusP")
             val uFxKind =
                 GLES20.glGetUniformLocation(program, "uFxKind")
             val uFxAmount =
@@ -1829,6 +1865,12 @@ internal class NativeMediaEngine(
                 GLES20.glGetUniformLocation(program2d, "uPaintTex")
             val u2PaintEnabled =
                 GLES20.glGetUniformLocation(program2d, "uPaintEnabled")
+            val u2BorderColor =
+                GLES20.glGetUniformLocation(program2d, "uBorderColor")
+            val u2BorderVec =
+                GLES20.glGetUniformLocation(program2d, "uBorderVec")
+            val u2BorderEnabled =
+                GLES20.glGetUniformLocation(program2d, "uBorderEnabled")
             val aPPosition =
                 GLES20.glGetAttribLocation(programPoints, "aPosition")
             val uPColor = GLES20.glGetUniformLocation(programPoints, "uColor")
@@ -1895,7 +1937,13 @@ internal class NativeMediaEngine(
                 fxTime: Float = 0f,
                 alphaTexId: Int = 0,
                 alphaTransform: FloatArray? = null,
-                alphaTexRot: FloatArray? = null
+                alphaTexRot: FloatArray? = null,
+                outlineArgb: Long? = null,
+                outlineRadiusTexels: Float = 0f,
+                outlineOpacity: Float = 1f,
+                outlineGlow: Boolean = false,
+                alphaTexelX: Float = 0f,
+                alphaTexelY: Float = 0f
             ) {
                 GLES20.glUseProgram(program)
                 // Batch-2: the per-frame alpha mask (unit 3, a
@@ -1954,6 +2002,39 @@ internal class NativeMediaEngine(
                 GLES20.glUniform1f(uFxKind, fxKind.toFloat())
                 GLES20.glUniform1f(uFxAmount, fxAmount)
                 GLES20.glUniform1f(uFxTime, fxTime)
+                // Phase B outline: the colour is meaningless
+                // while no outline is set — the opacity uniform
+                // gates the whole block in the shader (and the
+                // shader also requires a mask source). The two
+                // radii are the band thickness as UV offsets in
+                // each mask's own texture space: the alpha
+                // video's (its texel) and the paint mask's (the
+                // colour source's texel — the mask PNG is
+                // rasterized at the source's size).
+                if (outlineArgb != null) {
+                    GLES20.glUniform3f(
+                        uOutlineColor,
+                        ((outlineArgb shr 16) and 0xFF) / 255f,
+                        ((outlineArgb shr 8) and 0xFF) / 255f,
+                        (outlineArgb and 0xFF) / 255f
+                    )
+                    GLES20.glUniform1f(uOutlineOpacity, outlineOpacity)
+                } else {
+                    GLES20.glUniform1f(uOutlineOpacity, 0f)
+                }
+                GLES20.glUniform1f(
+                    uOutlineGlow, if (outlineGlow) 1f else 0f
+                )
+                GLES20.glUniform2f(
+                    uOutlineRadiusA,
+                    alphaTexelX * outlineRadiusTexels,
+                    alphaTexelY * outlineRadiusTexels
+                )
+                GLES20.glUniform2f(
+                    uOutlineRadiusP,
+                    texelX * outlineRadiusTexels,
+                    texelY * outlineRadiusTexels
+                )
                 GLES20.glUniformMatrix4fv(uMVP, 1, false, mvp, 0)
                 GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, transform, 0)
                 GLES20.glUniformMatrix2fv(uTexRot, 1, false, texRot, 0)
@@ -1994,7 +2075,10 @@ internal class NativeMediaEngine(
                 maskFeather: Float = 0.15f,
                 maskPos: Float = 0.5f,
                 maskInvert: Boolean = false,
-                paintTex: Int = 0
+                paintTex: Int = 0,
+                borderArgb: Long? = null,
+                borderVecX: Float = 0f,
+                borderVecY: Float = 0f
             ) {
                 GLES20.glUseProgram(program2d)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
@@ -2023,6 +2107,21 @@ internal class NativeMediaEngine(
                 GLES20.glUniform1f(
                     u2MaskInvert, if (maskInvert) 1f else 0f
                 )
+                // Phase B image border: thickness as quad-local
+                // fractions per axis (the caller equalizes the
+                // physical thickness using the quad's aspect).
+                if (borderArgb != null) {
+                    GLES20.glUniform3f(
+                        u2BorderColor,
+                        ((borderArgb shr 16) and 0xFF) / 255f,
+                        ((borderArgb shr 8) and 0xFF) / 255f,
+                        (borderArgb and 0xFF) / 255f
+                    )
+                    GLES20.glUniform2f(u2BorderVec, borderVecX, borderVecY)
+                    GLES20.glUniform1f(u2BorderEnabled, 1f)
+                } else {
+                    GLES20.glUniform1f(u2BorderEnabled, 0f)
+                }
                 GLES20.glUniformMatrix4fv(u2MVP, 1, false, mvp, 0)
                 GLES20.glUniform1f(u2Opacity, opacity)
                 setKeyUniforms(u2KeyColor, u2KeyEnabled, u2KeyTol, keyArgb)
@@ -2776,7 +2875,29 @@ internal class NativeMediaEngine(
                             maskInvert = spec.maskInvert,
                             paintTex = spec.paintPath?.let {
                                 paintTexture(index, it)
-                            } ?: 0
+                            } ?: 0,
+                            // Phase B: the image border (image
+                            // kind only — texts never carry one).
+                            // The local Y thickness is scaled by
+                            // the quad's physical aspect so the
+                            // band is equally thick on every edge.
+                            borderArgb = if (spec.kind == "image") {
+                                spec.borderColorArgb
+                            } else {
+                                null
+                            },
+                            borderVecX =
+                                (spec.borderWidth * 0.10).toFloat(),
+                            borderVecY = run {
+                                val physW = wNdc * outW / 2
+                                val physH = hNdc * outH / 2
+                                if (physH > 0.0) {
+                                    (spec.borderWidth * 0.10 *
+                                        physW / physH).toFloat()
+                                } else {
+                                    (spec.borderWidth * 0.10).toFloat()
+                                }
+                            }
                         )
                         continue
                     }
@@ -2924,6 +3045,32 @@ internal class NativeMediaEngine(
                         alphaTransform = maskSource?.transformMatrix,
                         alphaTexRot = maskSource?.let {
                             texRotationMatrix(maskRotations[index])
+                        },
+                        // Phase B: the cutout outline, gated on
+                        // the entry actually carrying a mask
+                        // source for the shader to derive the
+                        // edge from (the shader gates again).
+                        outlineArgb = if (spec.alphaMaskPath != null ||
+                            spec.paintPath != null
+                        ) {
+                            spec.outlineColorArgb
+                        } else {
+                            null
+                        },
+                        outlineRadiusTexels =
+                            (spec.outlineWidth * 24.0).toFloat(),
+                        outlineOpacity = spec.outlineOpacity
+                            .coerceIn(0.0, 1.0).toFloat(),
+                        outlineGlow = spec.outlineGlow,
+                        alphaTexelX = if (maskDims[index].first > 0) {
+                            1f / maskDims[index].first
+                        } else {
+                            0f
+                        },
+                        alphaTexelY = if (maskDims[index].second > 0) {
+                            1f / maskDims[index].second
+                        } else {
+                            0f
                         }
                     )
                 }
@@ -8012,6 +8159,65 @@ internal class NativeMediaEngine(
             uniform float uFxKind;
             uniform float uFxAmount;
             uniform float uFxTime;
+            uniform vec3 uOutlineColor;
+            uniform float uOutlineOpacity;
+            uniform float uOutlineGlow;
+            uniform vec2 uOutlineRadiusA;
+            uniform vec2 uOutlineRadiusP;
+            // The overlay's combined cutout mask at a UV offset
+            // from the fragment: the product of whichever mask
+            // sources are bound — the paint mask (sampled in
+            // colour-texture space, offset by uOutlineRadiusP
+            // steps) and the per-frame alpha video (sampled in
+            // its own space, offset by uOutlineRadiusA steps).
+            // 1.0 where neither is bound (the outline block is
+            // gated on at least one being bound).
+            float maskAt(vec2 offA, vec2 offP) {
+                float m = 1.0;
+                if (uPaintEnabled > 0.5) {
+                    m *= texture2D(uPaintTex, vTextureCoord + offP).r;
+                }
+                if (uAlphaEnabled > 0.5) {
+                    m *= texture2D(uAlphaTex, vAlphaCoord + offA).r;
+                }
+                return m;
+            }
+            float maskDilated(float ring) {
+                vec2 a = uOutlineRadiusA * ring;
+                vec2 q = uOutlineRadiusP * ring;
+                float d = 0.0;
+                d = max(d, maskAt(vec2(a.x, 0.0), vec2(q.x, 0.0)));
+                d = max(d, maskAt(vec2(-a.x, 0.0), vec2(-q.x, 0.0)));
+                d = max(d, maskAt(vec2(0.0, a.y), vec2(0.0, q.y)));
+                d = max(d, maskAt(vec2(0.0, -a.y), vec2(0.0, -q.y)));
+                d = max(d, maskAt(a * 0.7071, q * 0.7071));
+                d = max(d, maskAt(-a * 0.7071, -q * 0.7071));
+                d = max(d, maskAt(
+                    vec2(a.x * 0.7071, -a.y * 0.7071),
+                    vec2(q.x * 0.7071, -q.y * 0.7071)));
+                d = max(d, maskAt(
+                    vec2(-a.x * 0.7071, a.y * 0.7071),
+                    vec2(-q.x * 0.7071, q.y * 0.7071)));
+                return d;
+            }
+            float maskRingAvg(float ring) {
+                vec2 a = uOutlineRadiusA * ring;
+                vec2 q = uOutlineRadiusP * ring;
+                float acc = 0.0;
+                acc += maskAt(vec2(a.x, 0.0), vec2(q.x, 0.0));
+                acc += maskAt(vec2(-a.x, 0.0), vec2(-q.x, 0.0));
+                acc += maskAt(vec2(0.0, a.y), vec2(0.0, q.y));
+                acc += maskAt(vec2(0.0, -a.y), vec2(0.0, -q.y));
+                acc += maskAt(a * 0.7071, q * 0.7071);
+                acc += maskAt(-a * 0.7071, -q * 0.7071);
+                acc += maskAt(
+                    vec2(a.x * 0.7071, -a.y * 0.7071),
+                    vec2(q.x * 0.7071, -q.y * 0.7071));
+                acc += maskAt(
+                    vec2(-a.x * 0.7071, a.y * 0.7071),
+                    vec2(-q.x * 0.7071, q.y * 0.7071));
+                return acc / 8.0;
+            }
             vec3 blendWith(float mode, vec3 base, vec3 over) {
                 if (mode < 1.5) {
                     vec3 lo = 2.0 * base * over;
@@ -8104,6 +8310,39 @@ internal class NativeMediaEngine(
                 }
                 vec3 rgb = c.rgb;
                 float outA = a;
+                // Phase B outline: the band is the mask dilated
+                // by the outline radius minus the mask itself —
+                // the ring just OUTSIDE the subject. The glow
+                // variant averages two rings instead of taking
+                // the max, so the band falls off softly. The
+                // outline colour composites where the band is
+                // present and the subject's own alpha is low,
+                // under the subject's pixels.
+                if (uOutlineOpacity > 0.001 &&
+                    (uPaintEnabled > 0.5 || uAlphaEnabled > 0.5)) {
+                    float centreM = maskAt(vec2(0.0), vec2(0.0));
+                    float band;
+                    if (uOutlineGlow > 0.5) {
+                        float acc = maskRingAvg(0.6) * 0.6 +
+                            maskRingAvg(1.4) * 0.4;
+                        band = clamp(acc - centreM, 0.0, 1.0);
+                    } else {
+                        band = clamp(
+                            maskDilated(1.0) - centreM, 0.0, 1.0);
+                        band = smoothstep(0.05, 0.6, band);
+                    }
+                    float oa = band * uOutlineOpacity * uOpacity;
+                    if (oa > 0.001) {
+                        float subjA = uOpacity > 0.001
+                            ? clamp(a / uOpacity, 0.0, 1.0) : 0.0;
+                        float na = max(outA, oa);
+                        float mixF = clamp(
+                            oa * (1.0 - subjA) / max(na, 0.001),
+                            0.0, 1.0);
+                        rgb = mix(rgb, uOutlineColor, mixF);
+                        outA = na;
+                    }
+                }
                 if (uBlendMode > 0.5) {
                     vec3 base = texture2D(uBaseTex,
                         gl_FragCoord.xy / uFrameSize).rgb;
@@ -8155,6 +8394,9 @@ internal class NativeMediaEngine(
             uniform float uMaskInvert;
             uniform sampler2D uPaintTex;
             uniform float uPaintEnabled;
+            uniform vec3 uBorderColor;
+            uniform vec2 uBorderVec;
+            uniform float uBorderEnabled;
             vec3 blendWith(float mode, vec3 base, vec3 over) {
                 if (mode < 1.5) {
                     vec3 lo = 2.0 * base * over;
@@ -8228,6 +8470,24 @@ internal class NativeMediaEngine(
                 }
                 vec3 rgb = c.rgb;
                 float outA = a;
+                // Phase B image border: a band at the quad's
+                // edges in quad-local space (vLocal), so it
+                // follows the image's rotation and geometry —
+                // it is the same draw. uBorderVec is the band
+                // thickness per axis, already aspect-equalized
+                // by the caller.
+                if (uBorderEnabled > 0.5) {
+                    float bdx = min(vLocal.x, 1.0 - vLocal.x) /
+                        max(uBorderVec.x, 0.0005);
+                    float bdy = min(vLocal.y, 1.0 - vLocal.y) /
+                        max(uBorderVec.y, 0.0005);
+                    float bf = 1.0 - smoothstep(
+                        0.8, 1.0, min(bdx, bdy));
+                    if (bf > 0.001) {
+                        rgb = mix(rgb, uBorderColor, bf);
+                        outA = max(outA, bf * uOpacity);
+                    }
+                }
                 if (uBlendMode > 0.5) {
                     vec3 base = texture2D(uBaseTex,
                         gl_FragCoord.xy / uFrameSize).rgb;

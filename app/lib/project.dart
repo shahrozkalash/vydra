@@ -1326,6 +1326,10 @@ class OverlayClip {
     this.paintMaskPath,
     this.brushStrokes,
     this.alphaMaskPath,
+    this.outlineColorArgb,
+    this.outlineWidth = 0.35,
+    this.outlineOpacity = 1.0,
+    this.outlineGlow = false,
   });
 
   factory OverlayClip.fromJson(Map<String, dynamic> json) {
@@ -1365,6 +1369,12 @@ class OverlayClip {
       // Projects saved before the transparent cutout existed
       // have no key: the entry is not alpha-masked.
       alphaMaskPath: json['alphaMaskPath'] as String?,
+      // Projects saved before the outline existed have no
+      // colour key: no outline.
+      outlineColorArgb: (json['outlineColorArgb'] as num?)?.toInt(),
+      outlineWidth: (json['outlineWidth'] as num?)?.toDouble() ?? 0.35,
+      outlineOpacity: (json['outlineOpacity'] as num?)?.toDouble() ?? 1.0,
+      outlineGlow: json['outlineGlow'] as bool? ?? false,
     );
   }
 
@@ -1489,6 +1499,27 @@ class OverlayClip {
   /// it shows the entry unmasked; the panel says so.)
   final String? alphaMaskPath;
 
+  /// The cutout outline (Batch-2 Phase B): a coloured band
+  /// drawn in the export's composite pass just OUTSIDE this
+  /// entry's cut-out subject, derived per frame from the SAME
+  /// alpha source that cuts the subject out — the per-frame
+  /// mask video ([alphaMaskPath]) or the painted mask
+  /// ([paintMaskPath]). [outlineColorArgb] is the band colour
+  /// (ARGB); null = no outline. [outlineWidth] 0..1 scales the
+  /// band's thickness, [outlineOpacity] 0..1 its strength, and
+  /// [outlineGlow] softens the band into a blurred glow
+  /// instead of a hard edge. Export-only: the stage preview
+  /// shows the overlay without the outline, like the cutout
+  /// itself (the panel says so).
+  final int? outlineColorArgb;
+  final double outlineWidth;
+  final double outlineOpacity;
+  final bool outlineGlow;
+
+  bool get hasOutline =>
+      outlineColorArgb != null &&
+      (alphaMaskPath != null || paintMaskPath != null);
+
   /// The file the preview/export read this entry's audio from.
   String get effectiveAudioPath => audioRenderPath ?? sourcePath;
 
@@ -1529,6 +1560,11 @@ class OverlayClip {
     bool clearPaint = false,
     String? alphaMaskPath,
     bool clearAlphaMask = false,
+    int? outlineColorArgb,
+    double? outlineWidth,
+    double? outlineOpacity,
+    bool? outlineGlow,
+    bool clearOutline = false,
   }) {
     return OverlayClip(
       sourcePath: sourcePath ?? this.sourcePath,
@@ -1565,6 +1601,12 @@ class OverlayClip {
       brushStrokes: clearPaint ? null : (brushStrokes ?? this.brushStrokes),
       alphaMaskPath:
           clearAlphaMask ? null : (alphaMaskPath ?? this.alphaMaskPath),
+      outlineColorArgb: clearOutline
+          ? null
+          : (outlineColorArgb ?? this.outlineColorArgb),
+      outlineWidth: outlineWidth ?? this.outlineWidth,
+      outlineOpacity: outlineOpacity ?? this.outlineOpacity,
+      outlineGlow: outlineGlow ?? this.outlineGlow,
     );
   }
 
@@ -1600,6 +1642,14 @@ class OverlayClip {
       if (paintMaskPath != null) 'paintMaskPath': paintMaskPath,
       if (brushStrokes != null) 'brushStrokes': brushStrokes,
       if (alphaMaskPath != null) 'alphaMaskPath': alphaMaskPath,
+      // The outline is written only while one is set, and
+      // its tuning only while non-default.
+      if (outlineColorArgb != null) 'outlineColorArgb': outlineColorArgb,
+      if (outlineColorArgb != null && outlineWidth != 0.35)
+        'outlineWidth': outlineWidth,
+      if (outlineColorArgb != null && outlineOpacity != 1.0)
+        'outlineOpacity': outlineOpacity,
+      if (outlineColorArgb != null && outlineGlow) 'outlineGlow': true,
     }..addAll(_audioJsonExtras());
   }
 
@@ -1969,6 +2019,8 @@ class ImageOverlay {
     this.keyTolerance = 50,
     this.trackId,
     this.kf = const KfTrack(),
+    this.borderColorArgb,
+    this.borderWidth = 0.3,
   });
 
   factory ImageOverlay.fromJson(Map<String, dynamic> json) {
@@ -1987,6 +2039,10 @@ class ImageOverlay {
       keyTolerance: (json['keyTolerance'] as num?)?.toInt() ?? 50,
       trackId: json['trackId'] as String?,
       kf: KfTrack.fromJson(json['kf']),
+      // Projects saved before image borders existed have no
+      // colour key: no border.
+      borderColorArgb: (json['borderColorArgb'] as num?)?.toInt(),
+      borderWidth: (json['borderWidth'] as num?)?.toDouble() ?? 0.3,
     );
   }
 
@@ -2009,6 +2065,19 @@ class ImageOverlay {
   /// evaluation time, in the preview and in the export.
   final KfTrack kf;
 
+  /// The border (Batch-2 Phase B): a coloured band drawn at
+  /// this overlay's quad edges in the export's composite pass
+  /// (it follows the quad's rotation/geometry, being the same
+  /// draw). [borderColorArgb] is the band colour (ARGB);
+  /// null = no border. [borderWidth] 0..1 scales the band's
+  /// thickness. The stage preview draws the same band with a
+  /// bordered container, so what the stage shows is what the
+  /// export draws.
+  final int? borderColorArgb;
+  final double borderWidth;
+
+  bool get hasBorder => borderColorArgb != null;
+
   ImageOverlay copyWith({
     String? sourcePath,
     int? startMs,
@@ -2025,6 +2094,9 @@ class ImageOverlay {
     String? trackId,
     bool clearTrack = false,
     KfTrack? kf,
+    int? borderColorArgb,
+    double? borderWidth,
+    bool clearBorder = false,
   }) {
     return ImageOverlay(
       id: id,
@@ -2041,6 +2113,9 @@ class ImageOverlay {
       keyTolerance: keyTolerance ?? this.keyTolerance,
       trackId: clearTrack ? null : (trackId ?? this.trackId),
       kf: kf ?? this.kf,
+      borderColorArgb:
+          clearBorder ? null : (borderColorArgb ?? this.borderColorArgb),
+      borderWidth: borderWidth ?? this.borderWidth,
     );
   }
 
@@ -2061,6 +2136,9 @@ class ImageOverlay {
         'keyTolerance': keyTolerance,
       if (trackId != null) 'trackId': trackId,
       if (kf.isNotEmpty) 'kf': kf.toJson(),
+      if (borderColorArgb != null) 'borderColorArgb': borderColorArgb,
+      if (borderColorArgb != null && borderWidth != 0.3)
+        'borderWidth': borderWidth,
     };
   }
 }
