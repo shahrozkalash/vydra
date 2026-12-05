@@ -639,6 +639,8 @@ class CompositeOverlay {
     this.textSize = 0.07,
     this.colorArgb = 0xFFFFFFFF,
     this.bold = false,
+    this.glowColorArgb,
+    this.glowStrength = 0.6,
     this.fracGeom = false,
     this.blendMode = 'normal',
     this.blur = 0,
@@ -689,6 +691,13 @@ class CompositeOverlay {
 
   /// Bold face ('text' kind).
   final bool bold;
+
+  /// Text glow (Batch-2 Phase E, 'text' kind): a soft blurred
+  /// copy of the text in this colour (ARGB) baked UNDER the
+  /// sharp text in the native text bitmap; null = no glow.
+  /// [glowStrength] 0..1 scales the glow's spread and alpha.
+  final int? glowColorArgb;
+  final double glowStrength;
 
   /// Fraction geometry (Phase C, video overlays): when true,
   /// [x]/[y] are the quad's CENTRE as frame fractions and
@@ -777,6 +786,10 @@ class CompositeOverlay {
     if (kind == 'text') 'textSize': textSize,
     if (kind == 'text') 'colorArgb': colorArgb,
     if (kind == 'text' && bold) 'bold': true,
+    if (kind == 'text' && glowColorArgb != null)
+      'glowColorArgb': glowColorArgb,
+    if (kind == 'text' && glowColorArgb != null && glowStrength != 0.6)
+      'glowStrength': glowStrength,
     if (fracGeom) 'fracGeom': true,
     if (blendMode != 'normal') 'blendMode': blendMode,
     if (blur != 0) 'blur': blur,
@@ -809,7 +822,11 @@ class CompositeOverlay {
 /// pass applies them in order: Noise Reduce (when
 /// [noiseStrength] > 0) + noise gate (when [noiseGateDb] set)
 /// on the raw PCM -> voice chain (when [voiceEnhance])
-/// -> volume -> fades -> envelope -> pump -> normalize.
+/// -> EQ -> compressor -> reverb -> volume -> fades ->
+/// envelope -> pump -> normalize. The EQ / compressor /
+/// reverb stages (Batch-2 Phase E) are the Audio Editor FX
+/// chain's own native sections (applyEq / applyCompressor /
+/// applyReverb), called by this pass too.
 class AudioProcessSpec {
   const AudioProcessSpec({
     this.volume = 1.0,
@@ -824,6 +841,12 @@ class AudioProcessSpec {
     this.noiseStrength = 0.0,
     this.noiseGateDb,
     this.muteRanges = const <Map<String, Object?>>[],
+    this.eqLowDb = 0.0,
+    this.eqMidDb = 0.0,
+    this.eqHighDb = 0.0,
+    this.compThresholdDb,
+    this.compRatio = 3.0,
+    this.reverbMix = 0.0,
   });
 
   final double volume;
@@ -850,6 +873,20 @@ class AudioProcessSpec {
   /// without touching the picture. Empty = no segment mutes.
   final List<Map<String, Object?>> muteRanges;
 
+  /// 3-band EQ gains in dB, −15..+15 (low shelf ~200 Hz,
+  /// peaking ~1 kHz, high shelf ~4 kHz); 0 = flat.
+  final double eqLowDb;
+  final double eqMidDb;
+  final double eqHighDb;
+
+  /// Compressor threshold in dBFS; null = compressor off.
+  /// [compRatio] is the ratio above the threshold (1..10).
+  final double? compThresholdDb;
+  final double compRatio;
+
+  /// Room reverb wet mix 0..0.7; 0 = off.
+  final double reverbMix;
+
   Map<String, Object?> toMap() {
     return <String, Object?>{
       'volume': volume,
@@ -864,6 +901,13 @@ class AudioProcessSpec {
       if (noiseStrength > 0) 'noiseStrength': noiseStrength,
       if (noiseGateDb != null) 'noiseGateDb': noiseGateDb,
       if (muteRanges.isNotEmpty) 'muteRanges': muteRanges,
+      if (eqLowDb != 0) 'eqLowDb': eqLowDb,
+      if (eqMidDb != 0) 'eqMidDb': eqMidDb,
+      if (eqHighDb != 0) 'eqHighDb': eqHighDb,
+      if (compThresholdDb != null) 'compThresholdDb': compThresholdDb,
+      if (compThresholdDb != null && compRatio != 3.0)
+        'compRatio': compRatio,
+      if (reverbMix > 0) 'reverbMix': reverbMix,
     };
   }
 
@@ -877,6 +921,9 @@ class AudioProcessSpec {
     }
     b.write(';pump=$beatPump;norm=$normalize;voice=$voiceEnhance');
     b.write(';nr=${noiseStrength.toStringAsFixed(2)};gate=$noiseGateDb');
+    b.write(';eq=${eqLowDb.toStringAsFixed(1)},${eqMidDb.toStringAsFixed(1)},'
+        '${eqHighDb.toStringAsFixed(1)};comp=$compThresholdDb,'
+        '${compRatio.toStringAsFixed(1)};rev=${reverbMix.toStringAsFixed(2)}');
     if (muteRanges.isNotEmpty) {
       b.write(';mute=');
       for (final Map<String, Object?> r in muteRanges) {

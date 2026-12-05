@@ -2147,6 +2147,57 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               'Voice Enhance',
               const AudioFx(voiceEnhance: true),
             ),
+            // Batch-2 Phase E: the voice-preset shelf, with the
+            // same values the video editor's Audio tab writes —
+            // every field is one this chain renders (EQ,
+            // compressor, reverb, spectral noise reduce, gate,
+            // normalize).
+            presetChip(
+              'Podcast',
+              const AudioFx(
+                eqLow: -3,
+                eqMid: 2,
+                eqHigh: 2,
+                compOn: true,
+                compThresholdDb: -18,
+                compRatio: 3,
+                noiseStrength: 0.35,
+                noiseGateDb: -45,
+                normalize: true,
+              ),
+            ),
+            presetChip(
+              'Crystal Clear',
+              const AudioFx(
+                eqLow: -4,
+                eqMid: 3,
+                eqHigh: 5,
+                compOn: true,
+                compThresholdDb: -20,
+                compRatio: 2.5,
+                noiseStrength: 0.5,
+                noiseGateDb: -50,
+              ),
+            ),
+            presetChip(
+              'Church',
+              const AudioFx(
+                eqLow: 2,
+                eqHigh: 1,
+                reverbMix: 0.45,
+              ),
+            ),
+            presetChip(
+              'Super Bass',
+              const AudioFx(
+                eqLow: 9,
+                eqMid: -2,
+                eqHigh: -3,
+                compOn: true,
+                compThresholdDb: -16,
+                compRatio: 4,
+              ),
+            ),
             if (!fx.isNeutral)
               presetChip('Clear FX', const AudioFx()),
           ],

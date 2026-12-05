@@ -106,6 +106,12 @@ internal class NativeMediaEngine(
         val textSize: Double = 0.07,
         val colorArgb: Long = 0xFFFFFFFFL,
         val bold: Boolean = false,
+        // Batch-2 Phase E: text glow — [glowColorArgb] (null =
+        // no glow) is baked into the text bitmap as a soft
+        // blurred copy under the sharp text (see textTexture);
+        // [glowStrength] 0..1 scales its spread and alpha.
+        val glowColorArgb: Long? = null,
+        val glowStrength: Double = 0.6,
         // Curves & Time (Phase C): free geometry for video
         // overlays — when [fracGeom] is set, x/y are the CENTRE
         // as frame fractions and width the width as a fraction
@@ -2325,7 +2331,10 @@ internal class NativeMediaEngine(
              *  The font size is [OverlaySpec.textSize] of the
              *  output height — the same 7%-of-height unit the
              *  stage preview uses — lines are centred, and the
-             *  soft dark shadow matches the preview's. Cached
+             *  soft dark shadow matches the preview's. A text
+             *  with a glow (Phase E) gets a blurred copy of
+             *  itself in the glow colour baked UNDER the sharp
+             *  glyphs in the same bitmap. Cached
              *  in [imageTextures] like an image (the draw code
              *  is shared); null when the text is empty. */
             fun textTexture(index: Int, spec: OverlaySpec): Triple<Int, Int, Int>? {
@@ -2354,6 +2363,49 @@ internal class NativeMediaEngine(
                     fontPx * 0.06f + 2f, 0f, fontPx * 0.03f,
                     android.graphics.Color.argb(138, 0, 0, 0)
                 )
+                // Batch-2 Phase E: text glow. The glow is a
+                // second, blurred copy of the glyphs in the
+                // glow colour, drawn FIRST (a zero-offset
+                // shadow layer does exactly that), with the
+                // sharp text over it — the duplicate-and-blur
+                // trick inside this one bitmap. The glow paint
+                // itself is transparent, so only its shadow
+                // lands. Spread and alpha scale with
+                // [OverlaySpec.glowStrength]; the bitmap pad
+                // grows by the blur radius so the halo is not
+                // clipped at the bitmap's edge.
+                val glowArgb = spec.glowColorArgb
+                val glowRadius = if (glowArgb != null) {
+                    (fontPx * 0.55f * spec.glowStrength.toFloat())
+                        .coerceAtLeast(0f)
+                } else {
+                    0f
+                }
+                val glowPaint = if (glowArgb != null && glowRadius > 0f) {
+                    val gp = android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG
+                    )
+                    gp.textSize = fontPx
+                    gp.typeface = paint.typeface
+                    gp.textAlign = android.graphics.Paint.Align.CENTER
+                    gp.color = android.graphics.Color.TRANSPARENT
+                    val glowAlpha = ((((glowArgb shr 24) and 0xFF)
+                        .toInt()) * (0.35f + 0.65f *
+                        spec.glowStrength.toFloat())).toInt()
+                        .coerceIn(0, 255)
+                    gp.setShadowLayer(
+                        glowRadius, 0f, 0f,
+                        android.graphics.Color.argb(
+                            glowAlpha,
+                            ((glowArgb shr 16) and 0xFF).toInt(),
+                            ((glowArgb shr 8) and 0xFF).toInt(),
+                            (glowArgb and 0xFF).toInt()
+                        )
+                    )
+                    gp
+                } else {
+                    null
+                }
                 val lines = content.split("\n")
                 var maxW = 0f
                 for (line in lines) {
@@ -2362,7 +2414,10 @@ internal class NativeMediaEngine(
                 }
                 val fm = paint.fontMetrics
                 val lineH = fm.descent - fm.ascent
-                val pad = fontPx * 0.35f
+                // No glow: the pad is exactly the pre-glow one,
+                // so unglowing texts render bit-identically.
+                val pad = fontPx * 0.35f + glowRadius +
+                    (if (glowPaint != null) 2f else 0f)
                 val bmpW = (maxW + pad * 2).toInt().coerceAtLeast(2)
                 val bmpH = (lineH * lines.size + pad * 2).toInt()
                     .coerceAtLeast(2)
@@ -2370,6 +2425,15 @@ internal class NativeMediaEngine(
                     bmpW, bmpH, android.graphics.Bitmap.Config.ARGB_8888
                 )
                 val canvas = android.graphics.Canvas(bitmap)
+                if (glowPaint != null) {
+                    var glowBaseline = pad - fm.ascent
+                    for (line in lines) {
+                        canvas.drawText(
+                            line, bmpW / 2f, glowBaseline, glowPaint
+                        )
+                        glowBaseline += lineH
+                    }
+                }
                 var baseline = pad - fm.ascent
                 for (line in lines) {
                     canvas.drawText(line, bmpW / 2f, baseline, paint)
@@ -6167,7 +6231,20 @@ internal class NativeMediaEngine(
         // render's own clock zeroed exactly in the gain pass —
         // how a clip's muted A1 segments bake into its audio
         // render while the picture is never touched.
-        val muteRanges: List<Pair<Long, Long>> = emptyList()
+        val muteRanges: List<Pair<Long, Long>> = emptyList(),
+        // Batch-2 Phase E: the voice-preset shelf's DSP — the
+        // Audio Editor FX chain's own sections (applyEq /
+        // applyCompressor / applyReverb below), applied by
+        // applyAudioSpec between the voice chain and the gain
+        // pass. Defaults keep every existing caller (including
+        // renderAudioFx's closing voice/normalize step) at the
+        // old behaviour exactly.
+        val eqLowDb: Double = 0.0,
+        val eqMidDb: Double = 0.0,
+        val eqHighDb: Double = 0.0,
+        val compThresholdDb: Double? = null,
+        val compRatio: Double = 3.0,
+        val reverbMix: Double = 0.0
     )
 
     data class AudioOutcome(
@@ -6390,7 +6467,9 @@ internal class NativeMediaEngine(
 
     /** Applies the spec's gain chain to stereo PCM in place and
      *  returns the normalize gain applied (dB, 0 when off).
-     *  Order: voice chain -> volume/fades/envelope/pump per-sample
+     *  Order: voice chain -> EQ -> compressor -> reverb (the
+     *  Phase E sections, each only when set) ->
+     *  volume/fades/envelope/pump per-sample
      *  gain -> normalize (RMS toward -14 LUFS estimate). */
     private fun applyAudioSpec(
         pcm: FloatArray, sr: Int, spec: AudioSpec
@@ -6429,6 +6508,21 @@ internal class NativeMediaEngine(
                     pcm[f * 2 + c] = max(-0.89, min(0.89, v)).toFloat()
                 }
             }
+        }
+        // Phase E voice-preset DSP: the FX chain's own
+        // sections, in its order (EQ -> compressor -> reverb),
+        // each a no-op at its default so untouched specs render
+        // exactly as before.
+        if (spec.eqLowDb != 0.0 || spec.eqMidDb != 0.0 ||
+            spec.eqHighDb != 0.0
+        ) {
+            applyEq(pcm, sr, spec.eqLowDb, spec.eqMidDb, spec.eqHighDb)
+        }
+        if (spec.compThresholdDb != null) {
+            applyCompressor(pcm, sr, spec.compThresholdDb, spec.compRatio)
+        }
+        if (spec.reverbMix > 0.0) {
+            applyReverb(pcm, sr, spec.reverbMix)
         }
         for (f in 0 until frames) {
             val tMs = f * 1000.0 / sr

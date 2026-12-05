@@ -519,6 +519,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
       EditorTool('Speed', Icons.speed),
       EditorTool('Transition', Icons.swap_horiz),
       EditorTool('Text Editor', Icons.text_fields),
+      EditorTool('Freeze Frame', Icons.photo_camera_outlined),
     ],
   ),
   EditorTab(
@@ -3193,6 +3194,22 @@ class _EditorScreenState extends State<EditorScreen> {
           await healEntries(track),
       ];
     }
+    // Image overlays get the same hardening (Batch-2 Phase E):
+    // a still that still lives in the extractor's or picker's
+    // cache — a freeze frame before its media-dir copy, an old
+    // import — is copied in, so the overlay survives cleanups.
+    if (project.imageOverlays.isNotEmpty) {
+      final List<ImageOverlay> healedOverlays = <ImageOverlay>[];
+      for (final ImageOverlay o in project.imageOverlays) {
+        final String healed = await heal(o.sourcePath);
+        healedOverlays.add(
+          healed == o.sourcePath
+              ? o
+              : o.copyWith(sourcePath: healed),
+        );
+      }
+      project.imageOverlays = healedOverlays;
+    }
     if (project.v2Clips != null) {
       project.v2Clips = await healEntries(project.v2Clips!);
     }
@@ -4895,6 +4912,116 @@ class _EditorScreenState extends State<EditorScreen> {
         _selectedImageOverlayId = overlay.id;
       });
       await _persistImageOverlays();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  /// Freeze Frame (Batch-2 Phase E): grabs the frame at the
+  /// current playhead from the V1 clip under it, saves the
+  /// still into the project's media directory (so it persists
+  /// like imported media — the extractor writes to the cache,
+  /// which Android may purge), and inserts it as a full-frame
+  /// image overlay at the playhead with a 3-second span. The
+  /// overlay is selected, so it can be trimmed, moved and
+  /// resized in the Overlays panel like any image overlay.
+  /// (A still cannot be a V1 EditClip — clips are video
+  /// sources the player and the export read as video — so the
+  /// overlay is the only honest home for it.)
+  Future<void> _freezeFrame() async {
+    if (_importing) return;
+    if (_clips.isEmpty || _controller == null) {
+      _showSnack(context, 'Import a video first');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final int editMs =
+        _editPositionMs(_controller!.value.position.inMilliseconds);
+    final int? clipIndex = _clipIndexAtEditMs(editMs);
+    if (clipIndex == null) {
+      _showSnack(context, 'No clip under the playhead to freeze.');
+      return;
+    }
+    final EditClip clip = _clips[clipIndex];
+    final double rate = clip.speed > 0 ? clip.speed : 1.0;
+    final int intoClipMs = editMs - _clipStartOffset(clipIndex);
+    // The extractor reads the file the preview reads (the
+    // clip's effective source), at the matching position on
+    // that file's own clock.
+    final int spanMs = clip.effectiveEndMs - clip.effectiveStartMs;
+    final int sourceMs = clip.effectiveStartMs +
+        (intoClipMs * rate)
+            .round()
+            .clamp(0, spanMs > 0 ? spanMs - 1 : 0)
+            .toInt();
+    setState(() {
+      _importing = true;
+    });
+    try {
+      final List<String?> frames = await MobileVideoFrames.extractFrames(
+        clip.effectiveSourcePath,
+        <int>[sourceMs],
+        heightPx: 1080,
+      );
+      final String? framePath =
+          frames.isEmpty ? null : frames.first;
+      if (!mounted) return;
+      if (framePath == null) {
+        _showSnack(
+          context,
+          'That frame could not be grabbed — try a moment '
+          'earlier or later in the clip.',
+        );
+        return;
+      }
+      // Into the media directory BEFORE the project references
+      // it (the import-hardening pattern): the extractor's
+      // cache copy alone would not survive a cache cleanup.
+      final String path = await _copyIntoMediaDir(framePath);
+      if (!mounted) return;
+      final int editDuration = _editDurationMs;
+      int start = editMs.clamp(0, editDuration).toInt();
+      final int end;
+      if (editDuration - start >= 250) {
+        end = (start + 3000).clamp(start + 250, editDuration).toInt();
+      } else {
+        // The playhead sits in the edit's last moments: give
+        // the still the final stretch (up to 3 seconds)
+        // instead of a sliver at the end.
+        end = editDuration;
+        start = (end - 3000).clamp(0, end).toInt();
+      }
+      final ImageOverlay overlay = ImageOverlay(
+        id: '${DateTime.now().microsecondsSinceEpoch}',
+        sourcePath: path,
+        startMs: start,
+        endMs: end,
+        scale: 1.0,
+      );
+      setState(() {
+        _imageOverlays = <ImageOverlay>[..._imageOverlays, overlay];
+        _selectedImageOverlayId = overlay.id;
+      });
+      await _persistImageOverlays();
+      if (mounted) {
+        _showSnack(
+          context,
+          'Freeze frame added at the playhead (3 seconds) — '
+          'trim, move or resize it in Overlays.',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        _showSnack(
+          context,
+          'That frame could not be grabbed — the clip could '
+          'not be read at the playhead.',
+        );
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -6987,6 +7114,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 textSize: item.size * 0.07,
                 colorArgb: item.colorArgb,
                 bold: item.bold,
+                glowColorArgb: item.glowColorArgb,
+                glowStrength: item.glowStrength,
               ),
             );
           }
@@ -11604,6 +11733,15 @@ class _EditorScreenState extends State<EditorScreen> {
       voiceEnhance: voice,
       noiseStrength: s.noiseStrength,
       noiseGateDb: s.noiseGateDb,
+      // Voice-preset shelf DSP (Phase E): the native pass
+      // applies the FX chain's EQ / compressor / reverb
+      // sections to these values.
+      eqLowDb: s.eqLowDb,
+      eqMidDb: s.eqMidDb,
+      eqHighDb: s.eqHighDb,
+      compThresholdDb: s.compThresholdDb,
+      compRatio: s.compRatio,
+      reverbMix: s.reverbMix,
     );
   }
 
@@ -12951,11 +13089,103 @@ class _EditorScreenState extends State<EditorScreen> {
     ]);
   }
 
+  /// The voice-preset shelf (Batch-2 Phase E): what [name]
+  /// writes onto [s]. A preset sets ONLY the voice DSP fields
+  /// (noise, gate, EQ, compressor, reverb) — volume, fades,
+  /// envelope and beat pump stay exactly as they are — and the
+  /// values land in the visible settings below, which the
+  /// sliders can then adjust. Every value here is rendered by
+  /// the native processAudio pass: Noise Reduce + gate on the
+  /// raw PCM, then the FX chain's EQ / compressor / reverb
+  /// sections (the same code the Audio Editor renders with).
+  AudioSettings _voicePresetSettings(AudioSettings s, String name) {
+    switch (name) {
+      case 'Podcast':
+        return s.copyWith(
+          noiseStrength: 0.35,
+          noiseGateDb: -45.0,
+          eqLowDb: -3.0,
+          eqMidDb: 2.0,
+          eqHighDb: 2.0,
+          compThresholdDb: -18.0,
+          compRatio: 3.0,
+          reverbMix: 0.0,
+        );
+      case 'Crystal Clear':
+        return s.copyWith(
+          noiseStrength: 0.5,
+          noiseGateDb: -50.0,
+          eqLowDb: -4.0,
+          eqMidDb: 3.0,
+          eqHighDb: 5.0,
+          compThresholdDb: -20.0,
+          compRatio: 2.5,
+          reverbMix: 0.0,
+        );
+      case 'Church':
+        return s.copyWith(
+          noiseStrength: 0.0,
+          clearNoiseGate: true,
+          eqLowDb: 2.0,
+          eqMidDb: 0.0,
+          eqHighDb: 1.0,
+          clearComp: true,
+          reverbMix: 0.45,
+        );
+      case 'Super Bass':
+        return s.copyWith(
+          noiseStrength: 0.0,
+          clearNoiseGate: true,
+          eqLowDb: 9.0,
+          eqMidDb: -2.0,
+          eqHighDb: -3.0,
+          compThresholdDb: -16.0,
+          compRatio: 4.0,
+          reverbMix: 0.0,
+        );
+      default:
+        return s;
+    }
+  }
+
+  /// True when [s]'s voice DSP fields already equal [name]'s
+  /// preset values (the shelf tile's selected state).
+  bool _voicePresetActive(AudioSettings s, String name) {
+    final AudioSettings p = _voicePresetSettings(s, name);
+    return s.noiseStrength == p.noiseStrength &&
+        s.noiseGateDb == p.noiseGateDb &&
+        s.eqLowDb == p.eqLowDb &&
+        s.eqMidDb == p.eqMidDb &&
+        s.eqHighDb == p.eqHighDb &&
+        s.compThresholdDb == p.compThresholdDb &&
+        s.compRatio == p.compRatio &&
+        s.reverbMix == p.reverbMix;
+  }
+
+  static const List<String> _voicePresetNames = <String>[
+    'Podcast',
+    'Crystal Clear',
+    'Church',
+    'Super Bass',
+  ];
+
   Widget _buildVoiceCard() {
     final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
     final String? kind = e != null
         ? e.entry.audioRenderKind
         : (_clips.isNotEmpty ? _clips[_audioClipTarget].audioRenderKind : null);
+    final AudioSettings? s = _audioTargetSettings;
+    final bool hasRender = e != null
+        ? e.entry.hasAudioRender
+        : (_clips.isNotEmpty && _clips[_audioClipTarget].hasAudioRender);
+    final bool dirty = e != null
+        ? e.entry.audioRenderDirty(widget.project.normalizeAudio) ||
+            e.entry.audioUnrendered
+        : (_clips.isNotEmpty &&
+            (_clips[_audioClipTarget]
+                    .audioRenderDirty(widget.project.normalizeAudio) ||
+                _clips[_audioClipTarget].audioUnrendered));
+    String dbText(double v) => '${v > 0 ? '+' : ''}${v.round()} dB';
     return _audioCardShell('Voice Enhance', Icons.record_voice_over, <Widget>[
       Text(
         kind == 'voice'
@@ -12982,6 +13212,165 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
         ],
       ),
+      if (s != null) ...<Widget>[
+        const SizedBox(height: 12),
+        const Text(
+          'Voice presets',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: VydraColors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            for (final String name in _voicePresetNames)
+              GestureDetector(
+                onTap: () => _applyTargetAudio(
+                  _voicePresetSettings(s, name),
+                ),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _voicePresetActive(s, name)
+                        ? VydraColors.accentSoft
+                        : VydraColors.surfaceFrosted,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _voicePresetActive(s, name)
+                          ? VydraColors.silver
+                          : VydraColors.border,
+                    ),
+                  ),
+                  child: Text(
+                    name,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: _voicePresetActive(s, name)
+                          ? VydraColors.silver
+                          : VydraColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'A preset is a starting point: it writes real values '
+          'into the settings below (and Noise Reduce), and the '
+          'sliders can then adjust them. One tap is one undo step.',
+          style: TextStyle(fontSize: 11, color: VydraColors.textTertiary),
+        ),
+        const SizedBox(height: 8),
+        _audioSliderRow(
+          'Bass (EQ)',
+          s.eqLowDb,
+          -15,
+          15,
+          dbText(s.eqLowDb),
+          (double v) => _applyTargetAudio(s.copyWith(eqLowDb: v)),
+        ),
+        _audioSliderRow(
+          'Mid (EQ)',
+          s.eqMidDb,
+          -15,
+          15,
+          dbText(s.eqMidDb),
+          (double v) => _applyTargetAudio(s.copyWith(eqMidDb: v)),
+        ),
+        _audioSliderRow(
+          'Treble (EQ)',
+          s.eqHighDb,
+          -15,
+          15,
+          dbText(s.eqHighDb),
+          (double v) => _applyTargetAudio(s.copyWith(eqHighDb: v)),
+        ),
+        Row(
+          children: <Widget>[
+            const Expanded(
+              child: Text(
+                'Compressor (evens out loud and quiet parts)',
+                style: TextStyle(
+                    fontSize: 12, color: VydraColors.textSecondary),
+              ),
+            ),
+            Switch(
+              value: s.compThresholdDb != null,
+              onChanged: (bool v) => _applyTargetAudio(
+                v
+                    ? s.copyWith(compThresholdDb: -18.0)
+                    : s.copyWith(clearComp: true),
+              ),
+            ),
+          ],
+        ),
+        if (s.compThresholdDb != null) ...<Widget>[
+          _audioSliderRow(
+            'Comp threshold',
+            s.compThresholdDb!,
+            -40,
+            -6,
+            dbText(s.compThresholdDb!),
+            (double v) =>
+                _applyTargetAudio(s.copyWith(compThresholdDb: v)),
+          ),
+          _audioSliderRow(
+            'Comp ratio',
+            s.compRatio,
+            1,
+            10,
+            '${s.compRatio.toStringAsFixed(1)}:1',
+            (double v) => _applyTargetAudio(s.copyWith(compRatio: v)),
+          ),
+        ],
+        _audioSliderRow(
+          'Room reverb',
+          s.reverbMix * 100,
+          0,
+          70,
+          '${(s.reverbMix * 100).round()}%',
+          (double v) =>
+              _applyTargetAudio(s.copyWith(reverbMix: v / 100.0)),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          children: <Widget>[
+            ElevatedButton(
+              onPressed: _audioBusy ? null : () => _renderTargetAudio(),
+              child: Text(hasRender ? 'Re-render audio' : 'Apply (render)'),
+            ),
+            if (dirty)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                  '● Unrendered changes',
+                  style: TextStyle(fontSize: 12, color: VydraColors.error),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'EQ bands: bass shelf at 200 Hz, mid peak at 1 kHz, '
+          'treble shelf at 4 kHz. The compressor squeezes what '
+          'pokes above its threshold at the set ratio; reverb is '
+          'a Schroeder room (comb + allpass). These are heard in '
+          'the render — the live preview only approximates '
+          'volume, fades and envelope — and export re-renders '
+          'automatically, like every audio setting.',
+          style: TextStyle(fontSize: 11, color: VydraColors.textTertiary),
+        ),
+      ],
     ]);
   }
 
@@ -15255,6 +15644,133 @@ class _EditorScreenState extends State<EditorScreen> {
                   ),
                 ),
               ],
+            ),
+            // Text Glow (Phase E): a soft blurred copy of the
+            // text in the chosen colour, under the sharp text.
+            Row(
+              children: <Widget>[
+                const SizedBox(
+                  width: 52,
+                  child: Text(
+                    'Glow',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ),
+                for (final int colorValue in _textColors)
+                  GestureDetector(
+                    onTap: () => _updateText(
+                      selected.id,
+                      (TextItem item) => item.copyWith(
+                        glowColorArgb: colorValue,
+                      ),
+                    ),
+                    child: Container(
+                      width: 24,
+                      height: 24,
+                      margin: const EdgeInsets.only(right: 6),
+                      decoration: BoxDecoration(
+                        color: Color(colorValue),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: selected.glowColorArgb == colorValue
+                              ? VydraColors.silver
+                              : VydraColors.border,
+                          width:
+                              selected.glowColorArgb == colorValue
+                                  ? 2
+                                  : 1,
+                        ),
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
+                            color: Color(colorValue).withValues(
+                              alpha: 0.55,
+                            ),
+                            blurRadius: 6,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                const Spacer(),
+                GestureDetector(
+                  onTap: () => _updateText(
+                    selected.id,
+                    (TextItem item) => item.copyWith(clearGlow: true),
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected.glowColorArgb == null
+                          ? VydraColors.glassSelected
+                          : VydraColors.surfaceFrosted,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: VydraColors.border),
+                    ),
+                    child: const Text(
+                      'Off',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: VydraColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (selected.glowColorArgb != null)
+              Row(
+                children: <Widget>[
+                  const SizedBox(
+                    width: 52,
+                    child: Text(
+                      'Glow size',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: VydraColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Slider(
+                      value: selected.glowStrength.clamp(0.0, 1.0),
+                      min: 0,
+                      max: 1,
+                      onChanged: (double value) => _updateText(
+                        selected.id,
+                        (TextItem item) =>
+                            item.copyWith(glowStrength: value),
+                        persist: false,
+                      ),
+                      onChangeEnd: (_) => _persistTexts(),
+                    ),
+                  ),
+                  Text(
+                    '${(selected.glowStrength * 100).round()}%',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            const Padding(
+              padding: EdgeInsets.only(left: 52, bottom: 4),
+              child: Text(
+                'A soft blurred copy of the words in the glow '
+                'colour sits under the sharp text. The preview '
+                'approximates it with a text shadow; the export '
+                'renders the real blur.',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
             ),
             Row(
               children: <Widget>[
@@ -23806,6 +24322,16 @@ class _EditorScreenState extends State<EditorScreen> {
                 selected: _textOpen,
                 onTap: _toggleTextPanel,
               ),
+          ] else if (tool.name == 'Freeze Frame') ...<Widget>[
+            // Freeze Frame (Phase E, video projects only): one
+            // tap grabs the playhead frame as a still image
+            // overlay — see _freezeFrame.
+            if (!widget.project.isPhoto)
+              _DockTile(
+                icon: Icons.photo_camera_outlined,
+                label: 'Freeze Frame',
+                onTap: _freezeFrame,
+              ),
           ] else
             _toolTile(tool),
       ];
@@ -28595,11 +29121,34 @@ class _EditorScreenState extends State<EditorScreen> {
                           fontWeight: item.bold
                               ? FontWeight.bold
                               : FontWeight.normal,
-                          shadows: const <Shadow>[
-                            Shadow(
+                          shadows: <Shadow>[
+                            const Shadow(
                               color: Color(0x8A000000),
                               blurRadius: 4,
                             ),
+                            // Text Glow (Phase E): a soft
+                            // zero-offset shadow in the glow
+                            // colour — the preview's honest
+                            // approximation of the blurred copy
+                            // the export bakes under the text.
+                            if (item.glowColorArgb != null)
+                              Shadow(
+                                color: Color(item.glowColorArgb!)
+                                    .withValues(
+                                  alpha: (((item.glowColorArgb! >>
+                                                  24) &
+                                              0xFF) /
+                                          255.0) *
+                                      (0.35 +
+                                          0.65 * item.glowStrength),
+                                ),
+                                blurRadius: 4 +
+                                    item.glowStrength *
+                                        item.size *
+                                        constraints.maxHeight *
+                                        0.07 *
+                                        0.55,
+                              ),
                           ],
                         ),
                       ),

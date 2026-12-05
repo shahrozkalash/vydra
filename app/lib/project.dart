@@ -258,6 +258,12 @@ class AudioSettings {
     this.beatPump,
     this.noiseStrength = 0.0,
     this.noiseGateDb,
+    this.eqLowDb = 0.0,
+    this.eqMidDb = 0.0,
+    this.eqHighDb = 0.0,
+    this.compThresholdDb,
+    this.compRatio = 3.0,
+    this.reverbMix = 0.0,
   });
   factory AudioSettings.fromJson(Map<String, dynamic> json) {
     return AudioSettings(
@@ -274,6 +280,25 @@ class AudioSettings {
       noiseStrength: ((json['noise_strength'] as num?)?.toDouble() ?? 0.0)
           .clamp(0.0, 1.0),
       noiseGateDb: (json['noise_gate_db'] as num?)?.toDouble(),
+      // Projects saved before the voice-preset shelf (Batch-2
+      // Phase E) have none of these keys: flat EQ, compressor
+      // off, no reverb — the old render exactly.
+      eqLowDb: ((json['eq_low_db'] as num?)?.toDouble() ?? 0.0)
+          .clamp(-15.0, 15.0)
+          .toDouble(),
+      eqMidDb: ((json['eq_mid_db'] as num?)?.toDouble() ?? 0.0)
+          .clamp(-15.0, 15.0)
+          .toDouble(),
+      eqHighDb: ((json['eq_high_db'] as num?)?.toDouble() ?? 0.0)
+          .clamp(-15.0, 15.0)
+          .toDouble(),
+      compThresholdDb: (json['comp_threshold_db'] as num?)?.toDouble(),
+      compRatio: ((json['comp_ratio'] as num?)?.toDouble() ?? 3.0)
+          .clamp(1.0, 10.0)
+          .toDouble(),
+      reverbMix: ((json['reverb_mix'] as num?)?.toDouble() ?? 0.0)
+          .clamp(0.0, 0.7)
+          .toDouble(),
     );
   }
   final double volume;
@@ -290,6 +315,26 @@ class AudioSettings {
   /// Noise-gate threshold in dB; null = gate off.
   final double? noiseGateDb;
 
+  /// 3-band EQ gains in dB, −15..+15 (Batch-2 Phase E): low
+  /// shelf ~200 Hz, peaking ~1 kHz, high shelf ~4 kHz — the
+  /// same biquad sections the Audio Editor's FX chain renders
+  /// (native applyEq, called by processAudio too since this
+  /// round). 0 = the band is flat.
+  final double eqLowDb;
+  final double eqMidDb;
+  final double eqHighDb;
+
+  /// Compressor threshold in dBFS; null = compressor off. The
+  /// render's linked-stereo compressor (native applyCompressor)
+  /// squeezes what pokes above it at [compRatio]:1.
+  final double? compThresholdDb;
+  final double compRatio;
+
+  /// Room reverb wet mix 0..0.7 (0 = off): the Schroeder
+  /// comb + allpass reverb the Audio Editor renders (native
+  /// applyReverb), now honoured by processAudio too.
+  final double reverbMix;
+
   bool get isDefault =>
       volume == 1.0 &&
       fadeInMs == 0 &&
@@ -297,7 +342,12 @@ class AudioSettings {
       envelope.isEmpty &&
       beatPump == null &&
       noiseStrength == 0.0 &&
-      noiseGateDb == null;
+      noiseGateDb == null &&
+      eqLowDb == 0.0 &&
+      eqMidDb == 0.0 &&
+      eqHighDb == 0.0 &&
+      compThresholdDb == null &&
+      reverbMix == 0.0;
 
   /// A stable signature of the settings, used as the audio
   /// render's cache key component and its dirty check.
@@ -316,6 +366,9 @@ class AudioSettings {
           '${pump.release},${pump.shape},${pump.bpm},${pump.offsetMs}');
     }
     b.write(';nr=${noiseStrength.toStringAsFixed(2)};gate=$noiseGateDb');
+    b.write(';eq=${eqLowDb.toStringAsFixed(1)},${eqMidDb.toStringAsFixed(1)},'
+        '${eqHighDb.toStringAsFixed(1)};comp=$compThresholdDb,'
+        '${compRatio.toStringAsFixed(1)};rev=${reverbMix.toStringAsFixed(2)}');
     return b.toString();
   }
 
@@ -350,6 +403,13 @@ class AudioSettings {
     double? noiseStrength,
     double? noiseGateDb,
     bool clearNoiseGate = false,
+    double? eqLowDb,
+    double? eqMidDb,
+    double? eqHighDb,
+    double? compThresholdDb,
+    bool clearComp = false,
+    double? compRatio,
+    double? reverbMix,
   }) {
     return AudioSettings(
       volume: volume ?? this.volume,
@@ -359,6 +419,13 @@ class AudioSettings {
       beatPump: clearBeatPump ? null : (beatPump ?? this.beatPump),
       noiseStrength: noiseStrength ?? this.noiseStrength,
       noiseGateDb: clearNoiseGate ? null : (noiseGateDb ?? this.noiseGateDb),
+      eqLowDb: eqLowDb ?? this.eqLowDb,
+      eqMidDb: eqMidDb ?? this.eqMidDb,
+      eqHighDb: eqHighDb ?? this.eqHighDb,
+      compThresholdDb:
+          clearComp ? null : (compThresholdDb ?? this.compThresholdDb),
+      compRatio: compRatio ?? this.compRatio,
+      reverbMix: reverbMix ?? this.reverbMix,
     );
   }
 
@@ -376,6 +443,14 @@ class AudioSettings {
     if (beatPump != null) json['beat_pump'] = beatPump!.toJson();
     if (noiseStrength != 0.0) json['noise_strength'] = noiseStrength;
     if (noiseGateDb != null) json['noise_gate_db'] = noiseGateDb;
+    if (eqLowDb != 0.0) json['eq_low_db'] = eqLowDb;
+    if (eqMidDb != 0.0) json['eq_mid_db'] = eqMidDb;
+    if (eqHighDb != 0.0) json['eq_high_db'] = eqHighDb;
+    if (compThresholdDb != null) {
+      json['comp_threshold_db'] = compThresholdDb;
+      if (compRatio != 3.0) json['comp_ratio'] = compRatio;
+    }
+    if (reverbMix != 0.0) json['reverb_mix'] = reverbMix;
   }
 }
 
@@ -2490,6 +2565,8 @@ class TextItem {
     this.trackId,
     this.kf = const KfTrack(),
     this.behindOverlays = false,
+    this.glowColorArgb,
+    this.glowStrength = 0.6,
   });
 
   factory TextItem.fromJson(Map<String, dynamic> json) {
@@ -2511,6 +2588,13 @@ class TextItem {
       // Projects saved before the layer option existed have no
       // 'behindOverlays' key: the text sits on top, as it did.
       behindOverlays: json['behindOverlays'] as bool? ?? false,
+      // Projects saved before Text Glow existed have no glow
+      // keys: no glow, as before.
+      glowColorArgb: (json['glowColorArgb'] as num?)?.toInt(),
+      glowStrength:
+          ((json['glowStrength'] as num?)?.toDouble() ?? 0.6)
+              .clamp(0.0, 1.0)
+              .toDouble(),
     );
   }
 
@@ -2551,6 +2635,19 @@ class TextItem {
   /// overlay track passes in front of the words.
   final bool behindOverlays;
 
+  /// Text Glow (Batch-2 Phase E): a soft blurred copy of the
+  /// text in this colour, drawn UNDER the sharp text — the
+  /// duplicate-and-blur trick as one control. Null = no glow.
+  /// [glowStrength] 0..1 scales the glow's spread and alpha.
+  /// The export's composite pass bakes the glow into the text
+  /// bitmap (a zero-offset shadow layer in the glow colour);
+  /// the stage preview approximates it with a matching text
+  /// shadow.
+  final int? glowColorArgb;
+  final double glowStrength;
+
+  bool get hasGlow => glowColorArgb != null;
+
   TextItem copyWith({
     String? text,
     int? startMs,
@@ -2565,6 +2662,9 @@ class TextItem {
     bool clearTrack = false,
     KfTrack? kf,
     bool? behindOverlays,
+    int? glowColorArgb,
+    bool clearGlow = false,
+    double? glowStrength,
   }) {
     return TextItem(
       id: id,
@@ -2580,6 +2680,9 @@ class TextItem {
       trackId: clearTrack ? null : (trackId ?? this.trackId),
       kf: kf ?? this.kf,
       behindOverlays: behindOverlays ?? this.behindOverlays,
+      glowColorArgb:
+          clearGlow ? null : (glowColorArgb ?? this.glowColorArgb),
+      glowStrength: glowStrength ?? this.glowStrength,
     );
   }
 
@@ -2600,6 +2703,9 @@ class TextItem {
       // Written only while on, so untouched texts keep their
       // old JSON shape.
       if (behindOverlays) 'behindOverlays': true,
+      if (glowColorArgb != null) 'glowColorArgb': glowColorArgb,
+      if (glowColorArgb != null && glowStrength != 0.6)
+        'glowStrength': glowStrength,
     };
   }
 }

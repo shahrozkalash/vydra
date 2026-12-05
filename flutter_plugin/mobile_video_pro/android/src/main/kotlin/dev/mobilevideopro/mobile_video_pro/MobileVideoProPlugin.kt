@@ -2069,6 +2069,13 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                         (map?.get("colorArgb") as? Number)?.toLong()
                             ?: 0xFFFFFFFFL,
                     bold = map?.get("bold") as? Boolean ?: false,
+                    // Batch-2 Phase E: text glow — colour
+                    // (absent = no glow) + strength 0..1.
+                    glowColorArgb =
+                        (map?.get("glowColorArgb") as? Number)?.toLong(),
+                    glowStrength =
+                        (map?.get("glowStrength") as? Number)?.toDouble()
+                            ?.coerceIn(0.0, 1.0) ?: 0.6,
                     // Curves & Time (Phase C): free geometry,
                     // blend mode, per-overlay blur, mask and the
                     // brush-cutout paint mask.
@@ -2361,7 +2368,22 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             noiseStrength = (specMap["noiseStrength"] as? Number)
                 ?.toDouble()?.coerceIn(0.0, 1.0) ?: 0.0,
             noiseGateDb = (specMap["noiseGateDb"] as? Number)?.toDouble(),
-            muteRanges = muteRanges
+            muteRanges = muteRanges,
+            // Batch-2 Phase E: the voice-preset shelf's DSP —
+            // 3-band EQ, compressor, room reverb (the FX
+            // chain's own sections, now honoured here too).
+            eqLowDb = (specMap["eqLowDb"] as? Number)
+                ?.toDouble()?.coerceIn(-15.0, 15.0) ?: 0.0,
+            eqMidDb = (specMap["eqMidDb"] as? Number)
+                ?.toDouble()?.coerceIn(-15.0, 15.0) ?: 0.0,
+            eqHighDb = (specMap["eqHighDb"] as? Number)
+                ?.toDouble()?.coerceIn(-15.0, 15.0) ?: 0.0,
+            compThresholdDb = (specMap["compThresholdDb"] as? Number)
+                ?.toDouble(),
+            compRatio = (specMap["compRatio"] as? Number)
+                ?.toDouble()?.coerceIn(1.0, 10.0) ?: 3.0,
+            reverbMix = (specMap["reverbMix"] as? Number)
+                ?.toDouble()?.coerceIn(0.0, 0.7) ?: 0.0
         )
         val signature = specMap.toString()
         Thread {
