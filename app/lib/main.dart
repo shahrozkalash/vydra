@@ -1326,6 +1326,7 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   void initState() {
     super.initState();
+    _timelinePps = widget.project.timelineZoom;
     _prepareAndLoad();
     _loadJobs();
   }
@@ -1498,6 +1499,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _preRenderSub?.cancel();
     _trackSub?.cancel();
     _planTextController.dispose();
+    _timelineScroll.dispose();
     _gradeStillTimer?.cancel();
     _scopesTimer?.cancel();
     _controller?.dispose();
@@ -5492,6 +5494,33 @@ class _EditorScreenState extends State<EditorScreen> {
   List<({FrameScore score, int clipIndex})> _thumbCandidates =
       <({FrameScore score, int clipIndex})>[];
   String? _thumbNote;
+
+  /// Timeline zoom (Phase 5): the lane scale in pixels per
+  /// second — null fits the whole edit into the lane width (the
+  /// historical behaviour). Persisted per project as a view
+  /// setting (Project.timelineZoom), never in undo history.
+  double? _timelinePps;
+  final ScrollController _timelineScroll = ScrollController();
+  bool _timelinePinching = false;
+  final Map<int, Offset> _timelinePointers = <int, Offset>{};
+  double? _lastPinchDistance;
+  Offset? _lastPinchCentroid;
+
+  /// The last timeline geometry _buildTimeline computed (lane
+  /// viewport width + total edit ms), cached for the zoom and
+  /// seek-snap helpers.
+  double _tlLaneWidth = 0;
+  int _tlTotalMs = 0;
+
+  /// Stage preview zoom (Phase 5): a preview-only transform of
+  /// the stage picture (pinch with two fingers, double-tap
+  /// resets). Never part of the project or the export.
+  double _stageScale = 1.0;
+  Offset _stageOffset = Offset.zero;
+  double _lastStagePinchScale = 1.0;
+  Offset? _lastStageFocal;
+  int _lastStageTapStamp = 0;
+  Offset _lastStageTapPos = Offset.zero;
   int? _envPointSel;
   String? _blendAKey;
   String? _blendBKey;
@@ -10880,7 +10909,9 @@ class _EditorScreenState extends State<EditorScreen> {
         if (_maskBlur == null)
           const Text(
             'No region yet — turn on Draw region and drag on the '
-            'stage to mark the area to blur.',
+            'stage to mark the area to blur. (Entering draw mode '
+            'resets the stage zoom to fit, and zoom stays paused '
+            'while you draw.)',
             style: TextStyle(
               fontSize: 12,
               color: VydraColors.textSecondary,
@@ -10895,6 +10926,13 @@ class _EditorScreenState extends State<EditorScreen> {
               onTap: () {
                 setState(() {
                   _maskDrawMode = !_maskDrawMode;
+                  if (_maskDrawMode) {
+                    // Drawing works at fit zoom: reset the
+                    // stage transform (it stays paused while
+                    // draw mode is on).
+                    _stageScale = 1.0;
+                    _stageOffset = Offset.zero;
+                  }
                 });
               },
             ),
@@ -11326,6 +11364,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _seekToFraction(double fraction) {
+    if (_timelinePinching) return;
     final VideoPlayerController? controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
     if (_previewingExport) {
@@ -11341,11 +11380,327 @@ class _EditorScreenState extends State<EditorScreen> {
     _seekToEditMs((fraction.clamp(0.0, 1.0) * _editDurationMs).round());
   }
 
+  /// A1 lane tap-up: seek, then — when zoomed — bring the
+  /// tapped point into view if it landed outside the window.
+  void _onAudioLaneTapUp(double fraction) {
+    _seekToFraction(fraction);
+    _ensureFractionVisible(fraction);
+  }
+
+  /// When the timeline is zoomed and [fraction] sits outside
+  /// the visible window, scroll so it lands mid-window. A no-op
+  /// at fit zoom — the whole edit is always visible there.
+  void _ensureFractionVisible(double fraction) {
+    if (_timelinePinching || _timelinePps == null) return;
+    if (!_timelineScroll.hasClients || _tlTotalMs <= 0) return;
+    final double contentWidth = _tlTotalMs / 1000 * _timelinePps!;
+    final double headPx =
+        fraction.clamp(0.0, 1.0).toDouble() * contentWidth;
+    final double viewL = _timelineScroll.offset;
+    final double viewR = viewL + _tlLaneWidth;
+    if (headPx >= viewL && headPx <= viewR) return;
+    final double target = (headPx - _tlLaneWidth / 2)
+        .clamp(0.0, math.max(0.0, contentWidth - _tlLaneWidth))
+        .toDouble();
+    _timelineScroll.jumpTo(target);
+  }
+
+  /// Playback follow: while playing zoomed-in, page the view
+  /// so the playhead stays visible (it re-enters at the left
+  /// quarter when it runs off an edge).
+  void _followPlayhead(
+    double fraction,
+    double contentWidth,
+    double laneWidth,
+  ) {
+    if (!_timelineScroll.hasClients || _timelinePinching) return;
+    final double headPx = fraction * contentWidth;
+    final double viewL = _timelineScroll.offset;
+    final double viewR = viewL + laneWidth;
+    if (headPx >= viewL && headPx <= viewR - 8) return;
+    final double target = (headPx - laneWidth * 0.25)
+        .clamp(0.0, math.max(0.0, contentWidth - laneWidth))
+        .toDouble();
+    _timelineScroll.jumpTo(target);
+  }
+
+  void _persistTimelineZoom() {
+    widget.project.timelineZoom = _timelinePps;
+    widget.store.update(widget.project);
+  }
+
+  /// Sets the zoom scale (null = fit), keeping [anchorFraction]
+  /// of the edit centred in the lane window, and persists it
+  /// as the project's view setting.
+  void _setTimelinePps(double? pps, {required double anchorFraction}) {
+    if (_tlTotalMs <= 0 || _tlLaneWidth <= 0) return;
+    final double totalSec = _tlTotalMs / 1000;
+    final double fit = _tlLaneWidth / totalSec;
+    double? next = pps;
+    if (next != null) {
+      next = next.clamp(fit, 300.0).toDouble();
+      if (next <= fit * 1.001) next = null;
+    }
+    setState(() {
+      _timelinePps = next;
+    });
+    _persistTimelineZoom();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_timelineScroll.hasClients) return;
+      final double contentWidth = totalSec * (next ?? fit);
+      final double target =
+          (anchorFraction * contentWidth - _tlLaneWidth / 2)
+              .clamp(0.0, math.max(0.0, contentWidth - _tlLaneWidth))
+              .toDouble();
+      _timelineScroll.jumpTo(target);
+    });
+  }
+
+  void _zoomTimelineBy(double factor) {
+    if (_tlTotalMs <= 0 || _tlLaneWidth <= 0) return;
+    final double totalSec = _tlTotalMs / 1000;
+    final double fit = _tlLaneWidth / totalSec;
+    final double current = _timelinePps ?? fit;
+    double anchor = 0.5;
+    if (_timelineScroll.hasClients) {
+      final double contentWidth = totalSec * current;
+      if (contentWidth > 0) {
+        anchor = ((_timelineScroll.offset + _tlLaneWidth / 2) /
+                contentWidth)
+            .clamp(0.0, 1.0)
+            .toDouble();
+      }
+    }
+    _setTimelinePps(current * factor, anchorFraction: anchor);
+  }
+
+  void _resetTimelineZoom() {
+    setState(() {
+      _timelinePps = null;
+    });
+    _persistTimelineZoom();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_timelineScroll.hasClients) _timelineScroll.jumpTo(0);
+    });
+  }
+
+  // Timeline pinch tracking (raw pointers via a Listener — the
+  // lanes' own drag recognizers keep owning single-finger
+  // seeks; a two-finger pinch zooms around its centroid and
+  // pans with it, and lane seeks are suppressed while it lasts
+  // via _timelinePinching).
+  void _timelinePointerDown(PointerDownEvent e) {
+    _timelinePointers[e.pointer] = e.localPosition;
+    if (_timelinePointers.length == 2) {
+      _timelinePinching = true;
+      final List<Offset> pts = _timelinePointers.values.toList();
+      _lastPinchDistance = (pts[0] - pts[1]).distance;
+      _lastPinchCentroid = (pts[0] + pts[1]) / 2;
+    }
+  }
+
+  void _timelinePointerMove(PointerMoveEvent e) {
+    if (!_timelinePointers.containsKey(e.pointer)) return;
+    _timelinePointers[e.pointer] = e.localPosition;
+    if (_timelinePointers.length != 2 || !_timelinePinching) return;
+    final List<Offset> pts = _timelinePointers.values.toList();
+    final double dist = (pts[0] - pts[1]).distance;
+    final Offset centroid = (pts[0] + pts[1]) / 2;
+    final double? lastDist = _lastPinchDistance;
+    final Offset? lastCentroid = _lastPinchCentroid;
+    _lastPinchDistance = dist;
+    _lastPinchCentroid = centroid;
+    if (lastDist == null || lastCentroid == null) return;
+    if (_tlTotalMs <= 0 || _tlLaneWidth <= 0) return;
+    final double totalSec = _tlTotalMs / 1000;
+    final double fit = _tlLaneWidth / totalSec;
+    final double current = _timelinePps ?? fit;
+    double next = current;
+    if (lastDist > 0) {
+      next = (current * dist / lastDist).clamp(fit, 300.0).toDouble();
+    }
+    final double oldContent = totalSec * current;
+    final double newContent = totalSec * next;
+    final double offset =
+        _timelineScroll.hasClients ? _timelineScroll.offset : 0.0;
+    final double fraction =
+        oldContent > 0 ? (offset + lastCentroid.dx) / oldContent : 0.0;
+    final double newOffset = (fraction * newContent - centroid.dx)
+        .clamp(0.0, math.max(0.0, newContent - _tlLaneWidth))
+        .toDouble();
+    setState(() {
+      _timelinePps = next <= fit * 1.001 ? null : next;
+    });
+    if (_timelineScroll.hasClients) {
+      _timelineScroll.jumpTo(newOffset);
+    }
+  }
+
+  void _timelinePointerUp(PointerUpEvent e) =>
+      _endTimelinePointer(e.pointer);
+
+  void _timelinePointerCancel(PointerCancelEvent e) =>
+      _endTimelinePointer(e.pointer);
+
+  void _endTimelinePointer(int pointer) {
+    _timelinePointers.remove(pointer);
+    if (_timelinePointers.length < 2 && _timelinePinching) {
+      _timelinePinching = false;
+      _lastPinchDistance = null;
+      _lastPinchCentroid = null;
+      _persistTimelineZoom();
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // Stage preview zoom (Phase 5): a preview-only transform over
+  // the stage picture. The zoom recognizer sits UNDER the stage
+  // content in the hit path, so the content's own detectors
+  // (overlay drags and pinch-scales, text drags, the mask draw
+  // surface) keep winning their gestures; a pinch or drag that
+  // lands on the bare picture falls through to it. Because the
+  // transform wraps the whole content stack, the framework's
+  // hit-test inversion keeps every inner gesture's local
+  // coordinates in the content's own space — overlay and mask
+  // math is unchanged while zoomed. Export geometry never sees
+  // any of this. Double-tap is detected from raw pointer events
+  // (a Listener), so the picture's tap-to-play is never delayed
+  // by a double-tap recognizer.
+  // ---------------------------------------------------------------
+
+  void _stagePointerDown(PointerDownEvent e) {
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    if (_stageScale > 1.0 &&
+        now - _lastStageTapStamp < 350 &&
+        (e.localPosition - _lastStageTapPos).distance < 48) {
+      setState(() {
+        _stageScale = 1.0;
+        _stageOffset = Offset.zero;
+      });
+      _lastStageTapStamp = 0;
+      return;
+    }
+    _lastStageTapStamp = now;
+    _lastStageTapPos = e.localPosition;
+  }
+
+  void _stageScaleStart(ScaleStartDetails details) {
+    _lastStagePinchScale = 1.0;
+    _lastStageFocal = details.focalPoint;
+  }
+
+  void _stageScaleUpdate(ScaleUpdateDetails details, Size size) {
+    // Zoom is paused while the mask region is being drawn (the
+    // stage was reset to fit when draw mode was entered).
+    if (_maskDrawMode) return;
+    final Offset? lastFocal = _lastStageFocal;
+    _lastStageFocal = details.focalPoint;
+    if (lastFocal == null) return;
+    final double ds = details.scale / _lastStagePinchScale;
+    _lastStagePinchScale = details.scale;
+    if (ds <= 0) return;
+    final Offset center = Offset(size.width / 2, size.height / 2);
+    final double newScale =
+        (_stageScale * ds).clamp(1.0, 4.0).toDouble();
+    // The content point that sat under the previous focal point
+    // follows the focal point, rescaled about the stage centre.
+    final Offset p =
+        (lastFocal - center - _stageOffset) / _stageScale;
+    Offset newOffset = details.focalPoint - center - p * newScale;
+    if (newScale <= 1.0) {
+      newOffset = Offset.zero;
+    } else {
+      final double maxX = (newScale - 1) * size.width / 2 + 48;
+      final double maxY = (newScale - 1) * size.height / 2 + 48;
+      newOffset = Offset(
+        newOffset.dx.clamp(-maxX, maxX).toDouble(),
+        newOffset.dy.clamp(-maxY, maxY).toDouble(),
+      );
+    }
+    setState(() {
+      _stageScale = newScale;
+      _stageOffset = newOffset;
+    });
+  }
+
+  void _resetStageZoom() {
+    if (_stageScale == 1.0 && _stageOffset == Offset.zero) return;
+    setState(() {
+      _stageScale = 1.0;
+      _stageOffset = Offset.zero;
+    });
+  }
+
+  /// Wraps the (video) stage content in the preview zoom.
+  /// Photo projects pass through untouched — the photo canvas
+  /// gets its own treatment with the photo workspace.
+  Widget _withStageZoom(Widget child) {
+    if (widget.project.isPhoto) return child;
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final Size size =
+            Size(constraints.maxWidth, constraints.maxHeight);
+        final Offset center = Offset(size.width / 2, size.height / 2);
+        final Matrix4 transform = Matrix4.identity()
+          ..translate(
+              center.dx + _stageOffset.dx, center.dy + _stageOffset.dy)
+          ..scale(_stageScale)
+          ..translate(-center.dx, -center.dy);
+        return Listener(
+          onPointerDown: _stagePointerDown,
+          child: Stack(
+            children: <Widget>[
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onScaleStart: _stageScaleStart,
+                  onScaleUpdate: (ScaleUpdateDetails details) =>
+                      _stageScaleUpdate(details, size),
+                  onScaleEnd: (_) {
+                    _lastStageFocal = null;
+                  },
+                ),
+              ),
+              Positioned.fill(
+                child: Transform(transform: transform, child: child),
+              ),
+              if (_stageScale > 1.01)
+                Positioned(
+                  right: 8,
+                  top: 8,
+                  child: IgnorePointer(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: VydraColors.glassSurface,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: VydraColors.border),
+                      ),
+                      child: Text(
+                        '${_stageScale.toStringAsFixed(1)}× — '
+                        'double-tap to reset',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          color: VydraColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   /// A tap (or drag start) on the V1 lane: selects the clip under
   /// the finger, then seeks like any other timeline tap. While an
   /// export is previewed it just seeks (the lanes show the file,
   /// not the edit).
   void _onTimelineTap(double fraction) {
+    if (_timelinePinching) return;
     if (!_previewingExport && _editDurationMs > 0) {
       final int editMs =
           (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
@@ -11367,6 +11722,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// finger (empty timeline space on that lane clears the
   /// selection), then seeks like any other timeline tap.
   void _onOverlayLaneTap(bool video, int track, double fraction) {
+    if (_timelinePinching) return;
     if (!_previewingExport && _editDurationMs > 0) {
       final int editMs =
           (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
@@ -11397,6 +11753,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// how a selection is dismissed. Any other tap selects and
   /// seeks exactly like a drag start.
   void _onTimelineTapUp(double fraction) {
+    if (_timelinePinching) return;
     if (!_previewingExport && _editDurationMs > 0) {
       final int editMs =
           (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
@@ -11408,10 +11765,12 @@ class _EditorScreenState extends State<EditorScreen> {
           _selectedClip = null;
         });
         _seekToFraction(fraction);
+        _ensureFractionVisible(fraction);
         return;
       }
     }
     _onTimelineTap(fraction);
+    _ensureFractionVisible(fraction);
   }
 
   /// A completed TAP on an extra track's lane: tapping the
@@ -11419,6 +11778,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// behaves like [_onOverlayLaneTap] — which already clears
   /// the selection when the tap lands on empty space.
   void _onOverlayLaneTapUp(bool video, int track, double fraction) {
+    if (_timelinePinching) return;
     if (!_previewingExport && _editDurationMs > 0) {
       final int editMs =
           (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
@@ -11442,10 +11802,12 @@ class _EditorScreenState extends State<EditorScreen> {
           _selectedOverlay = null;
         });
         _seekToFraction(fraction);
+        _ensureFractionVisible(fraction);
         return;
       }
     }
     _onOverlayLaneTap(video, track, fraction);
+    _ensureFractionVisible(fraction);
   }
 
   /// The timeline's action row, shown while anything is selected
@@ -11649,6 +12011,31 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
               const Spacer(),
+              // Timeline zoom (Phase 5): − / scale / + for the
+              // lanes below; a two-finger pinch on the lanes
+              // does the same, anchored at the pinch.
+              _HistoryButton(
+                icon: Icons.remove,
+                tooltip: 'Zoom timeline out',
+                onPressed:
+                    totalMs > 0 ? () => _zoomTimelineBy(1 / 1.5) : null,
+              ),
+              TextButton(
+                onPressed: _timelinePps == null ? null : _resetTimelineZoom,
+                child: Text(
+                  _timelinePps == null
+                      ? 'Fit'
+                      : '${_timelinePps!.toStringAsFixed(0)} px/s',
+                  style: const TextStyle(fontSize: 10),
+                ),
+              ),
+              _HistoryButton(
+                icon: Icons.add,
+                tooltip: 'Zoom timeline in',
+                onPressed:
+                    totalMs > 0 ? () => _zoomTimelineBy(1.5) : null,
+              ),
+              const SizedBox(width: 4),
               // Undo/redo live here too — always visible on the
               // Edit tab, not just while the selection row is
               // open (undo matters most right after a delete,
@@ -11934,6 +12321,23 @@ class _EditorScreenState extends State<EditorScreen> {
             builder: (BuildContext context, BoxConstraints constraints) {
               final double laneWidth =
                   constraints.maxWidth - headerWidth - headerGap;
+              // Timeline zoom (Phase 5): the lanes render at
+              // [contentWidth] — the fit width at the fit scale,
+              // wider when zoomed in — inside a horizontal scroll
+              // view. Every lane builder and every tap fraction
+              // uses contentWidth, so one scale drives clip
+              // widths, the playhead, the filmstrip density and
+              // the seek/split math alike.
+              final double totalSec = totalMs / 1000;
+              final double fitPps =
+                  totalSec > 0 ? laneWidth / totalSec : 120;
+              final double pps = (_timelinePps ?? fitPps)
+                  .clamp(fitPps, 300.0)
+                  .toDouble();
+              final double contentWidth =
+                  math.max(laneWidth, totalSec * pps);
+              _tlLaneWidth = laneWidth;
+              _tlTotalMs = totalMs;
               final bool audioMuted =
                   !_previewingExport && widget.project.muted;
               // One spec per lane, top to bottom: the extra
@@ -11957,7 +12361,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     muted: false,
                     muteControl: false,
                     track: _buildOverlayTrack(
-                      laneWidth,
+                      contentWidth,
                       totalMs,
                       _vTracks[t],
                       selectedIndex: (selectedOverlay != null &&
@@ -11981,7 +12385,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 height: _v1LaneHeight,
                 muted: false,
                 muteControl: false,
-                track: _buildVideoTrack(laneWidth, totalMs),
+                track: _buildVideoTrack(contentWidth, totalMs),
                 onTap: _onTimelineTap,
                 onTapUp: _onTimelineTapUp,
                 onLongPress: null,
@@ -11992,10 +12396,10 @@ class _EditorScreenState extends State<EditorScreen> {
                 height: laneHeight,
                 muted: audioMuted,
                 muteControl: true,
-                track:
-                    _buildAudioTrack(laneWidth, totalMs, muted: audioMuted),
+                track: _buildAudioTrack(
+                    contentWidth, totalMs, muted: audioMuted),
                 onTap: _seekToFraction,
-                onTapUp: _seekToFraction,
+                onTapUp: _onAudioLaneTapUp,
                 onLongPress: null,
                 onHeaderTap: _toggleMute,
               ));
@@ -12007,7 +12411,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     muted: _aTrackMutedAt(t),
                     muteControl: true,
                     track: _buildOverlayTrack(
-                      laneWidth,
+                      contentWidth,
                       totalMs,
                       _aTracks[t],
                       muted: _aTrackMutedAt(t),
@@ -12030,126 +12434,210 @@ class _EditorScreenState extends State<EditorScreen> {
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Stack(
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
+                      // The fixed header column: one chip per
+                      // lane, aligned with the scrolled lanes
+                      // beside it (same heights, same gaps).
                       Column(
                         mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          for (int i = 0; i < lanes.length; i++) ...<Widget>[
-                        if (i > 0) const SizedBox(height: 4),
-                        Row(
-                          children: <Widget>[
-                            _laneHeader(
-                              lanes[i].label,
-                              lanes[i].height,
-                              muted: lanes[i].muted,
-                              muteControl: lanes[i].muteControl,
-                              onTap: lanes[i].onHeaderTap,
-                              onLongPress: lanes[i].onLongPress,
-                            ),
-                            const SizedBox(width: headerGap),
-                            Expanded(
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTapUp: (TapUpDetails details) =>
-                                    lanes[i].onTapUp(
-                                      details.localPosition.dx / laneWidth,
-                                    ),
-                                onHorizontalDragStart:
-                                    (DragStartDetails details) =>
-                                        lanes[i].onTap(
-                                          details.localPosition.dx /
-                                              laneWidth,
-                                        ),
-                                onHorizontalDragUpdate:
-                                    (DragUpdateDetails details) =>
-                                        _seekToFraction(
-                                          details.localPosition.dx /
-                                              laneWidth,
-                                        ),
-                                child: lanes[i].track,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                  // The single shared playhead over all lanes:
-                  // knob on top of the first lane, line through
-                  // every lane. IgnorePointer — the lanes below
-                  // own the gestures. Its position is read on the
-                  // same clock the lanes are drawn on (the edit's,
-                  // or the exported file's own while previewing).
-                  Positioned(
-                    left: headerWidth + headerGap,
-                    right: 0,
-                    top: 0,
-                    bottom: 0,
-                    child: IgnorePointer(
-                      child: ValueListenableBuilder<VideoPlayerValue>(
-                        valueListenable: controller,
-                        builder: (
-                          BuildContext context,
-                          VideoPlayerValue value,
-                          Widget? child,
-                        ) {
-                          final double playFraction;
-                          if (_previewingExport) {
-                            final int durMs =
-                                value.duration.inMilliseconds;
-                            playFraction = durMs > 0
-                                ? (value.position.inMilliseconds / durMs)
-                                    .clamp(0.0, 1.0)
-                                    .toDouble()
-                                : 0.0;
-                          } else if (totalMs > 0) {
-                            playFraction = (_editPositionMs(
-                                      value.position.inMilliseconds,
-                                    ) /
-                                    totalMs)
-                                .clamp(0.0, 1.0)
-                                .toDouble();
-                          } else {
-                            playFraction = 0.0;
-                          }
-                          final double headX = (playFraction * laneWidth)
-                              .clamp(6.0, laneWidth - 6.0)
-                              .toDouble();
-                          return Stack(
-                            children: <Widget>[
-                              Positioned(
-                                left: headX - 6,
-                                top: 0,
-                                bottom: 0,
-                                width: 12,
-                                child: Column(
-                                  children: <Widget>[
-                                    Container(
-                                      width: 10,
-                                      height: 10,
-                                      decoration: const BoxDecoration(
-                                        color: VydraColors.silver,
-                                        shape: BoxShape.circle,
-                                      ),
-                                    ),
-                                    Expanded(
-                                      child: Center(
-                                        child: Container(
-                                          width: 2,
-                                          color: VydraColors.silver,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                          for (int i = 0; i < lanes.length; i++)
+                            ...<Widget>[
+                              if (i > 0) const SizedBox(height: 4),
+                              _laneHeader(
+                                lanes[i].label,
+                                lanes[i].height,
+                                muted: lanes[i].muted,
+                                muteControl: lanes[i].muteControl,
+                                onTap: lanes[i].onHeaderTap,
+                                onLongPress: lanes[i].onLongPress,
                               ),
                             ],
-                          );
-                        },
+                        ],
                       ),
-                    ),
-                  ),
+                      const SizedBox(width: headerGap),
+                      // The lanes at [contentWidth] inside a
+                      // horizontal scroll view. Scrolling is
+                      // programmatic only (pinch pan, playback
+                      // follow, tap-to-seek snap): the lanes'
+                      // own drag recognizers keep owning
+                      // horizontal drags for seeking, exactly as
+                      // before zoom existed. A raw-pointer
+                      // Listener rides on top for the pinch —
+                      // it never joins the gesture arena, so
+                      // single-finger seeks are untouched.
+                      Expanded(
+                        child: Listener(
+                          onPointerDown: _timelinePointerDown,
+                          onPointerMove: _timelinePointerMove,
+                          onPointerUp: _timelinePointerUp,
+                          onPointerCancel: _timelinePointerCancel,
+                          child: SingleChildScrollView(
+                            controller: _timelineScroll,
+                            scrollDirection: Axis.horizontal,
+                            physics:
+                                const NeverScrollableScrollPhysics(),
+                            child: SizedBox(
+                              width: contentWidth,
+                              child: Stack(
+                                children: <Widget>[
+                                  Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: <Widget>[
+                                      for (int i = 0;
+                                          i < lanes.length;
+                                          i++) ...<Widget>[
+                                        if (i > 0)
+                                          const SizedBox(height: 4),
+                                        SizedBox(
+                                          height: lanes[i].height,
+                                          child: GestureDetector(
+                                            behavior:
+                                                HitTestBehavior.opaque,
+                                            onTapUp: (TapUpDetails
+                                                    details) =>
+                                                lanes[i].onTapUp(
+                                                  details.localPosition
+                                                          .dx /
+                                                      contentWidth,
+                                                ),
+                                            onHorizontalDragStart:
+                                                (DragStartDetails
+                                                        details) =>
+                                                    lanes[i].onTap(
+                                                      details.localPosition
+                                                              .dx /
+                                                          contentWidth,
+                                                    ),
+                                            onHorizontalDragUpdate:
+                                                (DragUpdateDetails
+                                                        details) =>
+                                                    _seekToFraction(
+                                                      details.localPosition
+                                                              .dx /
+                                                          contentWidth,
+                                                    ),
+                                            child: lanes[i].track,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  // The single shared playhead over
+                                  // all lanes — inside the scrolled
+                                  // content now, so it travels with
+                                  // the clips. IgnorePointer: the
+                                  // lanes below own the gestures.
+                                  // Its position is read on the same
+                                  // clock the lanes are drawn on.
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    top: 0,
+                                    bottom: 0,
+                                    child: IgnorePointer(
+                                      child: ValueListenableBuilder<
+                                          VideoPlayerValue>(
+                                        valueListenable: controller,
+                                        builder: (
+                                          BuildContext context,
+                                          VideoPlayerValue value,
+                                          Widget? child,
+                                        ) {
+                                          final double playFraction;
+                                          if (_previewingExport) {
+                                            final int durMs = value
+                                                .duration
+                                                .inMilliseconds;
+                                            playFraction = durMs > 0
+                                                ? (value.position
+                                                            .inMilliseconds /
+                                                        durMs)
+                                                    .clamp(0.0, 1.0)
+                                                    .toDouble()
+                                                : 0.0;
+                                          } else if (totalMs > 0) {
+                                            playFraction =
+                                                (_editPositionMs(
+                                                      value.position
+                                                          .inMilliseconds,
+                                                    ) /
+                                                    totalMs)
+                                                    .clamp(0.0, 1.0)
+                                                    .toDouble();
+                                          } else {
+                                            playFraction = 0.0;
+                                          }
+                                          if (value.isPlaying &&
+                                              _timelinePps != null) {
+                                            WidgetsBinding.instance
+                                                .addPostFrameCallback(
+                                              (_) => _followPlayhead(
+                                                playFraction,
+                                                contentWidth,
+                                                laneWidth,
+                                              ),
+                                            );
+                                          }
+                                          final double headX =
+                                              (playFraction *
+                                                      contentWidth)
+                                                  .clamp(
+                                                    6.0,
+                                                    contentWidth - 6.0,
+                                                  )
+                                                  .toDouble();
+                                          return Stack(
+                                            children: <Widget>[
+                                              Positioned(
+                                                left: headX - 6,
+                                                top: 0,
+                                                bottom: 0,
+                                                width: 12,
+                                                child: Column(
+                                                  children: <Widget>[
+                                                    Container(
+                                                      width: 10,
+                                                      height: 10,
+                                                      decoration:
+                                                          const BoxDecoration(
+                                                        color: VydraColors
+                                                            .silver,
+                                                        shape:
+                                                            BoxShape
+                                                                .circle,
+                                                      ),
+                                                    ),
+                                                    Expanded(
+                                                      child: Center(
+                                                        child: Container(
+                                                          width: 2,
+                                                          color:
+                                                              VydraColors
+                                                                  .silver,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ],
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                   // The + chip row under the lanes: header column
@@ -13543,7 +14031,7 @@ class _EditorScreenState extends State<EditorScreen> {
           decoration: stageDecoration,
           child: ClipRRect(
             borderRadius: VydraRadii.sheetRadius,
-            child: _buildPreviewContent(),
+            child: _withStageZoom(_buildPreviewContent()),
           ),
         ),
       );
@@ -13567,7 +14055,7 @@ class _EditorScreenState extends State<EditorScreen> {
               decoration: stageDecoration,
               child: ClipRRect(
                 borderRadius: VydraRadii.sheetRadius,
-                child: _buildPreviewContent(),
+                child: _withStageZoom(_buildPreviewContent()),
               ),
             ),
           ),

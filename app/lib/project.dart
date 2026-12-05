@@ -1887,6 +1887,7 @@ class Project {
     this.kind = 'video',
     this.sourceVideoPath,
     this.thumbnailPath,
+    this.timelineZoom,
     this.trimStartMs,
     this.trimEndMs,
     this.segments,
@@ -1961,6 +1962,7 @@ class Project {
       kind: json['kind'] as String? ?? 'video',
       sourceVideoPath: json['sourceVideoPath'] as String?,
       thumbnailPath: json['thumbnailPath'] as String?,
+      timelineZoom: (json['timelineZoom'] as num?)?.toDouble(),
       trimStartMs: (json['trimStartMs'] as num?)?.toInt(),
       trimEndMs: (json['trimEndMs'] as num?)?.toInt(),
       // Projects saved before parts existed have no 'segments' key:
@@ -2106,6 +2108,13 @@ class Project {
   /// so older projects load unchanged.
   String? thumbnailPath;
 
+  /// The timeline zoom for this project (Phase 5), in pixels
+  /// per second of edit. Null means "fit the whole edit in the
+  /// lane width" — the historical behaviour, and what older
+  /// projects load as. A view setting, not an edit: it persists
+  /// with the project but is not part of undo history.
+  double? timelineZoom;
+
   /// The persisted trim range (M2 slice 2), as millisecond offsets into
   /// the source video. Both null means "no trim" (the full clip); the
   /// editor only stores a range once the user actually narrows it.
@@ -2245,6 +2254,7 @@ class Project {
       'kind': kind,
       'sourceVideoPath': sourceVideoPath,
       if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
+      if (timelineZoom != null) 'timelineZoom': timelineZoom,
       'trimStartMs': trimStartMs,
       'trimEndMs': trimEndMs,
       'segments': segments?.map((ClipSegment s) => s.toJson()).toList(),
