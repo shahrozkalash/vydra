@@ -284,6 +284,15 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
             result(FlutterError(code: "ai_keys_not_supported",
                                 message: "AI keys arrive with the iOS build.",
                                 details: nil))
+        case "licenseLoad", "deviceFingerprint":
+            // Vydra Pass arrives with the iOS build; "no state"
+            // keeps the premium core in its honest unstarted
+            // state, and reads never throw.
+            result(nil)
+        case "licenseSave", "licenseWipe":
+            result(FlutterError(code: "license_not_supported",
+                                message: "Vydra Pass arrives with the iOS build.",
+                                details: nil))
         case "takePendingPlanLink":
             // Simple Door deep links arrive with the iOS build;
             // the Dart side treats nil as "no link", never an

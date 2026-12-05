@@ -13,6 +13,7 @@ import 'package:video_player/video_player.dart';
 
 import 'ai_connect.dart';
 import 'audio_studio.dart';
+import 'premium.dart';
 import 'grade_lut.dart';
 import 'photo_layers.dart';
 import 'project.dart';
@@ -465,6 +466,9 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   @override
   void initState() {
     super.initState();
+    // Vydra Pass (M5): load the entitlement state — the first
+    // launch on this device starts the 15-day trial clock.
+    PremiumController.instance.load();
     _reload();
   }
 
@@ -1431,6 +1435,10 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   void initState() {
     super.initState();
+    // Vydra Pass (M5): the editor re-reads the entitlement
+    // state on its own route in — a second, independent load,
+    // per the shield's scattered-verification design.
+    PremiumController.instance.load();
     _timelinePps = widget.project.timelineZoom;
     _photoDoc = widget.project.photoDoc;
     _prepareAndLoad();

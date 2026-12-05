@@ -18,6 +18,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.AbsoluteSizeSpan
@@ -55,6 +56,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -422,6 +424,13 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             )
             "readAiKey" -> readAiKey(call.argument<String>("provider"), result)
             "deleteAiKey" -> deleteAiKey(call.argument<String>("provider"), result)
+            "licenseLoad" -> licenseLoad(result)
+            "licenseSave" -> licenseSave(call.argument<String>("blob"), result)
+            "licenseWipe" -> {
+                licensePrefs().edit().clear().apply()
+                result.success(null)
+            }
+            "deviceFingerprint" -> result.success(deviceFingerprint())
             "takePendingPlanLink" -> {
                 val link = pendingPlanLink
                 pendingPlanLink = null
@@ -603,6 +612,89 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             aiKeyPrefs().edit().remove("key_$provider").apply()
         }
         result.success(null)
+    }
+
+    // ------------------------------------------------------------------
+    // Vydra Pass license store (M5): the entitlement blob (trial
+    // start, store purchases, card grants) encrypted at rest with
+    // the same Keystore AES/GCM key as the AI keys, in its own
+    // private SharedPreferences file. The plaintext is never
+    // logged. A tampered ciphertext fails GCM decryption and
+    // reads back as "no state" — bit-flipping can destroy the
+    // entitlement record, never forge one.
+    // ------------------------------------------------------------------
+
+    private fun licensePrefs() = appContext.getSharedPreferences(
+        "vydra_license", Context.MODE_PRIVATE
+    )
+
+    private fun licenseSave(
+        blob: String?,
+        result: MethodChannel.Result
+    ) {
+        if (blob.isNullOrBlank()) {
+            result.error(
+                "license_invalid",
+                "A non-empty license blob is required.",
+                null
+            )
+            return
+        }
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, aiSecretKey())
+            val ct = cipher.doFinal(blob.toByteArray(Charsets.UTF_8))
+            val packed =
+                Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
+                    ":" +
+                    Base64.encodeToString(ct, Base64.NO_WRAP)
+            licensePrefs().edit().putString("blob_v1", packed).apply()
+            result.success(null)
+        } catch (e: Exception) {
+            result.error("license_failed", e.message, null)
+        }
+    }
+
+    private fun licenseLoad(result: MethodChannel.Result) {
+        val packed = licensePrefs().getString("blob_v1", null)
+        if (packed == null) {
+            result.success(null)
+            return
+        }
+        try {
+            val parts = packed.split(":")
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                aiSecretKey(),
+                GCMParameterSpec(
+                    128,
+                    Base64.decode(parts[0], Base64.NO_WRAP)
+                )
+            )
+            val plain =
+                cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP))
+            result.success(String(plain, Charsets.UTF_8))
+        } catch (e: Exception) {
+            // Corrupt or tampered entry: wipe it and report "no
+            // state" rather than failing. A forged blob can only
+            // ever cost the entitlement, never create one.
+            licensePrefs().edit().remove("blob_v1").apply()
+            result.success(null)
+        }
+    }
+
+    /** SHA-256 of this device's ANDROID_ID and the app package:
+     *  the value the license blob binds to. Identifies the
+     *  device to the app itself only; never leaves the phone. */
+    private fun deviceFingerprint(): String {
+        val androidId = Settings.Secure.getString(
+            appContext.contentResolver, Settings.Secure.ANDROID_ID
+        ) ?: ""
+        val raw = androidId + "|" + appContext.packageName
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     /** ACTION_SEND chooser carrying plain text — the Simple
