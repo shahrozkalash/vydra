@@ -1886,6 +1886,7 @@ class Project {
     required this.createdAt,
     this.kind = 'video',
     this.sourceVideoPath,
+    this.thumbnailPath,
     this.trimStartMs,
     this.trimEndMs,
     this.segments,
@@ -1959,6 +1960,7 @@ class Project {
       // Projects saved before kinds existed load as video projects.
       kind: json['kind'] as String? ?? 'video',
       sourceVideoPath: json['sourceVideoPath'] as String?,
+      thumbnailPath: json['thumbnailPath'] as String?,
       trimStartMs: (json['trimStartMs'] as num?)?.toInt(),
       trimEndMs: (json['trimEndMs'] as num?)?.toInt(),
       // Projects saved before parts existed have no 'segments' key:
@@ -2098,6 +2100,12 @@ class Project {
   /// or a still image for photo projects), or null.
   String? sourceVideoPath;
 
+  /// The project's chosen thumbnail image (M4 Best Thumbnail),
+  /// a file in the project's media directory. Null means the
+  /// project list shows the plain icon. Written only while set,
+  /// so older projects load unchanged.
+  String? thumbnailPath;
+
   /// The persisted trim range (M2 slice 2), as millisecond offsets into
   /// the source video. Both null means "no trim" (the full clip); the
   /// editor only stores a range once the user actually narrows it.
@@ -2236,6 +2244,7 @@ class Project {
       'createdAt': createdAt.toIso8601String(),
       'kind': kind,
       'sourceVideoPath': sourceVideoPath,
+      if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
       'trimStartMs': trimStartMs,
       'trimEndMs': trimEndMs,
       'segments': segments?.map((ClipSegment s) => s.toJson()).toList(),

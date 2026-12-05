@@ -821,20 +821,49 @@ class _ProjectCard extends StatelessWidget {
       child: ListTile(
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        leading: Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            color: VydraColors.surfaceFrosted,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: VydraColors.border),
-          ),
-          child: Icon(
-            project.isPhoto ? Icons.image_outlined : Icons.movie_outlined,
-            size: 22,
-            color: VydraColors.textSecondary,
-          ),
-        ),
+        leading: project.thumbnailPath != null
+            ? ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.file(
+                  File(project.thumbnailPath!),
+                  width: 44,
+                  height: 44,
+                  fit: BoxFit.cover,
+                  errorBuilder: (BuildContext context, Object error,
+                      StackTrace? stack) {
+                    return Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: VydraColors.surfaceFrosted,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: VydraColors.border),
+                      ),
+                      child: const Icon(
+                        Icons.movie_outlined,
+                        size: 22,
+                        color: VydraColors.textSecondary,
+                      ),
+                    );
+                  },
+                ),
+              )
+            : Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: VydraColors.surfaceFrosted,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: VydraColors.border),
+                ),
+                child: Icon(
+                  project.isPhoto
+                      ? Icons.image_outlined
+                      : Icons.movie_outlined,
+                  size: 22,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
         title: Text(
           project.name,
           style: const TextStyle(
@@ -3455,6 +3484,7 @@ class _EditorScreenState extends State<EditorScreen> {
           : 0;
       p.name = restored.name;
       p.sourceVideoPath = restored.sourceVideoPath;
+      p.thumbnailPath = restored.thumbnailPath;
       p.trimStartMs = restored.trimStartMs;
       p.trimEndMs = restored.trimEndMs;
       p.segments = restored.segments;
@@ -5456,6 +5486,12 @@ class _EditorScreenState extends State<EditorScreen> {
   List<JobRecord> _jobs = <JobRecord>[];
   JobRecord? _activeJob;
   int _jobProgressStamp = 0;
+
+  /// Best Thumbnail (M4 Phase 4): the top scored candidates
+  /// (frame + the clip it came from) and the panel's note.
+  List<({FrameScore score, int clipIndex})> _thumbCandidates =
+      <({FrameScore score, int clipIndex})>[];
+  String? _thumbNote;
   int? _envPointSel;
   String? _blendAKey;
   String? _blendBKey;
@@ -6418,6 +6454,190 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// Samples frames across the whole edit (per-clip counts
+  /// proportional to clip length, ~40 samples in all), scores
+  /// them natively, and keeps the top five as thumbnail
+  /// candidates.
+  Future<void> _findThumbnails() async {
+    if (_planBusy || _clips.isEmpty) return;
+    setState(() {
+      _planBusy = true;
+      _thumbNote = null;
+      _thumbCandidates = <({FrameScore score, int clipIndex})>[];
+    });
+    final int totalMs = _editDurationMs;
+    final List<({FrameScore score, int clipIndex})> found =
+        <({FrameScore score, int clipIndex})>[];
+    String? error;
+    try {
+      for (int ci = 0; ci < _clips.length; ci++) {
+        final EditClip clip = _clips[ci];
+        final int span = clip.effectiveEndMs - clip.effectiveStartMs;
+        if (span <= 0) continue;
+        int count = totalMs > 0
+            ? (40 * clip.editDurationMs / totalMs).round()
+            : 4;
+        if (count < 1) count = 1;
+        if (count > 12) count = 12;
+        final List<int> stamps = <int>[
+          for (int i = 0; i < count; i++)
+            clip.effectiveStartMs +
+                ((i + 0.5) * span / count).round(),
+        ];
+        final List<FrameScore> scores =
+            await MobileVideoFrames.scoreFrames(
+                clip.effectiveSourcePath, stamps);
+        for (final FrameScore s in scores) {
+          if (s.path != null) {
+            found.add((score: s, clipIndex: ci));
+          }
+        }
+      }
+    } on PlatformException catch (e) {
+      error = 'Could not score the frames: ${e.message ?? e.code}';
+    } catch (e) {
+      error = 'Could not score the frames: $e';
+    }
+    found.sort((({FrameScore score, int clipIndex}) a,
+            ({FrameScore score, int clipIndex}) b) =>
+        b.score.score.compareTo(a.score.score));
+    if (!mounted) return;
+    setState(() {
+      _planBusy = false;
+      _thumbCandidates = found.take(5).toList();
+      _thumbNote = error ??
+          (found.isEmpty
+              ? 'No readable frames were found in this edit.'
+              : null);
+    });
+  }
+
+  /// Sets the tapped candidate as the project thumbnail: the
+  /// frame is copied into the project's media directory and the
+  /// change goes through history, so Undo restores the previous
+  /// thumbnail.
+  Future<void> _setThumbnail(
+      ({FrameScore score, int clipIndex}) candidate) async {
+    final String? path = candidate.score.path;
+    if (path == null || _planBusy) return;
+    setState(() {
+      _planBusy = true;
+    });
+    final String stored = await _copyIntoMediaDir(path);
+    _pushHistory();
+    widget.project.thumbnailPath = stored;
+    await widget.store.update(widget.project);
+    if (!mounted) return;
+    setState(() {
+      _planBusy = false;
+      _thumbNote = 'Thumbnail set — it shows on the project list.';
+    });
+    _showSnack(context, 'Project thumbnail set');
+  }
+
+  Future<void> _clearThumbnail() async {
+    if (widget.project.thumbnailPath == null) return;
+    _pushHistory();
+    widget.project.thumbnailPath = null;
+    await widget.store.update(widget.project);
+    if (!mounted) return;
+    setState(() {
+      _thumbNote = 'Thumbnail removed.';
+    });
+  }
+
+  Widget _buildThumbCard() {
+    return _aiCardShell(
+      title: 'Best Thumbnail',
+      icon: Icons.image_search_outlined,
+      children: <Widget>[
+        const Text(
+          'Vydra samples frames across your edit and scores them '
+          'for sharpness and exposure, with a light composition '
+          'heuristic — no face detection, and no promise: these '
+          'are heuristic picks. Tap one to make it the project '
+          'thumbnail.',
+          style: TextStyle(
+              fontSize: 12, color: VydraColors.textSecondary),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: _planBusy ? null : _findThumbnails,
+          icon: const Icon(Icons.auto_awesome_outlined, size: 15),
+          label: const Text('Find the best frames'),
+        ),
+        if (_thumbNote != null) ...<Widget>[
+          const SizedBox(height: 8),
+          Text(
+            _thumbNote!,
+            style: const TextStyle(
+                fontSize: 12, color: VydraColors.textSecondary),
+          ),
+        ],
+        if (_thumbCandidates.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 10),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                for (final ({FrameScore score, int clipIndex}) c
+                    in _thumbCandidates)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: GestureDetector(
+                      onTap: () => _setThumbnail(c),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Image.file(
+                              File(c.score.path!),
+                              width: 104,
+                              height: 72,
+                              fit: BoxFit.cover,
+                              errorBuilder: (BuildContext context,
+                                  Object error, StackTrace? stack) {
+                                return Container(
+                                  width: 104,
+                                  height: 72,
+                                  color: VydraColors.surface,
+                                );
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Clip ${c.clipIndex + 1} · '
+                            '${(c.score.score * 100).round()}%',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: VydraColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        if (widget.project.thumbnailPath != null) ...<Widget>[
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: _clearThumbnail,
+              child: const Text('Remove current thumbnail'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _aiCardShell({
     required String title,
     required IconData icon,
@@ -6468,6 +6688,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildMatchCard();
       case 'jobs':
         return _buildJobsCard();
+      case 'thumb':
+        return _buildThumbCard();
       case 'session':
       default:
         return _buildSessionCard();
@@ -12997,10 +13219,10 @@ class _EditorScreenState extends State<EditorScreen> {
       ];
     }
     if (_tab == 4) {
-      // AI Studio (M4): the door and Match This Edit are real;
-      // Brush Tracker and Object Remover stay placeholder tiles
-      // until the Round 4 brains verify; Best Thumbnail is
-      // wired in Phase 4 of this milestone.
+      // AI Studio (M4): the door, Match This Edit, Best
+      // Thumbnail and Background Jobs are real; Brush Tracker
+      // and Object Remover stay placeholder tiles until the
+      // Round 4 brains verify.
       final List<EditorTool> tools = kEditorTabs[_tab].tools;
       return <Widget>[
         _DockTile(
@@ -13023,7 +13245,13 @@ class _EditorScreenState extends State<EditorScreen> {
         const SizedBox(width: 6),
         _toolTile(tools[3]),
         const SizedBox(width: 6),
-        _toolTile(tools[4]),
+        _DockTile(
+          icon: tools[4].icon,
+          label: tools[4].name,
+          premium: true,
+          selected: _aiPanel == 'thumb',
+          onTap: () => _toggleAiPanel('thumb'),
+        ),
         const SizedBox(width: 6),
         _DockTile(
           icon: Icons.work_outline,

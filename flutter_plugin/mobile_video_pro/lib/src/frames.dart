@@ -1,5 +1,25 @@
 import 'package:flutter/services.dart';
 
+/// One frame's Best Thumbnail score (M4): the combined
+/// heuristic [score] (0..1, comparable within one request), the
+/// raw Laplacian-variance [sharpness], the [exposure] term
+/// (0..1), and the candidate JPEG's [path] (null when the frame
+/// could not be written).
+class FrameScore {
+  const FrameScore({
+    required this.tMs,
+    required this.path,
+    required this.score,
+    required this.sharpness,
+    required this.exposure,
+  });
+  final int tMs;
+  final String? path;
+  final double score;
+  final double sharpness;
+  final double exposure;
+}
+
 /// Still-frame extraction for timeline filmstrips.
 ///
 /// The native side (MediaMetadataRetriever on Android,
@@ -44,5 +64,41 @@ class MobileVideoFrames {
     return raw
         .map((Object? e) => e as String?)
         .toList(growable: false);
+  }
+
+  /// Scores one frame per entry of [timestampsMs] for Best
+  /// Thumbnail (sharpness + exposure + a light composition
+  /// heuristic, natively) and writes each candidate as a JPEG in
+  /// the cache. Returns one [FrameScore] per GRABBED frame —
+  /// frames that could not be grabbed are omitted. Throws a
+  /// [PlatformException] with code `input_missing` when the
+  /// source does not exist. iOS refuses with
+  /// `thumbnail_scoring_not_supported`.
+  static Future<List<FrameScore>> scoreFrames(
+    String sourcePath,
+    List<int> timestampsMs,
+  ) async {
+    if (timestampsMs.isEmpty) return const <FrameScore>[];
+    final Object? raw = await _methods.invokeMethod<Object?>(
+      'scoreFrames',
+      <String, Object?>{
+        'sourcePath': sourcePath,
+        'timestampsMs': timestampsMs,
+      },
+    );
+    if (raw is! List) return const <FrameScore>[];
+    final List<FrameScore> out = <FrameScore>[];
+    for (final Object? entry in raw) {
+      if (entry is! Map) continue;
+      final Map<Object?, Object?> m = entry;
+      out.add(FrameScore(
+        tMs: (m['tMs'] as num?)?.toInt() ?? 0,
+        path: m['path'] as String?,
+        score: (m['score'] as num?)?.toDouble() ?? 0.0,
+        sharpness: (m['sharpness'] as num?)?.toDouble() ?? 0.0,
+        exposure: (m['exposure'] as num?)?.toDouble() ?? 0.0,
+      ));
+    }
+    return out;
   }
 }

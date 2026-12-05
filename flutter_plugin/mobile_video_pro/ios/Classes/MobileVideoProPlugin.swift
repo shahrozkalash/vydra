@@ -217,6 +217,12 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 code: "grade_not_supported",
                 message: "Colour grading is not available in the iOS build.",
                 details: nil))
+        case "scoreFrames":
+            result(FlutterError(
+                code: "thumbnail_scoring_not_supported",
+                message: "Thumbnail scoring is not available in the iOS build.",
+                details: nil
+            ))
         case "extractFrames":
             let args = call.arguments as? [String: Any]
             extractFrames(

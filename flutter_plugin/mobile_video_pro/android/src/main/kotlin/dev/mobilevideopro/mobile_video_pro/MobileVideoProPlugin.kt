@@ -360,6 +360,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 result.success(null)
             }
             "extractFrames" -> extractFrames(call, result)
+            "scoreFrames" -> scoreFrames(call, result)
             "applyLutToImages" -> applyLutToImages(call, result)
             "analyzeImage" -> analyzeImage(call, result)
             "reverseClip" -> reverseClip(call, result)
@@ -2429,6 +2430,210 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             val paths = extractFramesBlocking(sourcePath, timestampsMs, heightPx)
             mainHandler.post { result.success(paths) }
         }.start()
+    }
+
+    /**
+     * Best Thumbnail scoring (M4): for each requested timestamp,
+     * grab the frame, score it, and write it as a JPEG in a
+     * sibling cache dir (frames/<key>_scored — separate from the
+     * filmstrip cache so the two heights never mix).
+     *
+     * The score mirrors the toolbox's best_thumbnail (Laplacian
+     * variance sharpness) plus an exposure term (mean luma near
+     * mid-grey, few clipped pixels) and a light composition
+     * term (gradient energy concentrated in the frame's inner
+     * area rather than its edges) — face-agnostic heuristics,
+     * labelled as such in the app. Sharpness is log-normalised
+     * across the batch before combining, so scores compare
+     * within one request: score = 0.6 sharp + 0.25 exposure +
+     * 0.15 composition, each in 0..1.
+     */
+    private fun scoreFrames(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val timestamps = call.argument<List<Number>>("timestampsMs")
+        if (sourcePath.isNullOrBlank() || !File(sourcePath).exists()) {
+            result.error(
+                "input_missing",
+                "Source file does not exist: $sourcePath",
+                null
+            )
+            return
+        }
+        if (timestamps == null) {
+            result.error(
+                "invalid_arguments",
+                "timestampsMs is required.",
+                null
+            )
+            return
+        }
+        val timestampsMs = timestamps.map { it.toLong() }
+        Thread {
+            val scored = scoreFramesBlocking(sourcePath, timestampsMs)
+            mainHandler.post { result.success(scored) }
+        }.start()
+    }
+
+    private fun scoreFramesBlocking(
+        sourcePath: String,
+        timestampsMs: List<Long>
+    ): List<Map<String, Any?>?> {
+        val sourceFile = File(sourcePath)
+        val sourceKey = Integer.toHexString(sourcePath.hashCode()) +
+            "_" + sourceFile.length() + "_scored"
+        val framesDir = File(File(appContext.cacheDir, "frames"), sourceKey)
+        framesDir.mkdirs()
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(sourcePath)
+        } catch (e: Exception) {
+            try {
+                retriever.release()
+            } catch (ignored: Exception) {
+            }
+            return List(timestampsMs.size) { null }
+        }
+        // First pass: raw measurements per timestamp.
+        data class Raw(
+            val path: String?,
+            val sharp: Double,
+            val exposure: Double,
+            val composition: Double
+        )
+        val raw = ArrayList<Raw?>(timestampsMs.size)
+        try {
+            for (timestampMs in timestampsMs) {
+                val bitmap = try {
+                    retriever.getFrameAtTime(
+                        timestampMs * 1000,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    )
+                } catch (e: Exception) {
+                    null
+                }
+                if (bitmap == null) {
+                    raw.add(null)
+                    continue
+                }
+                val scaled = scaleToHeight(bitmap, 256)
+                val w = scaled.width
+                val h = scaled.height
+                val pixels = IntArray(w * h)
+                scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+                val gray = FloatArray(w * h)
+                var lumaSum = 0.0
+                var clipped = 0
+                for (i in pixels.indices) {
+                    val px = pixels[i]
+                    val lum = 0.299f * ((px shr 16) and 0xFF) +
+                        0.587f * ((px shr 8) and 0xFF) +
+                        0.114f * (px and 0xFF)
+                    gray[i] = lum
+                    lumaSum += lum
+                    if (lum < 8f || lum > 247f) clipped++
+                }
+                val mean = lumaSum / pixels.size
+                val exposure = (1.0 - kotlin.math.abs(mean - 128.0) / 128.0) *
+                    (1.0 - clipped.toDouble() / pixels.size)
+                // Laplacian variance (sharpness).
+                var lapSum = 0.0
+                var lapSq = 0.0
+                var lapCount = 0
+                for (y in 1 until h - 1) {
+                    val row = y * w
+                    for (x in 1 until w - 1) {
+                        val lap = 4 * gray[row + x] -
+                            gray[row + x - 1] - gray[row + x + 1] -
+                            gray[row - w + x] - gray[row + w + x]
+                        lapSum += lap
+                        lapSq += lap * lap
+                        lapCount++
+                    }
+                }
+                val sharp = if (lapCount > 0) {
+                    val m = lapSum / lapCount
+                    lapSq / lapCount - m * m
+                } else {
+                    0.0
+                }
+                // Composition: gradient energy in the inner 60%
+                // rect vs the whole frame.
+                var innerEnergy = 0.0
+                var totalEnergy = 0.0
+                val ix0 = (w * 0.2).toInt()
+                val ix1 = (w * 0.8).toInt()
+                val iy0 = (h * 0.2).toInt()
+                val iy1 = (h * 0.8).toInt()
+                for (y in 1 until h) {
+                    val row = y * w
+                    val prev = (y - 1) * w
+                    for (x in 1 until w) {
+                        val g = kotlin.math.abs(gray[row + x] - gray[row + x - 1]) +
+                            kotlin.math.abs(gray[row + x] - gray[prev + x])
+                        totalEnergy += g
+                        if (x in ix0 until ix1 && y in iy0 until iy1) {
+                            innerEnergy += g
+                        }
+                    }
+                }
+                val composition = if (totalEnergy > 0) {
+                    (innerEnergy / totalEnergy).coerceIn(0.0, 1.0)
+                } else {
+                    0.0
+                }
+                // The candidate JPEG (display height matches the
+                // scoring grab).
+                val outFile = File(framesDir, "$timestampMs.jpg")
+                val written = try {
+                    FileOutputStream(outFile).use { out ->
+                        scaled.compress(
+                            Bitmap.CompressFormat.JPEG, 80, out)
+                    }
+                } catch (e: Exception) {
+                    false
+                }
+                if (scaled !== bitmap) scaled.recycle()
+                bitmap.recycle()
+                raw.add(
+                    Raw(
+                        if (written && outFile.length() > 0) {
+                            outFile.absolutePath
+                        } else {
+                            null
+                        },
+                        sharp, exposure, composition
+                    )
+                )
+            }
+        } finally {
+            try {
+                retriever.release()
+            } catch (ignored: Exception) {
+            }
+        }
+        var maxLog = 0.0
+        for (r in raw) {
+            if (r != null) {
+                val l = kotlin.math.ln(1.0 + kotlin.math.max(0.0, r.sharp))
+                if (l > maxLog) maxLog = l
+            }
+        }
+        return timestampsMs.mapIndexed { index, tMs ->
+            val r = raw[index] ?: return@mapIndexed null
+            val sharpNorm = if (maxLog > 0) {
+                kotlin.math.ln(1.0 + kotlin.math.max(0.0, r.sharp)) / maxLog
+            } else {
+                0.0
+            }
+            mapOf<String, Any?>(
+                "tMs" to tMs,
+                "path" to r.path,
+                "score" to 0.6 * sharpNorm + 0.25 * r.exposure +
+                    0.15 * r.composition,
+                "sharpness" to r.sharp,
+                "exposure" to r.exposure
+            )
+        }
     }
 
     private fun extractFramesBlocking(
