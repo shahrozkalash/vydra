@@ -379,6 +379,27 @@ class AudioSettings {
   }
 }
 
+/// One boundary in a V1 clip's A1 audio segmentation: the
+/// segment ENDING at [endMs] (milliseconds into the clip's
+/// source span, 0-based) carries the [muted] flag. Segments are
+/// the clip's [EditClip.audioSegs] list in order; the last
+/// segment runs to the end of the span. A1 is a first-class
+/// audio lane: it can be split, muted and separated WITHOUT
+/// cutting the picture — the segmentation lives on the clip's
+/// audio only, is baked into the clip's audio render for
+/// export (the native pass zeroes the muted ranges), and is
+/// approximated live in the preview by gating the main
+/// player's volume inside a muted segment.
+class AudioSeg {
+  const AudioSeg({required this.endMs, this.muted = false});
+
+  /// Span-local end of this segment (exclusive).
+  final int endMs;
+
+  /// True silences this segment's sound (the picture plays on).
+  final bool muted;
+}
+
 /// One clip on the V1 timeline (multi-clip round): the half-open
 /// range [startMs, endMs) of its OWN source file. A project's V1
 /// track is a list of these, played back to back in order — the
@@ -402,6 +423,7 @@ class EditClip {
     this.audioRenderPath,
     this.audioRenderKind,
     this.audioRenderSignature,
+    this.audioSegs = const <AudioSeg>[],
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -438,6 +460,17 @@ class EditClip {
       audioRenderPath: json['audioRenderPath'] as String?,
       audioRenderKind: json['audioRenderKind'] as String?,
       audioRenderSignature: json['audioRenderSignature'] as String?,
+      // Projects saved before A1 audio segments existed have
+      // no 'audioSegs' key: one segment, the whole clip, with
+      // sound — exactly the old behaviour.
+      audioSegs: <AudioSeg>[
+        for (final dynamic raw in (json['audioSegs'] as List?) ?? const <dynamic>[])
+          if (raw is Map)
+            AudioSeg(
+              endMs: (raw['e'] as num?)?.toInt() ?? 0,
+              muted: raw['m'] as bool? ?? false,
+            ),
+      ],
     );
   }
 
@@ -549,7 +582,66 @@ class EditClip {
   /// The full cache/dirty key for this clip's audio render: the
   /// settings signature plus the project normalize flag.
   String audioRenderKey(bool normalizeAudio) =>
-      '${audio.signature}|norm=$normalizeAudio';
+      '${audio.signature}|norm=$normalizeAudio|segs=$audioSegsSignature';
+
+  /// The A1 audio segmentation of this clip (see [AudioSeg]):
+  /// boundaries inside the clip's source span, each with its
+  /// own mute. Empty = one segment (the whole clip) — the
+  /// pre-segments behaviour. The VIDEO is never segmented:
+  /// splitting A1 cuts the sound only, the picture plays
+  /// through.
+  final List<AudioSeg> audioSegs;
+
+  bool get hasAudioSegs => audioSegs.isNotEmpty;
+
+  /// True when any segment is muted — the state that forces an
+  /// audio render before export (the mutes bake into it) and
+  /// the live mute in the preview.
+  bool get hasAudioSegMutes => audioSegs.any((AudioSeg s) => s.muted);
+
+  /// The segments resolved over the clip's source span
+  /// [0, durationMs): contiguous, in order, each with its
+  /// span-local start/end and mute. A stored end at or past
+  /// the span end simply closes the last segment.
+  List<({int startMs, int endMs, bool muted})> resolvedAudioSegs() {
+    final List<({int startMs, int endMs, bool muted})> out =
+        <({int startMs, int endMs, bool muted})>[];
+    int cursor = 0;
+    for (final AudioSeg s in audioSegs) {
+      final int end = s.endMs.clamp(cursor, durationMs).toInt();
+      if (end > cursor) {
+        out.add((startMs: cursor, endMs: end, muted: s.muted));
+        cursor = end;
+      }
+      if (cursor >= durationMs) break;
+    }
+    if (cursor < durationMs) {
+      out.add((startMs: cursor, endMs: durationMs, muted: false));
+    }
+    if (out.isEmpty) {
+      out.add((startMs: 0, endMs: durationMs, muted: false));
+    }
+    return out;
+  }
+
+  /// Whether the segment covering span-local [spanMs] is muted.
+  bool audioSegMutedAt(int spanMs) {
+    for (final ({int startMs, int endMs, bool muted}) s
+        in resolvedAudioSegs()) {
+      if (spanMs >= s.startMs && spanMs < s.endMs) return s.muted;
+    }
+    return false;
+  }
+
+  /// A stable signature of the segmentation, part of the
+  /// audio render key: any boundary or mute change dirties
+  /// the render, so exports re-bake the segment mutes.
+  String get audioSegsSignature {
+    if (audioSegs.isEmpty) return '-';
+    return audioSegs
+        .map((AudioSeg s) => '${s.endMs}${s.muted ? 'm' : ''}')
+        .join(',');
+  }
 
   bool get isReversed => reversedPath != null;
   bool get hasPreRender => preRenderPath != null;
@@ -611,6 +703,7 @@ class EditClip {
     String? audioRenderPath,
     String? audioRenderKind,
     String? audioRenderSignature,
+    List<AudioSeg>? audioSegs,
     bool clearReversedPath = false,
     bool clearPreRender = false,
     bool clearGrade = false,
@@ -648,6 +741,7 @@ class EditClip {
       audioRenderSignature: clearAudioRender
           ? null
           : (audioRenderSignature ?? this.audioRenderSignature),
+      audioSegs: audioSegs ?? this.audioSegs,
     );
   }
 
@@ -689,6 +783,17 @@ class EditClip {
   Map<String, dynamic> audioJsonExtras() {
     final Map<String, dynamic> m = <String, dynamic>{};
     audio.writeTo(m);
+    // The A1 segmentation: written only while the clip carries
+    // boundaries, so untouched clips keep their old shape.
+    if (audioSegs.isNotEmpty) {
+      m['audioSegs'] = <Map<String, dynamic>>[
+        for (final AudioSeg s in audioSegs)
+          <String, dynamic>{
+            'e': s.endMs,
+            if (s.muted) 'm': true,
+          },
+      ];
+    }
     if (audioRenderPath != null) {
       m['audioRenderPath'] = audioRenderPath;
       if (audioRenderKind != null) m['audioRenderKind'] = audioRenderKind;

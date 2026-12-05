@@ -2465,6 +2465,29 @@ class _EditorScreenState extends State<EditorScreen> {
   /// index in that track's clip list.
   ({bool video, int track, int index})? _selectedOverlay;
 
+  /// The A1 audio-segment selection: (clip index, segment index
+  /// into the clip's resolvedAudioSegs). A1 is a first-class
+  /// AUDIO lane — selecting here targets the clip's SOUND only:
+  /// split/delete/mute act on the audio segment, never the
+  /// picture. Distinct from [_selectedClip] (the V1 part) and
+  /// [_selectedOverlay] (extra-track entries); selecting any
+  /// one clears the others. Always read it through
+  /// [_validA1Sel] — edits can stale the indices.
+  ({int clip, int seg})? _a1Sel;
+
+  /// [_a1Sel], validated against the current clips and their
+  /// segmentations; null when stale or unset.
+  ({int clip, int seg})? get _validA1Sel {
+    final ({int clip, int seg})? sel = _a1Sel;
+    if (sel == null) return null;
+    if (sel.clip < 0 || sel.clip >= _clips.length) return null;
+    if (sel.seg < 0 ||
+        sel.seg >= _clips[sel.clip].resolvedAudioSegs().length) {
+      return null;
+    }
+    return sel;
+  }
+
   /// Probed source durations (path → milliseconds) and frame sizes
   /// for every source the editor has loaded or probed this
   /// session. Trim clamping and Reset need a clip's FULL source
@@ -3920,6 +3943,24 @@ class _EditorScreenState extends State<EditorScreen> {
         _clips[_currentClipIndex].muted) {
       return 0.0;
     }
+    // A1 segments: a muted segment silences its own span of
+    // the current clip. Live approximation — the main player's
+    // volume drops while the playhead is inside the segment
+    // (position-tick precision); the export render zeroes the
+    // range exactly. A clean audio render already carries the
+    // mutes, and this check agrees with it.
+    if (_currentClipIndex >= 0 &&
+        _currentClipIndex < _clips.length &&
+        _controller != null) {
+      final EditClip clip = _clips[_currentClipIndex];
+      if (clip.hasAudioSegMutes) {
+        final int spanMs = (_controller!.value.position.inMilliseconds -
+                clip.effectiveStartMs)
+            .clamp(0, clip.durationMs)
+            .toInt();
+        if (clip.audioSegMutedAt(spanMs)) return 0.0;
+      }
+    }
     // Unrendered/dirty audio settings approximate live: the
     // clip's gain at the playhead (clamped to full volume —
     // gains above 1.0 preview at 1.0; export renders the true
@@ -4064,6 +4105,11 @@ class _EditorScreenState extends State<EditorScreen> {
           i == targetIndex
               ? target.copyWith(
                   startMs: clamped.round(),
+                  // A1 segments are span-relative: a start
+                  // trim shifts the span, so the segmentation
+                  // is cleared rather than silently misaligned
+                  // (the same honesty as the render clears).
+                  audioSegs: const <AudioSeg>[],
                   clearReversedPath: true,
                   clearPreRender: true,
                   clearAudioRender: true,
@@ -4121,6 +4167,9 @@ class _EditorScreenState extends State<EditorScreen> {
           i == targetIndex
               ? target.copyWith(
                   endMs: clamped.round(),
+                  // An end trim can only shorten the span: the
+                  // resolver clamps segment ends to it, so the
+                  // segmentation stays aligned (no clear here).
                   clearReversedPath: true,
                   clearPreRender: true,
                   clearAudioRender: true,
@@ -5440,6 +5489,15 @@ class _EditorScreenState extends State<EditorScreen> {
   /// preview is showing), so that is the clip that splits; both
   /// halves must stay at least [_minSegmentMs] long.
   void _splitAtPlayhead() {
+    // With an A1 audio segment selected, Split means the
+    // AUDIO split — the video is not cut (see
+    // _splitAudioSegAtPlayhead). With a V1 clip selected the
+    // linked behaviour below stands: picture and sound split
+    // together.
+    if (_validA1Sel != null) {
+      _splitAudioSegAtPlayhead();
+      return;
+    }
     if (widget.project.isPhoto ||
         !_videoReady ||
         _videoMissing ||
@@ -5487,6 +5545,26 @@ class _EditorScreenState extends State<EditorScreen> {
     if (positionMs > clip.startMs + _minSegmentMs &&
         positionMs < clip.endMs - _minSegmentMs) {
       VydraHaptics.action();
+      // The A1 segmentation divides with the clip: boundaries
+      // before the cut stay with the first half; the segment
+      // the cut lands in divides; later boundaries re-base
+      // onto the second half. (A linked split — an AUDIO-only
+      // split never reaches here; see _splitAudioSegAtPlayhead.)
+      final int cutSpan = positionMs - clip.startMs;
+      final List<({int startMs, int endMs, bool muted})> resolved =
+          clip.resolvedAudioSegs();
+      final List<AudioSeg> leftSegs = <AudioSeg>[
+        for (final ({int startMs, int endMs, bool muted}) s in resolved)
+          if (s.endMs <= cutSpan)
+            AudioSeg(endMs: s.endMs, muted: s.muted)
+          else if (s.startMs < cutSpan)
+            AudioSeg(endMs: cutSpan, muted: s.muted),
+      ];
+      final List<AudioSeg> rightSegs = <AudioSeg>[
+        for (final ({int startMs, int endMs, bool muted}) s in resolved)
+          if (s.endMs > cutSpan)
+            AudioSeg(endMs: s.endMs - cutSpan, muted: s.muted),
+      ];
       setState(() {
         _clips = <EditClip>[
           ..._clips.sublist(0, _currentClipIndex),
@@ -5494,6 +5572,7 @@ class _EditorScreenState extends State<EditorScreen> {
             sourcePath: clip.sourcePath,
             startMs: clip.startMs,
             endMs: positionMs,
+            audioSegs: leftSegs,
             // Both halves keep the clip's rate: a split divides
             // the source range, not the speed. They keep its
             // per-part mute too — both halves are the same part.
@@ -5519,6 +5598,7 @@ class _EditorScreenState extends State<EditorScreen> {
             sourcePath: clip.sourcePath,
             startMs: positionMs,
             endMs: clip.endMs,
+            audioSegs: rightSegs,
             speed: clip.speed,
             muted: clip.muted,
             audio: clip.audio.copyWith(
@@ -7187,6 +7267,26 @@ class _EditorScreenState extends State<EditorScreen> {
   Offset? _lastStageFocal;
   int _lastStageTapStamp = 0;
   Offset _lastStageTapPos = Offset.zero;
+
+  /// Stage gesture tracking (raw-pointer, see _withStageZoom):
+  /// the live pointers on the stage by id, the last pinch
+  /// distance, and the one-finger pan arming state. The stage
+  /// zoom/pan is driven from the raw Listener — NOT a scale
+  /// recognizer — so it can never out-compete an overlay's
+  /// drag in the gesture arena (the "text stuck at centre"
+  /// bug: the old ScaleGestureRecognizer claimed one-finger
+  /// drags that started on overlays, and at fit zoom its pan
+  /// was a no-op, so the drag felt dead).
+  final Map<int, Offset> _stagePointers = <int, Offset>{};
+  double _stagePinchDist = 0.0;
+  double _stagePanTravel = 0.0;
+  bool _stagePanArmed = false;
+
+  /// True while a stage overlay (text / image) is mid-drag:
+  /// the overlay claimed the gesture, so the stage's own
+  /// one-finger pan stands down for the rest of that pointer
+  /// sequence. Set by the overlays' pan callbacks.
+  bool _overlayDragActive = false;
   int? _envPointSel;
   String? _blendAKey;
   String? _blendBKey;
@@ -10099,6 +10199,10 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   int get _audioClipTarget {
+    // An A1 segment selection targets its clip's sound in the
+    // Audio tab too — the segment IS an audio selection.
+    final ({int clip, int seg})? a1 = _validA1Sel;
+    if (a1 != null) return a1.clip;
     final int? selected = _validSelectedClip;
     if (selected != null) return selected;
     if (_currentClipIndex >= 0 && _currentClipIndex < _clips.length) {
@@ -10212,11 +10316,29 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// Builds the native spec for a clip/entry's settings.
-  AudioProcessSpec _specFor(AudioSettings s, {bool voice = false}) {
+  AudioProcessSpec _specFor(
+    AudioSettings s, {
+    bool voice = false,
+    List<({int startMs, int endMs, bool muted})>? audioSegs,
+  }) {
     return AudioProcessSpec(
       volume: s.volume,
       fadeInMs: s.fadeInMs,
       fadeOutMs: s.fadeOutMs,
+      // A1 segment mutes (CLIP renders only — entries pass no
+      // segments): the muted ranges of the clip's resolved
+      // segmentation, in the render's own span clock, baked
+      // exactly by the native pass.
+      muteRanges: <Map<String, Object?>>[
+        if (audioSegs != null)
+          for (final ({int startMs, int endMs, bool muted}) seg
+              in audioSegs)
+            if (seg.muted)
+              <String, Object?>{
+                'startMs': seg.startMs,
+                'endMs': seg.endMs,
+              },
+      ],
       envelope: <Map<String, Object?>>[
         for (final EnvelopePoint pt in s.envelope)
           <String, Object?>{'t': pt.tMs, 'db': pt.db},
@@ -10293,7 +10415,11 @@ class _EditorScreenState extends State<EditorScreen> {
           endMs: (clip.preRenderPath != null || clip.reversedPath != null)
               ? clip.durationMs
               : clip.endMs,
-          spec: _specFor(clip.audio, voice: voice),
+          spec: _specFor(
+            clip.audio,
+            voice: voice,
+            audioSegs: clip.resolvedAudioSegs(),
+          ),
           keepVideo: true,
           operationId: 'audio-${DateTime.now().microsecondsSinceEpoch}',
         );
@@ -10361,7 +10487,13 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool norm = widget.project.normalizeAudio;
     for (int i = 0; i < _clips.length; i++) {
       final EditClip clip = _clips[i];
-      if (clip.audio.isDefault && !clip.hasAudioRender) continue;
+      // A clip whose only audio state is A1 segment mutes
+      // still needs its render — the mutes live there.
+      if (clip.audio.isDefault &&
+          !clip.hasAudioRender &&
+          !clip.hasAudioSegMutes) {
+        continue;
+      }
       if (clip.hasAudioRender && !clip.audioRenderDirty(norm)) continue;
       final AudioRenderResult r = await processAudioClip(
         sourcePath: clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath,
@@ -10375,7 +10507,10 @@ class _EditorScreenState extends State<EditorScreen> {
             : (clip.preRenderPath != null || clip.reversedPath != null
                 ? clip.durationMs
                 : clip.endMs),
-        spec: _specFor(clip.audio),
+        spec: _specFor(
+          clip.audio,
+          audioSegs: clip.resolvedAudioSegs(),
+        ),
         keepVideo: true,
         operationId: 'export-audio-$i',
       );
@@ -10576,11 +10711,322 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
+  // ---- A1 audio segments + Separate audio ----
+
+  /// Splits the selected A1 AUDIO segment at the playhead: a
+  /// boundary lands in the clip's audio segmentation and
+  /// NOTHING else changes — the picture is not cut, playback
+  /// stays continuous, the video clip list is untouched. The
+  /// selection lands on the new segment starting at the split.
+  void _splitAudioSegAtPlayhead() {
+    final ({int clip, int seg})? sel = _validA1Sel;
+    final VideoPlayerController? c = _controller;
+    if (sel == null || c == null || !c.value.isInitialized) return;
+    final EditClip clip = _clips[sel.clip];
+    final int editMs = _editPositionMs(c.value.position.inMilliseconds);
+    final int localEditMs = editMs - _clipStartOffset(sel.clip);
+    if (localEditMs < 0 || localEditMs > clip.editDurationMs) {
+      _showSnack(context, 'The playhead is not over that clip');
+      return;
+    }
+    final double rate = clip.speed > 0 ? clip.speed : 1.0;
+    final int spanMs = (localEditMs * rate).round();
+    final List<({int startMs, int endMs, bool muted})> segs =
+        clip.resolvedAudioSegs();
+    if (sel.seg >= segs.length) return;
+    final ({int startMs, int endMs, bool muted}) seg = segs[sel.seg];
+    if (spanMs <= seg.startMs + _minSegmentMs ||
+        spanMs >= seg.endMs - _minSegmentMs) {
+      _showSnack(
+        context,
+        'Playhead must sit inside the audio part, away from '
+        'its edges, to split it',
+      );
+      return;
+    }
+    VydraHaptics.action();
+    final List<AudioSeg> next = <AudioSeg>[
+      for (int i = 0; i < segs.length; i++)
+        if (i == sel.seg) ...<AudioSeg>[
+          AudioSeg(endMs: spanMs, muted: segs[i].muted),
+          AudioSeg(endMs: segs[i].endMs, muted: segs[i].muted),
+        ] else
+          AudioSeg(endMs: segs[i].endMs, muted: segs[i].muted),
+    ];
+    // Stored form drops a trailing end at the span end (the
+    // resolver closes the last segment itself).
+    if (next.isNotEmpty && next.last.endMs >= clip.durationMs) {
+      next.removeLast();
+      if (segs.last.muted) {
+        next.add(AudioSeg(endMs: clip.durationMs, muted: true));
+      }
+    }
+    setState(() {
+      _clips = <EditClip>[
+        for (int i = 0; i < _clips.length; i++)
+          i == sel.clip
+              ? _clips[i].copyWith(
+                  audioSegs: next,
+                  clearAudioRender: true,
+                )
+              : _clips[i],
+      ];
+      _a1Sel = (clip: sel.clip, seg: sel.seg + 1);
+    });
+    _persistClips();
+  }
+
+  /// Writes a new segmentation (or whole-clip mute state) for
+  /// one clip and persists it as ONE undo step.
+  void _setClipAudioSegs(int clipIndex, List<AudioSeg> segs) {
+    setState(() {
+      _clips = <EditClip>[
+        for (int i = 0; i < _clips.length; i++)
+          i == clipIndex
+              ? _clips[i].copyWith(
+                  audioSegs: segs,
+                  clearAudioRender: true,
+                )
+              : _clips[i],
+      ];
+    });
+    _persistClips();
+    _applyMainVolume();
+  }
+
+  /// The selected segment's stored-form list with [index]'s
+  /// mute flag set to [muted].
+  List<AudioSeg> _segsWithMute(EditClip clip, int index, bool muted) {
+    final List<({int startMs, int endMs, bool muted})> segs =
+        clip.resolvedAudioSegs();
+    final List<AudioSeg> next = <AudioSeg>[
+      for (int i = 0; i < segs.length; i++)
+        AudioSeg(endMs: segs[i].endMs, muted: i == index ? muted : segs[i].muted),
+    ];
+    if (next.isNotEmpty && next.last.endMs >= clip.durationMs) {
+      final bool lastMuted = next.last.muted;
+      next.removeLast();
+      if (lastMuted) {
+        next.add(AudioSeg(endMs: clip.durationMs, muted: true));
+      }
+    }
+    return next;
+  }
+
+  /// Per-part mute for the selected A1 segment: silences (or
+  /// restores) just that stretch of sound; the picture and the
+  /// rest of the clip keep playing.
+  void _toggleSelectedAudioSegMuted() {
+    final ({int clip, int seg})? sel = _validA1Sel;
+    if (sel == null) return;
+    final EditClip clip = _clips[sel.clip];
+    final List<({int startMs, int endMs, bool muted})> segs =
+        clip.resolvedAudioSegs();
+    _setClipAudioSegs(
+      sel.clip,
+      _segsWithMute(clip, sel.seg, !segs[sel.seg].muted),
+    );
+  }
+
+  /// Delete for the selected A1 segment: its sound is removed
+  /// (the segment goes silent) — the picture keeps playing
+  /// and the timing holds, so nothing after it shifts. This
+  /// is the only honest "delete" for a welded lane; the snack
+  /// says exactly that.
+  void _silenceSelectedAudioSeg() {
+    final ({int clip, int seg})? sel = _validA1Sel;
+    if (sel == null) return;
+    final EditClip clip = _clips[sel.clip];
+    _setClipAudioSegs(sel.clip, _segsWithMute(clip, sel.seg, true));
+    _showSnack(
+      context,
+      'Sound removed for that part — the picture keeps '
+      'playing, so nothing shifts out of sync',
+    );
+  }
+
+  /// Separate audio: detaches the selected V1 clip's sound —
+  /// or the selected A1 segment's sound — into an entry on the
+  /// first A-track with room (creating A2 when there is none),
+  /// sample-aligned at the same edit position, and mutes the
+  /// welded original so nothing doubles. ONE undo step (a
+  /// single combined persist below). The detached entry is
+  /// left selected, ready to split/move/edit like any entry.
+  ///
+  /// Export identity (speed 1×): before, the composition's
+  /// main sequence carried this clip unmuted from its effective
+  /// source over its span; after, the main item is per-part
+  /// muted (audio removed) and the A-track sequence carries
+  /// THE SAME effective file over THE SAME source range at
+  /// THE SAME edit offset — the mix sums to the same sound.
+  /// A clean audio render stays the source (settings already
+  /// baked; the entry takes neutral settings); a dirty or
+  /// unrendered one is NOT reused — the entry reads the raw
+  /// source and carries the clip's settings, rendered by the
+  /// entry render path before export, so nothing double-applies.
+  Future<void> _separateAudio() async {
+    final ({int clip, int seg})? a1 = _validA1Sel;
+    final int? clipIndex = a1?.clip ?? _validSelectedClip;
+    if (clipIndex == null || clipIndex < 0 || clipIndex >= _clips.length) {
+      _showSnack(context, 'Select a clip or an audio part first');
+      return;
+    }
+    final EditClip clip = _clips[clipIndex];
+    if (clip.isReversed && clip.reversedNoAudio) {
+      _showSnack(
+        context,
+        'This clip\'s reversed copy has no sound to separate',
+      );
+      return;
+    }
+    if (clip.speed != 1.0) {
+      _showSnack(
+        context,
+        'Separate audio needs normal speed — this clip plays '
+        'at ${clip.speed}×. Set it to 1× first, or split and '
+        'mute its sound right on A1 instead',
+      );
+      return;
+    }
+    // The range being detached, in span coordinates: the whole
+    // clip, or the selected segment.
+    int segStart = 0;
+    int segEnd = clip.durationMs;
+    if (a1 != null) {
+      final List<({int startMs, int endMs, bool muted})> segs =
+          clip.resolvedAudioSegs();
+      segStart = segs[a1.seg].startMs;
+      segEnd = segs[a1.seg].endMs;
+    }
+    final bool norm = widget.project.normalizeAudio;
+    final bool cleanRender =
+        clip.hasAudioRender && !clip.audioRenderDirty(norm);
+    final String entrySource;
+    final int entrySourceIn;
+    final AudioSettings entryAudio;
+    if (cleanRender) {
+      entrySource = clip.effectiveSourcePath;
+      entrySourceIn = clip.effectiveStartMs + segStart;
+      entryAudio = const AudioSettings();
+    } else {
+      entrySource = clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath;
+      final int baseIn = (clip.preRenderPath != null || clip.reversedPath != null)
+          ? 0
+          : clip.startMs;
+      entrySourceIn = baseIn + segStart;
+      entryAudio = a1 == null
+          ? clip.audio
+          : clip.audio.copyWith(
+              envelope: const <EnvelopePoint>[],
+              clearBeatPump: true,
+              fadeInMs: 0,
+              fadeOutMs: 0,
+            );
+    }
+    final int startOffset = _clipStartOffset(clipIndex) + segStart;
+    final int duration = segEnd - segStart;
+    final OverlayClip entry = OverlayClip(
+      sourcePath: entrySource,
+      startOffsetMs: startOffset,
+      durationMs: duration,
+      sourceInMs: entrySourceIn,
+      audio: entryAudio,
+    );
+    // First A-track whose entries leave the range free; a new
+    // track (A2 when there are none) when every track is busy
+    // there.
+    int targetTrack = -1;
+    for (int t = 0; t < _aTracks.length; t++) {
+      final bool overlaps = _aTracks[t].any(
+        (OverlayClip e) =>
+            startOffset < e.endOffsetMs &&
+            e.startOffsetMs < startOffset + duration,
+      );
+      if (!overlaps) {
+        targetTrack = t;
+        break;
+      }
+    }
+    _pushHistory();
+    setState(() {
+      if (targetTrack < 0) {
+        targetTrack = _aTracks.length;
+        _aTracks = <List<OverlayClip>>[
+          ..._aTracks,
+          <OverlayClip>[],
+        ];
+        _aTrackMuted = <bool>[..._aTrackMuted, false];
+        _aPlayers = <_TrackPlayer>[..._aPlayers, _TrackPlayer()];
+      }
+      final List<OverlayClip> track = <OverlayClip>[
+        ..._aTracks[targetTrack],
+        entry,
+      ]..sort(
+          (OverlayClip a, OverlayClip b) =>
+              a.startOffsetMs.compareTo(b.startOffsetMs),
+        );
+      _aTracks = <List<OverlayClip>>[
+        for (int t = 0; t < _aTracks.length; t++)
+          t == targetTrack ? track : _aTracks[t],
+      ];
+      // Silence the welded original: whole-clip mute, or just
+      // the detached segment's mute.
+      if (a1 == null) {
+        _clips = <EditClip>[
+          for (int i = 0; i < _clips.length; i++)
+            i == clipIndex ? _clips[i].copyWith(muted: true) : _clips[i],
+        ];
+      } else {
+        _clips = <EditClip>[
+          for (int i = 0; i < _clips.length; i++)
+            i == clipIndex
+                ? _clips[i].copyWith(
+                    audioSegs: _segsWithMute(clip, a1.seg, true),
+                    clearAudioRender: true,
+                  )
+                : _clips[i],
+        ];
+      }
+      _selectedOverlay =
+          (video: false, track: targetTrack, index: track.indexOf(entry));
+      _selectedClip = null;
+      _a1Sel = null;
+    });
+    // ONE combined persist for the single undo step (history
+    // was pushed above, before any mutation).
+    widget.project.clips = List<EditClip>.of(_clips);
+    widget.project.segments = null;
+    widget.project.trimStartMs = null;
+    widget.project.trimEndMs = null;
+    widget.project.aTracks = _aTracks
+        .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
+        .toList();
+    widget.project.aTrackMuted = List<bool>.of(_aTrackMuted);
+    widget.project.hasA2 = _aTracks.isNotEmpty;
+    widget.project.a2Clips =
+        _aTracks.isEmpty ? null : List<OverlayClip>.of(_aTracks.first);
+    await widget.store.update(widget.project);
+    _applyMainVolume();
+    _syncOverlayPlayers();
+    if (!mounted) return;
+    _showSnack(
+      context,
+      'Audio separated onto ${_audioTrackLabel(targetTrack)} — '
+      'the clip\'s own sound is muted so nothing doubles',
+    );
+  }
+
   // ---- Audio split ----
 
   /// Splits the targeted A-track entry at the playhead; with a
   /// V1 clip targeted it runs the V1 split (A1 splits with V1).
   void _audioSplit() {
+    // An A1 segment selection splits the AUDIO only — the
+    // picture is never cut by an audio split.
+    if (_validA1Sel != null) {
+      _splitAudioSegAtPlayhead();
+      return;
+    }
     final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
     if (e == null) {
       _splitAtPlayhead();
@@ -12180,6 +12626,32 @@ class _EditorScreenState extends State<EditorScreen> {
     if (persist) _persistTexts();
   }
 
+  /// One nudge-pad button (Text panel Position row): a small
+  /// glass arrow that moves the selected text a step.
+  Widget _nudgeButton(IconData icon, String tooltip, VoidCallback onTap) {
+    return IconButton(
+      icon: Icon(icon, size: 18),
+      tooltip: tooltip,
+      onPressed: onTap,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      visualDensity: VisualDensity.compact,
+      color: VydraColors.textSecondary,
+    );
+  }
+
+  /// Moves [item] by (dx, dy) frame fractions, clamped to the
+  /// frame — the nudge pad's step (the stage drag's fallback).
+  void _nudgeText(TextItem item, double dx, double dy) {
+    _updateText(
+      item.id,
+      (TextItem t) => t.copyWith(
+        x: (t.x + dx).clamp(0.0, 1.0).toDouble(),
+        y: (t.y + dy).clamp(0.0, 1.0).toDouble(),
+      ),
+    );
+  }
+
   void _deleteSelectedText() {
     final TextItem? selected = _selectedText;
     if (selected == null) return;
@@ -12307,6 +12779,82 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
             ),
+            // Position: the nudge pad — precision placement
+            // that works even when a stage drag is missed.
+            // Each tap moves the text 2% of the frame; the
+            // centre button puts it back in the middle.
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const SizedBox(
+                  width: 52,
+                  child: Padding(
+                    padding: EdgeInsets.only(top: 8),
+                    child: Text(
+                      'Position',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: VydraColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    _nudgeButton(
+                      Icons.keyboard_arrow_up,
+                      'Nudge up',
+                      () => _nudgeText(selected, 0, -0.02),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        _nudgeButton(
+                          Icons.keyboard_arrow_left,
+                          'Nudge left',
+                          () => _nudgeText(selected, -0.02, 0),
+                        ),
+                        _nudgeButton(
+                          Icons.my_location,
+                          'Back to centre',
+                          () => _updateText(
+                            selected.id,
+                            (TextItem t) =>
+                                t.copyWith(x: 0.5, y: 0.5),
+                          ),
+                        ),
+                        _nudgeButton(
+                          Icons.keyboard_arrow_right,
+                          'Nudge right',
+                          () => _nudgeText(selected, 0.02, 0),
+                        ),
+                      ],
+                    ),
+                    _nudgeButton(
+                      Icons.keyboard_arrow_down,
+                      'Nudge down',
+                      () => _nudgeText(selected, 0, 0.02),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(top: 8),
+                    child: Text(
+                      'Tip: drag the text on the video to place '
+                      'it — or nudge it here.',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: VydraColors.textTertiary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
             Row(
               children: <Widget>[
                 const SizedBox(
@@ -15078,10 +15626,75 @@ class _EditorScreenState extends State<EditorScreen> {
     _seekToEditMs((fraction.clamp(0.0, 1.0) * _editDurationMs).round());
   }
 
-  /// A1 lane tap-up: seek, then — when zoomed — bring the
-  /// tapped point into view if it landed outside the window.
-  void _onAudioLaneTapUp(double fraction) {
+  /// A1 lane tap (drag start): A1 is the AUDIO lane — the tap
+  /// selects the audio SEGMENT under the finger (never a dead
+  /// tap, and never the V1 clip: the picture's selection lives
+  /// on the V1 lane) and seeks. The action row and the Audio
+  /// tab then target that segment's sound.
+  void _onA1LaneTap(double fraction) {
+    if (_timelinePinching) return;
+    if (!_previewingExport && _editDurationMs > 0) {
+      final int editMs =
+          (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
+      final int? clipIndex = _clipIndexAtEditMs(editMs);
+      if (clipIndex != null) {
+        final EditClip clip = _clips[clipIndex];
+        final int spanMs = ((editMs - _clipStartOffset(clipIndex)) *
+                (clip.speed > 0 ? clip.speed : 1.0))
+            .round()
+            .clamp(0, clip.durationMs)
+            .toInt();
+        final List<({int startMs, int endMs, bool muted})> segs =
+            clip.resolvedAudioSegs();
+        int found = segs.length - 1;
+        for (int i = 0; i < segs.length; i++) {
+          if (spanMs >= segs[i].startMs && spanMs < segs[i].endMs) {
+            found = i;
+            break;
+          }
+        }
+        setState(() {
+          _a1Sel = (clip: clipIndex, seg: found);
+          _selectedClip = null;
+          _selectedOverlay = null;
+        });
+      }
+    }
     _seekToFraction(fraction);
+  }
+
+  /// A completed TAP on the A1 lane: tapping the already
+  /// selected segment again deselects it (the V1 lane's rule);
+  /// anything else selects like [_onA1LaneTap].
+  void _onA1LaneTapUp(double fraction) {
+    if (_timelinePinching) return;
+    if (!_previewingExport && _editDurationMs > 0) {
+      final int editMs =
+          (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
+      final int? clipIndex = _clipIndexAtEditMs(editMs);
+      final ({int clip, int seg})? sel = _validA1Sel;
+      if (clipIndex != null && sel != null && sel.clip == clipIndex) {
+        final EditClip clip = _clips[clipIndex];
+        final int spanMs = ((editMs - _clipStartOffset(clipIndex)) *
+                (clip.speed > 0 ? clip.speed : 1.0))
+            .round()
+            .clamp(0, clip.durationMs)
+            .toInt();
+        final List<({int startMs, int endMs, bool muted})> segs =
+            clip.resolvedAudioSegs();
+        if (sel.seg < segs.length &&
+            spanMs >= segs[sel.seg].startMs &&
+            spanMs < segs[sel.seg].endMs) {
+          setState(() {
+            _a1Sel = null;
+          });
+          _seekToFraction(fraction);
+          _ensureFractionVisible(fraction);
+          return;
+        }
+      }
+    }
+    _onA1LaneTap(fraction);
     _ensureFractionVisible(fraction);
   }
 
@@ -15252,21 +15865,33 @@ class _EditorScreenState extends State<EditorScreen> {
 
   // ---------------------------------------------------------------
   // Stage preview zoom (Phase 5): a preview-only transform over
-  // the stage picture. The zoom recognizer sits UNDER the stage
-  // content in the hit path, so the content's own detectors
-  // (overlay drags and pinch-scales, text drags, the mask draw
-  // surface) keep winning their gestures; a pinch or drag that
-  // lands on the bare picture falls through to it. Because the
-  // transform wraps the whole content stack, the framework's
-  // hit-test inversion keeps every inner gesture's local
-  // coordinates in the content's own space — overlay and mask
-  // math is unchanged while zoomed. Export geometry never sees
-  // any of this. Double-tap is detected from raw pointer events
-  // (a Listener), so the picture's tap-to-play is never delayed
-  // by a double-tap recognizer.
+  // the stage picture. The zoom/pan is driven by RAW pointer
+  // events (a Listener), not a scale recognizer: a
+  // ScaleGestureRecognizer under the content still joined the
+  // gesture arena and claimed one-finger drags that started on
+  // overlays (at fit zoom its pan was a no-op, so a text drag
+  // felt dead — "stuck on the centre"). With no recognizer of
+  // its own, the stage can never out-compete an overlay's drag:
+  // pinch (two fingers) zooms anywhere, a one-finger drag pans
+  // only while zoomed and only when no overlay has claimed the
+  // sequence (_overlayDragActive), and at fit zoom one-finger
+  // drags belong to the overlays alone. Because the transform
+  // wraps the whole content stack, the framework's hit-test
+  // inversion keeps every inner gesture's local coordinates in
+  // the content's own space — overlay and mask math is
+  // unchanged while zoomed. Export geometry never sees any of
+  // this. Double-tap is detected from the same raw events, so
+  // the picture's tap-to-play is never delayed by a double-tap
+  // recognizer.
   // ---------------------------------------------------------------
 
   void _stagePointerDown(PointerDownEvent e) {
+    _stagePointers[e.pointer] = e.localPosition;
+    _lastStageFocal = e.localPosition;
+    if (_stagePointers.length == 2) {
+      final List<Offset> pts = _stagePointers.values.toList();
+      _stagePinchDist = (pts[0] - pts[1]).distance;
+    }
     final int now = DateTime.now().millisecondsSinceEpoch;
     if (_stageScale > 1.0 &&
         now - _lastStageTapStamp < 350 &&
@@ -15282,20 +15907,67 @@ class _EditorScreenState extends State<EditorScreen> {
     _lastStageTapPos = e.localPosition;
   }
 
-  void _stageScaleStart(ScaleStartDetails details) {
-    _lastStagePinchScale = 1.0;
-    _lastStageFocal = details.focalPoint;
+  /// Raw-pointer stage gestures (the Listener in
+  /// _withStageZoom): pinch zooms anywhere; a one-finger drag
+  /// pans ONLY while zoomed in, and only when no overlay has
+  /// claimed the drag. At fit zoom a one-finger drag belongs
+  /// to the overlays (or the tap-to-play) entirely — there is
+  /// no stage recognizer left to steal it.
+  void _stagePointerMove(PointerMoveEvent e, Size size) {
+    if (_maskDrawMode) return;
+    if (!_stagePointers.containsKey(e.pointer)) return;
+    _stagePointers[e.pointer] = e.localPosition;
+    if (_stagePointers.length >= 2) {
+      final List<Offset> pts = _stagePointers.values.toList();
+      final double dist = (pts[0] - pts[1]).distance;
+      final Offset focal = (pts[0] + pts[1]) / 2;
+      if (_stagePinchDist > 0) {
+        _applyStageGesture(focal, dist / _stagePinchDist, size);
+      }
+      _stagePinchDist = dist;
+      return;
+    }
+    // One finger: pan only while zoomed, armed after the pan
+    // slop — and never when an overlay's drag owns the
+    // sequence (its onPanStart sets _overlayDragActive in the
+    // same event batch that crosses the slop; the arming check
+    // below runs on the NEXT move, by which time the flag is
+    // set, so an overlay drag can never be hijacked).
+    if (_stageScale <= 1.01 || _overlayDragActive) return;
+    final Offset? lastFocal = _lastStageFocal;
+    _lastStageFocal = e.localPosition;
+    if (lastFocal == null) return;
+    if (!_stagePanArmed) {
+      _stagePanTravel += (e.localPosition - lastFocal).distance;
+      if (_stagePanTravel > 20) {
+        _stagePanArmed = true;
+        _lastStageFocal = e.localPosition;
+      }
+      return;
+    }
+    _applyStageGesture(e.localPosition, 1.0, size);
   }
 
-  void _stageScaleUpdate(ScaleUpdateDetails details, Size size) {
+  void _stagePointerUp(PointerEvent e) {
+    _stagePointers.remove(e.pointer);
+    if (_stagePointers.length < 2) _stagePinchDist = 0.0;
+    if (_stagePointers.isEmpty) {
+      _stagePanArmed = false;
+      _stagePanTravel = 0.0;
+      _lastStageFocal = null;
+    }
+  }
+
+  /// Applies one gesture step: [focal] is the gesture's centre
+  /// in stage coordinates, [ds] the scale ratio since the last
+  /// step (1.0 for a pure pan).
+  void _applyStageGesture(Offset focal, double ds, Size size) {
     // Zoom is paused while the mask region is being drawn (the
     // stage was reset to fit when draw mode was entered).
     if (_maskDrawMode) return;
     final Offset? lastFocal = _lastStageFocal;
-    _lastStageFocal = details.focalPoint;
+    _lastStageFocal = focal;
     if (lastFocal == null) return;
-    final double ds = details.scale / _lastStagePinchScale;
-    _lastStagePinchScale = details.scale;
     if (ds <= 0) return;
     final Offset center = Offset(size.width / 2, size.height / 2);
     final double newScale =
@@ -15304,7 +15976,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // follows the focal point, rescaled about the stage centre.
     final Offset p =
         (lastFocal - center - _stageOffset) / _stageScale;
-    Offset newOffset = details.focalPoint - center - p * newScale;
+    Offset newOffset = focal - center - p * newScale;
     if (newScale <= 1.0) {
       newOffset = Offset.zero;
     } else {
@@ -15346,19 +16018,19 @@ class _EditorScreenState extends State<EditorScreen> {
           ..translate(-center.dx, -center.dy);
         return Listener(
           onPointerDown: _stagePointerDown,
+          onPointerMove: (PointerMoveEvent e) =>
+              _stagePointerMove(e, size),
+          onPointerUp: _stagePointerUp,
+          onPointerCancel: _stagePointerUp,
           child: Stack(
             children: <Widget>[
-              Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onScaleStart: _stageScaleStart,
-                  onScaleUpdate: (ScaleUpdateDetails details) =>
-                      _stageScaleUpdate(details, size),
-                  onScaleEnd: (_) {
-                    _lastStageFocal = null;
-                  },
-                ),
-              ),
+              // No scale recognizer under the content any
+              // more: pinch + zoomed pan are driven by the raw
+              // Listener above, so an overlay's one-finger drag
+              // has NO competitor in the gesture arena and
+              // always moves the overlay (the "text stuck at
+              // centre" fix). A drag on the bare picture at fit
+              // zoom simply does nothing, as before.
               Positioned.fill(
                 child: Transform(transform: transform, child: child),
               ),
@@ -15407,6 +16079,7 @@ class _EditorScreenState extends State<EditorScreen> {
         setState(() {
           _selectedClip = index;
           _selectedOverlay = null;
+          _a1Sel = null;
         });
         if (index != null) {
           _probeSourceDuration(_clips[index].sourcePath);
@@ -15438,6 +16111,7 @@ class _EditorScreenState extends State<EditorScreen> {
             ? null
             : (video: video, track: track, index: found);
         if (found != null) _selectedClip = null;
+        _a1Sel = null;
       });
     }
     _seekToFraction(fraction);
@@ -15537,8 +16211,17 @@ class _EditorScreenState extends State<EditorScreen> {
             overlay.index < overlayEntries.length)
         ? overlayEntries[overlay.index]
         : null;
+    final ({int clip, int seg})? a1 = _validA1Sel;
+    final ({int startMs, int endMs, bool muted})? a1Seg = a1 == null
+        ? null
+        : _clips[a1.clip].resolvedAudioSegs()[a1.seg];
     final String label;
-    if (overlayClip != null) {
+    if (a1 != null && a1Seg != null) {
+      label = 'Audio (A1) · part ${a1.seg + 1} of '
+          '${_clips[a1.clip].resolvedAudioSegs().length} · '
+          '${_formatDuration(Duration(milliseconds: a1Seg.endMs - a1Seg.startMs))}'
+          ' of sound';
+    } else if (overlayClip != null) {
       final String overlayKind = overlay!.video
           ? 'Overlay (${_videoTrackLabel(overlay.track)})'
           : 'Audio (${_audioTrackLabel(overlay.track)})';
@@ -15569,7 +16252,31 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ),
-          if (overlayClip != null) ...<Widget>[
+          if (a1 != null && a1Seg != null) ...<Widget>[
+            // A1 segment actions: Separate lifts this stretch
+            // of sound onto an A-track; the speaker toggles
+            // THIS segment's mute; the dustbin silences it
+            // (the picture keeps playing — see
+            // _silenceSelectedAudioSeg).
+            IconButton(
+              icon: const Icon(Icons.call_split, size: 18),
+              tooltip: 'Separate audio',
+              onPressed: _separateAudio,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(
+                minWidth: 34,
+                minHeight: 34,
+              ),
+              visualDensity: VisualDensity.compact,
+            ),
+            _HistoryButton(
+              icon: a1Seg.muted ? Icons.volume_off : Icons.volume_up,
+              tooltip: a1Seg.muted ? 'Unmute part' : 'Mute part',
+              onPressed: _toggleSelectedAudioSegMuted,
+            ),
+            const SizedBox(width: 4),
+            _DeleteIconButton(onPressed: _silenceSelectedAudioSeg),
+          ] else if (overlayClip != null) ...<Widget>[
             _DeleteIconButton(onPressed: _deleteSelectedOverlay),
             const SizedBox(width: 4),
             if (!overlay!.video) ...<Widget>[
@@ -15584,6 +16291,20 @@ class _EditorScreenState extends State<EditorScreen> {
               const SizedBox(width: 4),
             ],
           ] else if (clip != null) ...<Widget>[
+            // Separate audio also lives here: the whole clip's
+            // sound lifts onto an A-track (the A1 segment
+            // branch above separates just one segment).
+            IconButton(
+              icon: const Icon(Icons.call_split, size: 18),
+              tooltip: 'Separate audio',
+              onPressed: _separateAudio,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(
+                minWidth: 34,
+                minHeight: 34,
+              ),
+              visualDensity: VisualDensity.compact,
+            ),
             _DeleteIconButton(onPressed: _deleteSelectedClip),
             const SizedBox(width: 4),
             _HistoryButton(
@@ -16012,6 +16733,7 @@ class _EditorScreenState extends State<EditorScreen> {
           if (!_previewingExport &&
               (selectedClip != null ||
                   selectedOverlay != null ||
+                  _validA1Sel != null ||
                   _partsMode))
             _buildSegmentActionRow(),
           LayoutBuilder(
@@ -16095,8 +16817,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 muteControl: true,
                 track: _buildAudioTrack(
                     contentWidth, totalMs, muted: audioMuted),
-                onTap: _seekToFraction,
-                onTapUp: _onAudioLaneTapUp,
+                onTap: _onA1LaneTap,
+                onTapUp: _onA1LaneTapUp,
                 onLongPress: null,
                 onHeaderTap: _toggleMute,
               ));
@@ -17000,6 +17722,114 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
                   ),
+                ],
+            // A1 audio segments: a muted segment's span shades
+            // like a muted clip's (with its own speaker glyph);
+            // segment boundaries draw as thin light lines
+            // inside the clip; the SELECTED segment gets a gold
+            // wash + frame so the audio selection is visible on
+            // the lane itself.
+            if (!_previewingExport && totalMs > 0)
+              for (int i = 0; i < _clips.length; i++)
+                if (_clips[i].hasAudioSegs) ...<Widget>[
+                  for (final ({int startMs, int endMs, bool muted}) s
+                      in _clips[i].resolvedAudioSegs()) ...<Widget>[
+                    if (s.muted && !_clips[i].muted)
+                      Positioned(
+                        left: xFor((_clipStartOffset(i) +
+                                (s.startMs /
+                                        (_clips[i].speed > 0
+                                            ? _clips[i].speed
+                                            : 1.0))
+                                    .round()) /
+                            totalMs),
+                        width: xFor((_clipStartOffset(i) +
+                                    (s.endMs /
+                                            (_clips[i].speed > 0
+                                                ? _clips[i].speed
+                                                : 1.0))
+                                        .round()) /
+                                totalMs) -
+                            xFor((_clipStartOffset(i) +
+                                    (s.startMs /
+                                            (_clips[i].speed > 0
+                                                ? _clips[i].speed
+                                                : 1.0))
+                                        .round()) /
+                                totalMs),
+                        top: 0,
+                        bottom: 0,
+                        child:
+                            Container(color: const Color(0xB3101010)),
+                      ),
+                    if (s.endMs < _clips[i].durationMs)
+                      Positioned(
+                        left: (xFor((_clipStartOffset(i) +
+                                        (s.endMs /
+                                                (_clips[i].speed > 0
+                                                    ? _clips[i].speed
+                                                    : 1.0))
+                                            .round()) /
+                                    totalMs) -
+                                0.5)
+                            .clamp(0.0, width - 1)
+                            .toDouble(),
+                        top: 0,
+                        bottom: 0,
+                        child: Container(
+                          width: 1,
+                          color: const Color(0x99E8E8F0),
+                        ),
+                      ),
+                  ],
+                  if (_validA1Sel != null &&
+                      _validA1Sel!.clip == i &&
+                      _validA1Sel!.seg <
+                          _clips[i].resolvedAudioSegs().length)
+                    Positioned(
+                      left: xFor((_clipStartOffset(i) +
+                              (_clips[i]
+                                          .resolvedAudioSegs()[
+                                      _validA1Sel!.seg]
+                                          .startMs /
+                                      (_clips[i].speed > 0
+                                          ? _clips[i].speed
+                                          : 1.0))
+                                  .round()) /
+                          totalMs),
+                      width: xFor((_clipStartOffset(i) +
+                                  (_clips[i]
+                                              .resolvedAudioSegs()[
+                                          _validA1Sel!.seg]
+                                              .endMs /
+                                          (_clips[i].speed > 0
+                                              ? _clips[i].speed
+                                              : 1.0))
+                                      .round()) /
+                              totalMs) -
+                          xFor((_clipStartOffset(i) +
+                                  (_clips[i]
+                                              .resolvedAudioSegs()[
+                                          _validA1Sel!.seg]
+                                              .startMs /
+                                          (_clips[i].speed > 0
+                                              ? _clips[i].speed
+                                              : 1.0))
+                                      .round()) /
+                              totalMs),
+                      top: 0,
+                      bottom: 0,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: const Color(0x26D9BB8E),
+                          border: Border.all(
+                            color: VydraColors.silver,
+                            width: 1,
+                          ),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ),
                 ],
             // Beat-grid markers: a thin silver line on every
             // grid line while a beat grid exists.
@@ -21545,6 +22375,12 @@ class _EditorScreenState extends State<EditorScreen> {
                                             _fxPanel = 'overlays';
                                           });
                                         },
+                                        onPanStart: (_) {
+                                          _overlayDragActive = true;
+                                        },
+                                        onPanCancel: () {
+                                          _overlayDragActive = false;
+                                        },
                                         onPanUpdate: (
                                           DragUpdateDetails details,
                                         ) {
@@ -21566,8 +22402,10 @@ class _EditorScreenState extends State<EditorScreen> {
                                             persist: false,
                                           );
                                         },
-                                        onPanEnd: (_) =>
-                                            _persistImageOverlays(),
+                                        onPanEnd: (_) {
+                                          _overlayDragActive = false;
+                                          _persistImageOverlays();
+                                        },
                                         child: Opacity(
                                           opacity: (item.opacity *
                                                   af.opacityMul)
@@ -21769,6 +22607,12 @@ class _EditorScreenState extends State<EditorScreen> {
                                         _speedOpen = false;
                                       });
                                     },
+                                    onPanStart: (_) {
+                                      _overlayDragActive = true;
+                                    },
+                                    onPanCancel: () {
+                                      _overlayDragActive = false;
+                                    },
                                     onPanUpdate: (
                                       DragUpdateDetails details,
                                     ) {
@@ -21789,7 +22633,10 @@ class _EditorScreenState extends State<EditorScreen> {
                                         persist: false,
                                       );
                                     },
-                                    onPanEnd: (_) => _persistTexts(),
+                                    onPanEnd: (_) {
+                                      _overlayDragActive = false;
+                                      _persistTexts();
+                                    },
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 6,

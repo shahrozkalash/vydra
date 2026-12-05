@@ -2150,6 +2150,16 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }
         @Suppress("UNCHECKED_CAST")
         val pump = specMap["beatPump"] as? Map<String, Any?>
+        val muteRanges = ArrayList<Pair<Long, Long>>()
+        val rawMutes = specMap["muteRanges"] as? List<*>
+        if (rawMutes != null) {
+            for (e in rawMutes) {
+                val m = e as? Map<*, *> ?: continue
+                val s = (m["startMs"] as? Number)?.toLong() ?: continue
+                val en = (m["endMs"] as? Number)?.toLong() ?: continue
+                if (en > s) muteRanges.add(Pair(s, en))
+            }
+        }
         val spec = NativeMediaEngine.AudioSpec(
             volume = (specMap["volume"] as? Number)?.toDouble() ?: 1.0,
             fadeInMs = (specMap["fadeInMs"] as? Number)?.toLong() ?: 0L,
@@ -2162,7 +2172,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             voiceEnhance = specMap["voiceEnhance"] as? Boolean ?: false,
             noiseStrength = (specMap["noiseStrength"] as? Number)
                 ?.toDouble()?.coerceIn(0.0, 1.0) ?: 0.0,
-            noiseGateDb = (specMap["noiseGateDb"] as? Number)?.toDouble()
+            noiseGateDb = (specMap["noiseGateDb"] as? Number)?.toDouble(),
+            muteRanges = muteRanges
         )
         val signature = specMap.toString()
         Thread {

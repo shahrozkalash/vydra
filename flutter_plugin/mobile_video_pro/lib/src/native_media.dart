@@ -543,6 +543,7 @@ class AudioProcessSpec {
     this.voiceEnhance = false,
     this.noiseStrength = 0.0,
     this.noiseGateDb,
+    this.muteRanges = const <Map<String, Object?>>[],
   });
 
   final double volume;
@@ -562,6 +563,13 @@ class AudioProcessSpec {
   /// Noise-gate threshold in dB; null = gate off.
   final double? noiseGateDb;
 
+  /// A1 audio-segment mutes (video editor): ranges of the
+  /// RENDER's own clock — {startMs, endMs} into the rendered
+  /// span — that the native pass zeroes exactly. This is how a
+  /// clip's muted A1 segments bake into its audio render
+  /// without touching the picture. Empty = no segment mutes.
+  final List<Map<String, Object?>> muteRanges;
+
   Map<String, Object?> toMap() {
     return <String, Object?>{
       'volume': volume,
@@ -575,6 +583,7 @@ class AudioProcessSpec {
       'voiceEnhance': voiceEnhance,
       if (noiseStrength > 0) 'noiseStrength': noiseStrength,
       if (noiseGateDb != null) 'noiseGateDb': noiseGateDb,
+      if (muteRanges.isNotEmpty) 'muteRanges': muteRanges,
     };
   }
 
@@ -588,6 +597,12 @@ class AudioProcessSpec {
     }
     b.write(';pump=$beatPump;norm=$normalize;voice=$voiceEnhance');
     b.write(';nr=${noiseStrength.toStringAsFixed(2)};gate=$noiseGateDb');
+    if (muteRanges.isNotEmpty) {
+      b.write(';mute=');
+      for (final Map<String, Object?> r in muteRanges) {
+        b.write('${r['startMs']}-${r['endMs']},');
+      }
+    }
     return b.toString();
   }
 }

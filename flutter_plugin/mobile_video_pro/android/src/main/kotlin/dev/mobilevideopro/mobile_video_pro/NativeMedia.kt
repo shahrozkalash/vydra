@@ -4213,7 +4213,12 @@ internal class NativeMediaEngine(
         // (null = gate off). The renderAudioFx path leaves both
         // at their defaults; it has its own FX chain.
         val noiseStrength: Double = 0.0,
-        val noiseGateDb: Double? = null
+        val noiseGateDb: Double? = null,
+        // A1 audio-segment mutes (video editor): ranges of the
+        // render's own clock zeroed exactly in the gain pass —
+        // how a clip's muted A1 segments bake into its audio
+        // render while the picture is never touched.
+        val muteRanges: List<Pair<Long, Long>> = emptyList()
     )
 
     data class AudioOutcome(
@@ -4496,6 +4501,14 @@ internal class NativeMediaEngine(
             }
             if (spec.envelope.isNotEmpty()) {
                 g *= dbToLinear(envelopeGainDb(spec.envelope, tMs))
+            }
+            if (spec.muteRanges.isNotEmpty()) {
+                for (range in spec.muteRanges) {
+                    if (tMs >= range.first && tMs < range.second) {
+                        g = 0.0
+                        break
+                    }
+                }
             }
             if (spec.pump != null) g *= dbToLinear(pumpGainDb(spec, tMs))
             if (g != 1.0) {
