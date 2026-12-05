@@ -14925,6 +14925,12 @@ class _EditorScreenState extends State<EditorScreen> {
             label: 'Add Solid',
             onTap: _photoAddSolidLayer,
           ),
+          _DockTile(
+            icon: Icons.exposure_outlined,
+            label: 'Double Exposure',
+            selected: _photoPanel == 'double',
+            onTap: () => _togglePhotoPanel('double'),
+          ),
         ];
       case 1:
         return <Widget>[
@@ -14995,6 +15001,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildPhotoTextPanel();
       case 'canvas':
         return _buildPhotoCanvasPanel();
+      case 'double':
+        return _buildDoubleExposurePanel();
       default:
         return const SizedBox.shrink();
     }
@@ -16357,6 +16365,231 @@ class _EditorScreenState extends State<EditorScreen> {
       _photoDoc = doc.copyWith(canvasWidth: w, canvasHeight: h);
     });
     _commitPhotoDoc();
+  }
+
+  // ---------------------------------------------------------------
+  // Double Exposure (Phase 6c): a guided walk over the layer
+  // machinery — no separate engine. Step 1 adds the second
+  // photo as a layer (blend: screen), step 2 cover-fits it,
+  // step 3 hands over to the mask brush to blend the edges,
+  // step 4 rides the layer's own opacity.
+  // ---------------------------------------------------------------
+
+  /// The layer the Double Exposure flow works on: the one it
+  /// added, else the selected image layer.
+  PhotoLayer? get _doubleExposureLayer {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return null;
+    if (_doubleExposureLayerId != null) {
+      for (final PhotoLayer layer in doc.layers) {
+        if (layer.id == _doubleExposureLayerId) return layer;
+      }
+    }
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    if (selected != null && selected.type == 'image') return selected;
+    return null;
+  }
+
+  Future<void> _doubleExposureAddPhoto() async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+    });
+    try {
+      final XFile? picked = await _picker.pickImage(
+        source: ImageSource.gallery,
+      );
+      if (picked == null) return;
+      final String path = await _copyIntoMediaDir(picked.path);
+      final Size? size = await _probeImageSize(path);
+      if (size != null) _photoImageSizes[path] = size;
+      final PhotoDoc? doc = _photoDoc;
+      if (doc == null) return;
+      // Cover-fitted on arrival (the panel's step 2 re-applies
+      // the fit after any manual move).
+      double widthFrac = 1.0;
+      if (size != null && size.height > 0) {
+        widthFrac = math.max(1.0, (size.width / size.height) / doc.aspect);
+      }
+      final PhotoLayer layer = PhotoLayer(
+        id: _newPhotoLayerId(),
+        name: 'Exposure',
+        type: 'image',
+        sourcePath: path,
+        blendMode: 'screen',
+        opacity: 0.85,
+        sizeA: widthFrac,
+      );
+      _doubleExposureLayerId = layer.id;
+      _insertPhotoLayer(layer);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  /// Cover-fit: scale the layer so it covers the whole canvas
+  /// (edges cropped by the canvas, never letterboxed), centred.
+  void _doubleExposureFit() {
+    final PhotoDoc? doc = _photoDoc;
+    final PhotoLayer? layer = _doubleExposureLayer;
+    if (doc == null || layer == null || layer.sourcePath == null) {
+      return;
+    }
+    final Size? size = _photoImageSizes[layer.sourcePath!];
+    double widthFrac = 1.0;
+    if (size != null && size.height > 0) {
+      final double imgAspect = size.width / size.height;
+      widthFrac = math.max(1.0, imgAspect / doc.aspect);
+    }
+    setState(() {
+      _setPhotoLayer(layer.copyWith(
+        cx: 0.5,
+        cy: 0.5,
+        rotationDeg: 0,
+        sizeA: widthFrac,
+      ));
+    });
+    _commitPhotoDoc();
+  }
+
+  Widget _buildDoubleExposurePanel() {
+    final PhotoLayer? layer = _doubleExposureLayer;
+    Widget stepRow(int n, String text, Widget? action) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Container(
+              width: 22,
+              height: 22,
+              decoration: const BoxDecoration(
+                color: VydraColors.surfaceFrosted,
+                shape: BoxShape.circle,
+              ),
+              child: Center(
+                child: Text(
+                  '$n',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: VydraColors.silver,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    text,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                  if (action != null) ...<Widget>[
+                    const SizedBox(height: 6),
+                    action,
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return _aiCardShell(
+      title: 'Double Exposure',
+      icon: Icons.exposure_outlined,
+      children: <Widget>[
+        const Text(
+          'A double exposure is just the layer stack, guided: '
+          'a second photo over the first, blended, with its '
+          'edges painted away by a mask. Every step below is a '
+          'real layer edit you can undo or keep adjusting in '
+          'the Layers panel.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 10),
+        stepRow(
+          1,
+          layer == null
+              ? 'Add the second photo — it lands on top, '
+                  'blended with Screen.'
+              : 'Second photo added as the “${layer.name}” '
+                  'layer. Add another to stack a third.',
+          GlassButton.icon(
+            onPressed: _importing ? null : _doubleExposureAddPhoto,
+            icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
+            label: Text(layer == null ? 'Add photo' : 'Add another'),
+          ),
+        ),
+        stepRow(
+          2,
+          'Fit it to the canvas — cover the whole frame, '
+          'centred, no letterbox.',
+          GlassButton.icon(
+            onPressed: layer == null ? null : _doubleExposureFit,
+            icon: const Icon(Icons.fit_screen_outlined, size: 16),
+            label: const Text('Fit to canvas'),
+          ),
+        ),
+        stepRow(
+          3,
+          'Blend the edges — paint the mask so the second '
+          'photo melts into the first.',
+          GlassButton.icon(
+            onPressed: layer == null
+                ? null
+                : () {
+                    setState(() {
+                      _selectedLayerId = layer.id;
+                      _tab = 2;
+                      _photoPanel = 'mask';
+                    });
+                  },
+            icon: const Icon(Icons.brush, size: 16),
+            label: const Text('Open the mask brush'),
+          ),
+        ),
+        if (layer != null) ...<Widget>[
+          const SizedBox(height: 2),
+          _photoSliderRow(
+            'Strength',
+            layer.opacity * 100,
+            0,
+            100,
+            '${(layer.opacity * 100).round()}%',
+            (double v) {
+              setState(() {
+                _setPhotoLayer(layer.copyWith(opacity: v / 100));
+              });
+              _schedulePhotoPreview();
+            },
+            onChangeEnd: (_) => _commitPhotoDoc(),
+          ),
+          const Text(
+            'Tip: try Multiply or Overlay in the Adjust tab '
+            'for a moodier blend than Screen.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   Widget _buildExportCard() {
