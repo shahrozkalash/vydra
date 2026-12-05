@@ -25,10 +25,10 @@ configure<ApplicationExtension> {
 
     sourceSets {
         getByName("main") {
-            kotlin.directories.add(File(projectDir, "src/main/kotlin"))
+            kotlin.directories.add("src/main/kotlin")
             // Launcher-icon resources decoded from the base64
             // bundle by the decodeVydraIcons task below.
-            res.directories.add(vydraIconGenDir.get().asFile)
+            res.directories.add(vydraIconGenDir.get().asFile.absolutePath)
         }
     }
 
