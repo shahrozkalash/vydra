@@ -85,6 +85,9 @@ class PhotoCompositeLayer {
 /// [canvasHeight] canvas over [backgroundArgb] (null =
 /// transparent) and writes the result to [outputPath] as PNG
 /// (keeps alpha) or JPG (transparency flattened onto white).
+/// [crop] ([left, top, right, bottom] canvas fractions),
+/// [straightenDeg] and [rotateDeg] are export-time canvas
+/// geometry, applied natively after the stack renders.
 /// Returns the written path.
 Future<String> compositePhotoNative({
   required int canvasWidth,
@@ -94,6 +97,9 @@ Future<String> compositePhotoNative({
   required String outputPath,
   String format = 'png',
   int quality = 92,
+  List<double>? crop,
+  double straightenDeg = 0.0,
+  int rotateDeg = 0,
 }) async {
   final Object? raw = await MobileVideoNative.invokeRaw(
     'compositePhoto',
@@ -105,6 +111,9 @@ Future<String> compositePhotoNative({
       'outputPath': outputPath,
       'format': format,
       'quality': quality,
+      if (crop != null) 'crop': crop,
+      if (straightenDeg != 0.0) 'straightenDeg': straightenDeg,
+      if (rotateDeg != 0) 'rotateDeg': rotateDeg,
     },
   );
   if (raw is! Map) {

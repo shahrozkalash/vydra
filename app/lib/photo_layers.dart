@@ -292,6 +292,7 @@ class PhotoDoc {
     this.backgroundArgb,
     this.cropRect,
     this.straightenDeg = 0.0,
+    this.rotateDeg = 0,
     this.layers = const <PhotoLayer>[],
   });
 
@@ -311,6 +312,10 @@ class PhotoDoc {
   /// export time (Phase 6d).
   final double straightenDeg;
 
+  /// Canvas rotation in degrees (0/90/180/270), applied at
+  /// export time (Phase 6d).
+  final int rotateDeg;
+
   /// Bottom first, top last.
   final List<PhotoLayer> layers;
 
@@ -325,6 +330,7 @@ class PhotoDoc {
     List<double>? cropRect,
     bool clearCrop = false,
     double? straightenDeg,
+    int? rotateDeg,
     List<PhotoLayer>? layers,
   }) {
     return PhotoDoc(
@@ -334,6 +340,7 @@ class PhotoDoc {
           clearBackground ? null : (backgroundArgb ?? this.backgroundArgb),
       cropRect: clearCrop ? null : (cropRect ?? this.cropRect),
       straightenDeg: straightenDeg ?? this.straightenDeg,
+      rotateDeg: rotateDeg ?? this.rotateDeg,
       layers: layers ?? this.layers,
     );
   }
@@ -345,6 +352,7 @@ class PhotoDoc {
       if (backgroundArgb != null) 'bg': backgroundArgb,
       if (cropRect != null) 'crop': cropRect,
       if (straightenDeg != 0.0) 'straighten': straightenDeg,
+      if (rotateDeg != 0) 'rotate': rotateDeg,
       'layers': layers.map((l) => l.toJson()).toList(),
     };
   }
@@ -360,6 +368,7 @@ class PhotoDoc {
           ? rawCrop.whereType<num>().map((n) => n.toDouble()).toList()
           : null,
       straightenDeg: (json['straighten'] as num?)?.toDouble() ?? 0.0,
+      rotateDeg: (json['rotate'] as num?)?.toInt() ?? 0,
       layers: rawLayers is List
           ? rawLayers
               .whereType<Map>()

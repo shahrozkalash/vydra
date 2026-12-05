@@ -5707,6 +5707,17 @@ class _EditorScreenState extends State<EditorScreen> {
   /// armed on the stage from the Canvas panel.
   bool _photoCropArmed = false;
 
+  /// The crop rectangle being dragged while armed
+  /// ([left, top, right, bottom] canvas fractions).
+  List<double>? _cropDraft;
+  String? _cropDragMode;
+  Offset _cropDragStart = Offset.zero;
+  List<double>? _cropDragBase;
+
+  /// Photo export size choice: 'full' | '2048' | '1024'
+  /// (long edge cap).
+  String _photoExportSize = 'full';
+
   /// Match This Edit (M4 Phase 2): the picked reference, its
   /// measured pattern, and its fitted tempo when one was found.
   String? _matchRefPath;
@@ -14446,6 +14457,16 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _buildPhotoDocStage() {
     final PhotoDoc doc = _photoDoc!;
     final PhotoLayer? selected = _selectedPhotoLayer;
+    // Hold-to-compare shows the bottom photo layer's raw
+    // image — the "before" of the whole stack.
+    String? bottomImagePath;
+    for (final PhotoLayer layer in doc.layers) {
+      if (layer.type == 'image' && layer.sourcePath != null) {
+        bottomImagePath = layer.sourcePath;
+        break;
+      }
+    }
+    final bool comparing = _photoComparing && bottomImagePath != null;
     final bool maskMode = _tab == 2 &&
         _photoPanel == 'mask' &&
         selected != null &&
@@ -14469,7 +14490,16 @@ class _EditorScreenState extends State<EditorScreen> {
                 children: <Widget>[
                   // Checkerboard behind transparency.
                   const CustomPaint(painter: _CheckerboardPainter()),
-                  if (_photoPreviewPath != null)
+                  if (comparing)
+                    Image.file(
+                      File(bottomImagePath!),
+                      fit: BoxFit.contain,
+                      errorBuilder: (BuildContext context, Object error,
+                          StackTrace? stackTrace) {
+                        return const SizedBox.shrink();
+                      },
+                    )
+                  else if (_photoPreviewPath != null)
                     Image.file(
                       File(_photoPreviewPath!),
                       fit: BoxFit.fill,
@@ -14548,6 +14578,122 @@ class _EditorScreenState extends State<EditorScreen> {
                         onScaleEnd: _photoScaleEnd,
                       ),
                     ),
+                  if (_photoCropArmed && _cropDraft != null) ...<Widget>[
+                    Positioned.fill(
+                      child: CustomPaint(
+                        painter: _CropOverlayPainter(_cropDraft!),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onPanStart: (DragStartDetails details) =>
+                            _cropPanStart(details, rect.size),
+                        onPanUpdate: (DragUpdateDetails details) =>
+                            _cropPanUpdate(details, rect.size),
+                        onPanEnd: _cropPanEnd,
+                      ),
+                    ),
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          GestureDetector(
+                            onTap: _cancelCrop,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: VydraColors.glassSurface,
+                                borderRadius: BorderRadius.circular(16),
+                                border:
+                                    Border.all(color: VydraColors.border),
+                              ),
+                              child: const Text(
+                                'Cancel',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: VydraColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          GestureDetector(
+                            onTap: _applyCrop,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: VydraColors.glassSelected,
+                                borderRadius: BorderRadius.circular(16),
+                                border:
+                                    Border.all(color: VydraColors.silver),
+                              ),
+                              child: const Text(
+                                'Done',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: VydraColors.silver,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (bottomImagePath != null &&
+                      !maskMode &&
+                      !_photoCropArmed)
+                    Positioned(
+                      bottom: 8,
+                      right: 8,
+                      child: GestureDetector(
+                        onTapDown: (_) {
+                          setState(() {
+                            _photoComparing = true;
+                          });
+                        },
+                        onTapUp: (_) {
+                          setState(() {
+                            _photoComparing = false;
+                          });
+                        },
+                        onTapCancel: () {
+                          setState(() {
+                            _photoComparing = false;
+                          });
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            color: VydraColors.glassSurface,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: VydraColors.border),
+                          ),
+                          child: Text(
+                            comparing ? 'Original' : 'Hold to compare',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: VydraColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -14614,6 +14760,116 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_photoDragBase == null) return;
     _photoDragBase = null;
     _commitPhotoDoc();
+  }
+
+  // ---------------------------------------------------------------
+  // Canvas crop (Phase 6d): while armed, the stage is the crop
+  // tool — drag inside the rectangle to move it, drag its
+  // bottom-right handle to resize, drag outside to draw a new
+  // one. Done commits the rectangle to the document; the crop
+  // itself is applied at export.
+  // ---------------------------------------------------------------
+
+  void _armCrop() {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    setState(() {
+      _photoCropArmed = true;
+      _cropDraft = doc.cropRect != null
+          ? List<double>.of(doc.cropRect!)
+          : <double>[0.0, 0.0, 1.0, 1.0];
+    });
+  }
+
+  void _cancelCrop() {
+    setState(() {
+      _photoCropArmed = false;
+      _cropDraft = null;
+      _cropDragMode = null;
+    });
+  }
+
+  void _applyCrop() {
+    final List<double>? draft = _cropDraft;
+    if (draft == null) return;
+    final bool full = draft[0] <= 0.001 &&
+        draft[1] <= 0.001 &&
+        draft[2] >= 0.999 &&
+        draft[3] >= 0.999;
+    setState(() {
+      _photoCropArmed = false;
+      _cropDraft = null;
+      _cropDragMode = null;
+      _photoDoc = full
+          ? _photoDoc!.copyWith(clearCrop: true)
+          : _photoDoc!.copyWith(cropRect: draft);
+    });
+    _commitPhotoDoc();
+  }
+
+  void _cropPanStart(DragStartDetails details, Size canvasPx) {
+    final List<double>? draft = _cropDraft;
+    if (draft == null || canvasPx.width <= 0) return;
+    final double x = details.localPosition.dx / canvasPx.width;
+    final double y = details.localPosition.dy / canvasPx.height;
+    _cropDragStart = Offset(x, y);
+    _cropDragBase = List<double>.of(draft);
+    final double handleX = draft[2];
+    final double handleY = draft[3];
+    final double hx = (x - handleX).abs() * canvasPx.width;
+    final double hy = (y - handleY).abs() * canvasPx.height;
+    if (hx < 28 && hy < 28) {
+      _cropDragMode = 'resize';
+    } else if (x >= draft[0] && x <= draft[2] && y >= draft[1] &&
+        y <= draft[3]) {
+      _cropDragMode = 'move';
+    } else {
+      _cropDragMode = 'draw';
+      setState(() {
+        _cropDraft = <double>[x, y, x, y];
+      });
+    }
+  }
+
+  void _cropPanUpdate(DragUpdateDetails details, Size canvasPx) {
+    final List<double>? base = _cropDragBase;
+    final String? mode = _cropDragMode;
+    if (base == null || mode == null || canvasPx.width <= 0) return;
+    final double x =
+        (details.localPosition.dx / canvasPx.width).clamp(0.0, 1.0);
+    final double y =
+        (details.localPosition.dy / canvasPx.height).clamp(0.0, 1.0);
+    setState(() {
+      switch (mode) {
+        case 'resize':
+          _cropDraft = <double>[
+            base[0],
+            base[1],
+            math.max(base[0] + 0.05, x),
+            math.max(base[1] + 0.05, y),
+          ];
+        case 'move':
+          final double w = base[2] - base[0];
+          final double h = base[3] - base[1];
+          final double nx =
+              (base[0] + x - _cropDragStart.dx).clamp(0.0, 1.0 - w);
+          final double ny =
+              (base[1] + y - _cropDragStart.dy).clamp(0.0, 1.0 - h);
+          _cropDraft = <double>[nx, ny, nx + w, ny + h];
+        case 'draw':
+          _cropDraft = <double>[
+            math.min(_cropDragStart.dx, x),
+            math.min(_cropDragStart.dy, y),
+            math.max(_cropDragStart.dx, x),
+            math.max(_cropDragStart.dy, y),
+          ];
+      }
+    });
+  }
+
+  void _cropPanEnd(DragEndDetails details) {
+    _cropDragMode = null;
+    _cropDragBase = null;
   }
 
   // ---------------------------------------------------------------
@@ -15964,13 +16220,75 @@ class _EditorScreenState extends State<EditorScreen> {
       icon: Icons.ios_share,
       children: <Widget>[
         Text(
-          'Renders the layer stack at the full canvas size '
-          '(${doc.canvasWidth} × ${doc.canvasHeight}). The '
-          'preview you see is this same render, smaller.',
+          'Renders the layer stack at the canvas size '
+          '(${doc.canvasWidth} × ${doc.canvasHeight})'
+          '${doc.rotateDeg != 0 ? ', rotated ${doc.rotateDeg}°' : ''}'
+          '${doc.straightenDeg != 0 ? ', straightened ${doc.straightenDeg.toStringAsFixed(1)}°' : ''}'
+          '${doc.cropRect != null ? ', cropped to the canvas crop' : ''}'
+          '. The stack renders exactly as the preview shows '
+          'it; rotation, straighten and crop are applied to '
+          'the exported file.',
           style: const TextStyle(
             fontSize: 12,
             color: VydraColors.textSecondary,
           ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            const Text(
+              'Size',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            const SizedBox(width: 12),
+            for (final ({String id, String label}) sizeChoice
+                in <({String id, String label})>[
+              (id: 'full', label: 'Full'),
+              (id: '2048', label: '2048 px'),
+              (id: '1024', label: '1024 px'),
+            ])
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      _photoExportSize = sizeChoice.id;
+                    });
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _photoExportSize == sizeChoice.id
+                          ? VydraColors.glassSelected
+                          : VydraColors.surfaceFrosted,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: _photoExportSize == sizeChoice.id
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                      ),
+                    ),
+                    child: Text(
+                      sizeChoice.label,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: _photoExportSize == sizeChoice.id
+                            ? VydraColors.silver
+                            : VydraColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
         const SizedBox(height: 10),
         Row(
@@ -16076,6 +16394,19 @@ class _EditorScreenState extends State<EditorScreen> {
         ],
         if (_photoExportedPath != null) ...<Widget>[
           const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.file(
+              File(_photoExportedPath!),
+              height: 140,
+              fit: BoxFit.contain,
+              errorBuilder: (BuildContext context, Object error,
+                  StackTrace? stackTrace) {
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
           Text(
             'Saved to ${_photoExportedPath!}',
             style: const TextStyle(
@@ -16137,21 +16468,37 @@ class _EditorScreenState extends State<EditorScreen> {
       _photoExportError = null;
     });
     try {
+      // The size choice caps the long edge; the stack itself
+      // is fraction-based, so a smaller render is the same
+      // picture, lighter.
+      final int cap = switch (_photoExportSize) {
+        '2048' => 2048,
+        '1024' => 1024,
+        _ => 0,
+      };
+      double scale = 1.0;
+      final int longEdge = math.max(doc.canvasWidth, doc.canvasHeight);
+      if (cap > 0 && longEdge > cap) scale = cap / longEdge;
+      final int outW = math.max(2, (doc.canvasWidth * scale).round());
+      final int outH = math.max(2, (doc.canvasHeight * scale).round());
       final List<PhotoCompositeLayer> spec =
-          await _photoSpecLayers(doc, doc.canvasWidth, doc.canvasHeight);
+          await _photoSpecLayers(doc, outW, outH);
       final Directory docs = await getApplicationDocumentsDirectory();
       final Directory exportsDir = Directory('${docs.path}/exports');
       await exportsDir.create(recursive: true);
       final String out = '${exportsDir.path}/${widget.project.id}_'
           '${DateTime.now().millisecondsSinceEpoch}.${_photoExportFormat}';
       await compositePhotoNative(
-        canvasWidth: doc.canvasWidth,
-        canvasHeight: doc.canvasHeight,
+        canvasWidth: outW,
+        canvasHeight: outH,
         backgroundArgb: doc.backgroundArgb,
         layers: spec,
         outputPath: out,
         format: _photoExportFormat,
         quality: _photoExportQuality,
+        crop: doc.cropRect,
+        straightenDeg: doc.straightenDeg,
+        rotateDeg: doc.rotateDeg,
       );
       if (!mounted) return;
       setState(() {
@@ -16331,6 +16678,103 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 10),
+        const Text(
+          'Rotate & straighten',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: GlassButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _photoDoc = doc.copyWith(
+                      rotateDeg: (doc.rotateDeg + 270) % 360,
+                    );
+                  });
+                  _commitPhotoDoc();
+                },
+                icon: const Icon(Icons.rotate_left, size: 16),
+                label: const Text('Left 90°'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: GlassButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _photoDoc = doc.copyWith(
+                      rotateDeg: (doc.rotateDeg + 90) % 360,
+                    );
+                  });
+                  _commitPhotoDoc();
+                },
+                icon: const Icon(Icons.rotate_right, size: 16),
+                label: const Text('Right 90°'),
+              ),
+            ),
+          ],
+        ),
+        _photoSliderRow(
+          'Straighten',
+          doc.straightenDeg,
+          -15,
+          15,
+          '${doc.straightenDeg.toStringAsFixed(1)}°',
+          (double v) {
+            setState(() {
+              _photoDoc = doc.copyWith(straightenDeg: v);
+            });
+          },
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: GlassButton.icon(
+                onPressed: _photoCropArmed ? null : _armCrop,
+                icon: const Icon(Icons.crop, size: 16),
+                label: Text(
+                  doc.cropRect != null ? 'Adjust crop' : 'Set crop',
+                ),
+              ),
+            ),
+            if (doc.cropRect != null) ...<Widget>[
+              const SizedBox(width: 8),
+              Expanded(
+                child: GlassButton.icon(
+                  onPressed: () {
+                    setState(() {
+                      _photoDoc = doc.copyWith(clearCrop: true);
+                    });
+                    _commitPhotoDoc();
+                  },
+                  icon: const Icon(Icons.clear, size: 16),
+                  label: const Text('Clear crop'),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Rotation, straighten and crop are applied when you '
+          'export — the canvas you edit stays whole, so nothing '
+          'is ever cut away for good. While cropping, drag the '
+          'rectangle on the photo; drag its bottom-right corner '
+          'to resize it.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
         ),
         const SizedBox(height: 6),
         const Text(
@@ -19053,4 +19497,57 @@ class _MaskStrokePainter extends CustomPainter {
       oldDelegate.points != points ||
       oldDelegate.sizeFrac != sizeFrac ||
       oldDelegate.erase != erase;
+}
+
+/// The crop overlay on the photo stage while cropping is
+/// armed: the kept rectangle stays clear, everything outside
+/// dims, and the bottom-right corner carries the resize
+/// handle.
+class _CropOverlayPainter extends CustomPainter {
+  const _CropOverlayPainter(this.crop);
+
+  /// [left, top, right, bottom] in canvas fractions.
+  final List<double> crop;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Rect keep = Rect.fromLTRB(
+      crop[0] * size.width,
+      crop[1] * size.height,
+      crop[2] * size.width,
+      crop[3] * size.height,
+    );
+    final Paint dim = Paint()..color = const Color(0xA6000000);
+    final Rect full = Offset.zero & size;
+    canvas.drawRect(
+      Rect.fromLTRB(full.left, full.top, full.right, keep.top),
+      dim,
+    );
+    canvas.drawRect(
+      Rect.fromLTRB(full.left, keep.bottom, full.right, full.bottom),
+      dim,
+    );
+    canvas.drawRect(
+      Rect.fromLTRB(full.left, keep.top, keep.left, keep.bottom),
+      dim,
+    );
+    canvas.drawRect(
+      Rect.fromLTRB(keep.right, keep.top, full.right, keep.bottom),
+      dim,
+    );
+    final Paint border = Paint()
+      ..color = VydraColors.silver
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    canvas.drawRect(keep, border);
+    final Paint handle = Paint()..color = VydraColors.silver;
+    canvas.drawRect(
+      Rect.fromCenter(center: keep.bottomRight, width: 16, height: 16),
+      handle,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_CropOverlayPainter oldDelegate) =>
+      oldDelegate.crop != crop;
 }

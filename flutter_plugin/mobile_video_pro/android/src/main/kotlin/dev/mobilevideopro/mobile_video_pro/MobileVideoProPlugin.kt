@@ -2941,18 +2941,35 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             return
         }
         val background = call.argument<Number>("backgroundArgb")?.toLong()
+        // Export-time canvas geometry (Phase 6d): exact
+        // rotation, straighten and a crop rectangle, applied to
+        // the composited bitmap. The stage preview passes none
+        // of these — it shows the full canvas.
+        val cropList = call.argument<List<Number>>("crop")
+        val crop: List<Double>? = if (cropList != null &&
+            cropList.size == 4
+        ) {
+            cropList.map { it.toDouble() }
+        } else {
+            null
+        }
+        val straightenDeg = call.argument<Number>("straightenDeg")
+            ?.toDouble() ?: 0.0
+        val rotateDeg = call.argument<Number>("rotateDeg")
+            ?.toInt() ?: 0
         Thread {
             try {
-                compositePhotoBlocking(
+                val (outW, outH) = compositePhotoBlocking(
                     canvasW, canvasH, background, layers,
-                    outputPath, format, quality
+                    outputPath, format, quality,
+                    crop, straightenDeg, rotateDeg
                 )
                 mainHandler.post {
                     result.success(
                         mapOf(
                             "path" to outputPath,
-                            "width" to canvasW,
-                            "height" to canvasH
+                            "width" to outW,
+                            "height" to outH
                         )
                     )
                 }
@@ -2975,8 +2992,11 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         layers: List<Map<String, Any?>>,
         outputPath: String,
         format: String,
-        quality: Int
-    ) {
+        quality: Int,
+        crop: List<Double>? = null,
+        straightenDeg: Double = 0.0,
+        rotateDeg: Int = 0
+    ): Pair<Int, Int> {
         val acc = IntArray(w * h)
         if (backgroundArgb != null) {
             acc.fill(backgroundArgb.toInt())
@@ -3024,8 +3044,68 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 }
             }
         }
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        var out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         out.setPixels(acc, 0, w, 0, 0, w, h)
+        // Canvas geometry, in order: exact rotation, straighten
+        // (rotate + crop to the inscribed rectangle), then the
+        // crop rectangle (fractions of what remains).
+        val normalizedRotate = ((rotateDeg % 360) + 360) % 360
+        if (normalizedRotate != 0) {
+            val matrix = android.graphics.Matrix()
+            matrix.postRotate(normalizedRotate.toFloat())
+            val rotated = Bitmap.createBitmap(
+                out, 0, 0, out.width, out.height, matrix, true
+            )
+            if (rotated !== out) {
+                out.recycle()
+                out = rotated
+            }
+        }
+        if (straightenDeg != 0.0) {
+            val matrix = android.graphics.Matrix()
+            matrix.postRotate(straightenDeg.toFloat())
+            val rotated = Bitmap.createBitmap(
+                out, 0, 0, out.width, out.height, matrix, true
+            )
+            // The largest axis-aligned rectangle inscribed in
+            // the rotated frame: rotating by theta and centre-
+            // cropping to (w*cos - h*sin) x (h*cos - w*sin)
+            // keeps every kept pixel inside the source.
+            val rad = Math.toRadians(kotlin.math.abs(straightenDeg))
+            val cosT = kotlin.math.cos(rad)
+            val sinT = kotlin.math.sin(rad)
+            val iw = (out.width * cosT - out.height * sinT)
+                .toInt().coerceAtLeast(1)
+            val ih = (out.height * cosT - out.width * sinT)
+                .toInt().coerceAtLeast(1)
+            val cropped = Bitmap.createBitmap(
+                rotated,
+                ((rotated.width - iw) / 2).coerceAtLeast(0),
+                ((rotated.height - ih) / 2).coerceAtLeast(0),
+                min(iw, rotated.width),
+                min(ih, rotated.height)
+            )
+            if (rotated !== out) out.recycle()
+            if (cropped !== rotated) rotated.recycle()
+            out = cropped
+        }
+        if (crop != null) {
+            val left = (crop[0] * out.width).toInt()
+                .coerceIn(0, out.width - 1)
+            val top = (crop[1] * out.height).toInt()
+                .coerceIn(0, out.height - 1)
+            val right = (crop[2] * out.width).toInt()
+                .coerceIn(left + 1, out.width)
+            val bottom = (crop[3] * out.height).toInt()
+                .coerceIn(top + 1, out.height)
+            val cropped = Bitmap.createBitmap(
+                out, left, top, right - left, bottom - top
+            )
+            if (cropped !== out) {
+                out.recycle()
+                out = cropped
+            }
+        }
         val file = File(outputPath)
         file.parentFile?.mkdirs()
         val written = try {
@@ -3042,11 +3122,14 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         } catch (e: Exception) {
             false
         }
+        val outW = out.width
+        val outH = out.height
         out.recycle()
         if (!written || !file.exists() || file.length() == 0L) {
             throw IllegalStateException(
                 "The composite could not be written.")
         }
+        return Pair(outW, outH)
     }
 
     /** Decodes a layer bitmap, sampled down toward the canvas
