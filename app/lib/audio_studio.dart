@@ -705,6 +705,50 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               color: VydraColors.textPrimary,
             ),
           ),
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: _toggleLoopForSelection,
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 9,
+                vertical: 5,
+              ),
+              decoration: BoxDecoration(
+                color: _doc.loopStartMs != null
+                    ? VydraColors.glassSelected
+                    : VydraColors.surfaceFrosted,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: _doc.loopStartMs != null
+                      ? VydraColors.silver
+                      : VydraColors.border,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.repeat,
+                    size: 13,
+                    color: _doc.loopStartMs != null
+                        ? VydraColors.silver
+                        : VydraColors.textSecondary,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    _doc.loopStartMs != null ? 'Loop on' : 'Loop',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: _doc.loopStartMs != null
+                          ? VydraColors.silver
+                          : VydraColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
           const SizedBox(width: 12),
           if (_mixBusy)
             const Row(
@@ -983,6 +1027,197 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     );
   }
 
+  // ---------------------------------------------------------------
+  // Clip gestures (7b): drag the body to move (across tracks
+  // too), drag the edge handles to trim. The gesture session
+  // captures the clip as it was; updates rewrite the live doc;
+  // the release persists ONE history entry (pushed at start).
+  // ---------------------------------------------------------------
+
+  AudioClipItem? _dragBase;
+  String? _dragTrackId;
+  Offset _dragStartLocal = Offset.zero;
+  String _dragMode = 'move';
+
+  void _clipPanStart(
+    AudioTrackItem track,
+    AudioClipItem clip,
+    DragStartDetails details,
+    double blockWidth,
+  ) {
+    _dragBase = clip;
+    _dragTrackId = track.id;
+    _dragStartLocal = details.localPosition;
+    _dragMode = details.localPosition.dx < 14
+        ? 'trimL'
+        : details.localPosition.dx > blockWidth - 14
+            ? 'trimR'
+            : 'move';
+    _pushHistory();
+    setState(() {
+      _selectedClipId = clip.id;
+      _selectedTrackId = track.id;
+    });
+  }
+
+  void _clipPanUpdate(
+    DragUpdateDetails details,
+    double pxPerMs,
+    double laneHeight,
+  ) {
+    final AudioClipItem? base = _dragBase;
+    final String? fromTrackId = _dragTrackId;
+    if (base == null || fromTrackId == null || pxPerMs <= 0) return;
+    final int dMs = ((details.localPosition.dx - _dragStartLocal.dx) /
+            pxPerMs)
+        .round();
+    setState(() {
+      switch (_dragMode) {
+        case 'trimL':
+          final int maxShift = base.spanMs - 250;
+          final int shift = dMs.clamp(-base.sourceStartMs, maxShift);
+          _updateClip(
+            fromTrackId,
+            base.copyWith(
+              sourceStartMs: base.sourceStartMs + shift,
+              startMs: math.max(0, base.startMs + shift),
+            ),
+          );
+        case 'trimR':
+          final int? srcDur = _sourceDurations[base.sourcePath];
+          final int maxShift = srcDur == null
+              ? 1 << 40
+              : srcDur - base.sourceEndMs;
+          final int shift =
+              dMs.clamp(-(base.spanMs - 250), math.max(0, maxShift));
+          _updateClip(
+            fromTrackId,
+            base.copyWith(sourceEndMs: base.sourceEndMs + shift),
+          );
+        default: // move (same track; cross-track moves use
+          // the panel's track buttons — a drag that re-parents
+          // its own gesture widget mid-flight is not reliable)
+          final int newStart = math.max(0, base.startMs + dMs);
+          _updateClip(
+            fromTrackId,
+            base.copyWith(startMs: newStart),
+          );
+      }
+    });
+  }
+
+  void _clipPanEnd(DragEndDetails details) {
+    if (_dragBase == null) return;
+    _dragBase = null;
+    _dragTrackId = null;
+    _persist();
+  }
+
+  void _clipPanCancel() {
+    if (_dragBase == null) return;
+    _dragBase = null;
+    _dragTrackId = null;
+    _persist();
+  }
+
+  /// Moves a clip to the track above/below (panel route,
+  /// same timeline position).
+  void _moveClipToTrack(int delta) {
+    final ({AudioTrackItem track, AudioClipItem clip})? sel =
+        _selectedClip();
+    if (sel == null) return;
+    final int fromIndex =
+        _doc.tracks.indexWhere((AudioTrackItem t) => t.id == sel.track.id);
+    final int toIndex = fromIndex + delta;
+    if (fromIndex < 0 || toIndex < 0 || toIndex >= _doc.tracks.length) {
+      return;
+    }
+    _pushHistory();
+    final List<AudioTrackItem> tracks = List<AudioTrackItem>.of(_doc.tracks);
+    tracks[fromIndex] = sel.track.copyWith(clips: <AudioClipItem>[
+      for (final AudioClipItem c in sel.track.clips)
+        if (c.id != sel.clip.id) c,
+    ]);
+    tracks[toIndex] = tracks[toIndex].copyWith(
+      clips: <AudioClipItem>[...tracks[toIndex].clips, sel.clip],
+    );
+    _doc = _doc.copyWith(tracks: tracks);
+    setState(() {
+      _selectedTrackId = tracks[toIndex].id;
+    });
+    _persist();
+  }
+
+  /// Split the selected clip at the playhead: the source
+  /// offset accounts for the FX duration scaling, fades stay
+  /// on the outer edges only, and both halves keep the chain
+  /// (their renders re-key to the new spans).
+  void _splitSelectedAtPlayhead() {
+    final ({AudioTrackItem track, AudioClipItem clip})? sel =
+        _selectedClip();
+    if (sel == null) return;
+    final AudioClipItem clip = sel.clip;
+    final int offset = _positionMs - clip.startMs;
+    if (offset < 250 || offset > clip.durationMs - 250) {
+      _showNote('Park the playhead inside the clip to split it.');
+      return;
+    }
+    final int sourceSplit =
+        clip.sourceStartMs + (offset * clip.fx.durationDivisor).round();
+    final AudioClipItem left = clip.copyWith(
+      sourceEndMs: sourceSplit,
+      fadeOutMs: 0,
+      clearFxRender: true,
+    );
+    final AudioClipItem right = AudioClipItem(
+      id: _newId('c'),
+      name: clip.name,
+      sourcePath: clip.sourcePath,
+      startMs: _positionMs,
+      sourceStartMs: sourceSplit,
+      sourceEndMs: clip.sourceEndMs,
+      volume: clip.volume,
+      fadeInMs: 0,
+      fadeOutMs: clip.fadeOutMs,
+      fx: clip.fx,
+    );
+    _pushHistory();
+    _updateTrack(sel.track.copyWith(clips: <AudioClipItem>[
+      for (final AudioClipItem c in sel.track.clips)
+        if (c.id == clip.id) left else c,
+      right,
+    ]));
+    setState(() {
+      _selectedClipId = right.id;
+    });
+    _persist();
+    _ensurePeaks(left);
+    _ensurePeaks(right);
+  }
+
+  void _toggleLoopForSelection() {
+    final ({AudioTrackItem track, AudioClipItem clip})? sel =
+        _selectedClip();
+    if (_doc.loopStartMs != null) {
+      _applyDoc(_doc.copyWith(clearLoop: true));
+      return;
+    }
+    if (sel != null) {
+      _applyDoc(_doc.copyWith(
+        loopStartMs: sel.clip.startMs,
+        loopEndMs: sel.clip.endMs,
+      ));
+    } else if (_doc.totalMs > 0) {
+      _applyDoc(_doc.copyWith(loopStartMs: 0, loopEndMs: _doc.totalMs));
+    }
+  }
+
+  Future<void> _ensureSourceDuration(AudioClipItem clip) async {
+    if (_sourceDurations.containsKey(clip.sourcePath)) return;
+    final int? ms = await _probeDurationMs(clip.sourcePath);
+    if (ms != null && mounted) setState(() {});
+  }
+
   Widget _buildClipBlock(
     AudioTrackItem track,
     AudioClipItem clip,
@@ -1002,6 +1237,12 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             _selectedTrackId = track.id;
           });
         },
+        onPanStart: (DragStartDetails details) =>
+            _clipPanStart(track, clip, details, width),
+        onPanUpdate: (DragUpdateDetails details) =>
+            _clipPanUpdate(details, pxPerMs, 64),
+        onPanEnd: _clipPanEnd,
+        onPanCancel: _clipPanCancel,
         child: Container(
           width: width,
           height: 52,
@@ -1045,6 +1286,21 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                     ),
                   ),
                 ),
+                // Trim handles.
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 5,
+                  child: Container(color: const Color(0x66FFFFFF)),
+                ),
+                Positioned(
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 5,
+                  child: Container(color: const Color(0x66FFFFFF)),
+                ),
               ],
             ),
           ),
@@ -1064,6 +1320,9 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     if (sel == null) return const SizedBox.shrink();
     final AudioTrackItem track = sel.track;
     final AudioClipItem clip = sel.clip;
+    _ensureSourceDuration(clip);
+    final int srcDur =
+        _sourceDurations[clip.sourcePath] ?? clip.sourceEndMs;
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
@@ -1145,6 +1404,123 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               });
             },
             onChangeEnd: (_) => _persist(),
+          ),
+          _MiniSlider(
+            label: 'Trim start',
+            value: clip.sourceStartMs.toDouble(),
+            min: 0,
+            max: math.max(0, clip.sourceEndMs - 250).toDouble(),
+            text: _fmtMs(clip.sourceStartMs),
+            onChangeStart: (_) => _pushHistory(),
+            onChanged: (double v) {
+              final int next = v.round();
+              final int delta = next - clip.sourceStartMs;
+              setState(() {
+                _updateClip(
+                  track.id,
+                  clip.copyWith(
+                    sourceStartMs: next,
+                    startMs: math.max(0, clip.startMs + delta),
+                    clearFxRender: true,
+                  ),
+                );
+              });
+            },
+            onChangeEnd: (_) => _persist(),
+          ),
+          _MiniSlider(
+            label: 'Trim end',
+            value: clip.sourceEndMs.toDouble(),
+            min: (clip.sourceStartMs + 250).toDouble(),
+            max: math.max(clip.sourceStartMs + 250, srcDur).toDouble(),
+            text: _fmtMs(clip.sourceEndMs),
+            onChangeStart: (_) => _pushHistory(),
+            onChanged: (double v) {
+              setState(() {
+                _updateClip(
+                  track.id,
+                  clip.copyWith(
+                    sourceEndMs: v.round(),
+                    clearFxRender: true,
+                  ),
+                );
+              });
+            },
+            onChangeEnd: (_) => _persist(),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.call_split,
+                  label: 'Split at playhead',
+                  onTap: _splitSelectedAtPlayhead,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.repeat,
+                  label: _doc.loopStartMs != null
+                      ? 'Clear loop'
+                      : 'Loop this clip',
+                  onTap: _toggleLoopForSelection,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.keyboard_arrow_left,
+                  label: '0.1s',
+                  onTap: () {
+                    _pushHistory();
+                    _updateClip(
+                      track.id,
+                      clip.copyWith(
+                        startMs: math.max(0, clip.startMs - 100),
+                      ),
+                    );
+                    _persist();
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.keyboard_arrow_right,
+                  label: '0.1s',
+                  onTap: () {
+                    _pushHistory();
+                    _updateClip(
+                      track.id,
+                      clip.copyWith(startMs: clip.startMs + 100),
+                    );
+                    _persist();
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.arrow_upward,
+                  label: 'Track',
+                  onTap: () => _moveClipToTrack(-1),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.arrow_downward,
+                  label: 'Track',
+                  onTap: () => _moveClipToTrack(1),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 6),
           Row(
