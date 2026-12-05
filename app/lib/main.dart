@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import 'ai_connect.dart';
+import 'ai_config.dart';
 import 'app_settings.dart';
 import 'audio_studio.dart';
 import 'premium.dart';
@@ -7664,9 +7665,12 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _disconnectAi() async {
     final AiKeyStore store = AiKeyStore();
     final String pid = _aiProvider?.id ?? 'gemini';
-    await store.deleteKey(pid);
-    if (pid == 'openrouter') {
-      await store.deleteKey('openrouter_model');
+    // Vydra AI has no key on the phone — nothing to wipe.
+    if (pid != 'vydra') {
+      await store.deleteKey(pid);
+      if (pid == 'openrouter') {
+        await store.deleteKey('openrouter_model');
+      }
     }
     if (!mounted) return;
     setState(() {
@@ -7674,8 +7678,9 @@ class _EditorScreenState extends State<EditorScreen> {
       _aiProvider = null;
       _aiChat.clear();
       _aiChatController.clear();
-      _aiConnectNote =
-          'Disconnected — your key was wiped from this phone.';
+      _aiConnectNote = pid == 'vydra'
+          ? 'Disconnected from Vydra AI.'
+          : 'Disconnected — your key was wiped from this phone.';
     });
   }
 
@@ -9196,6 +9201,98 @@ class _EditorScreenState extends State<EditorScreen> {
   /// connect screen (provider picker, step card, key field
   /// with Paste, Test & Connect); connected it becomes the
   /// chat box. The key is never shown again once saved.
+  /// The Vydra AI row at the top of the Connect card (M5 P6):
+  /// the built-in door — no key, no setup. Until the server is
+  /// deployed and the endpoint configured (M6), the row shows
+  /// the honest launching state and offers no Connect button.
+  Widget _buildVydraAiRow() {
+    final bool live = kVydraAiEndpoint.isNotEmpty;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Row(
+        children: <Widget>[
+          const Icon(
+            Icons.auto_awesome,
+            size: 20,
+            color: VydraColors.silver,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text(
+                  'Vydra AI',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  live
+                      ? 'Built in — no key needed. A small free '
+                          'daily quota; Vydra Pass raises it.'
+                      : 'Vydra AI — launching with Vydra Pass',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (live)
+            TextButton(
+              onPressed: _aiConnectBusy ? null : _connectVydraAi,
+              child: const Text('Connect'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Connects the built-in Vydra AI: a real ping round-trip to
+  /// the server first (no quota spent); only a reply marks the
+  /// chat connected. Nothing is stored — there is no key.
+  Future<void> _connectVydraAi() async {
+    setState(() {
+      _aiConnectBusy = true;
+      _aiConnectNote = null;
+    });
+    try {
+      final String? fp = await LicenseChannel().deviceFingerprint();
+      final VydraAiProvider provider = VydraAiProvider(
+        endpoint: kVydraAiEndpoint,
+        deviceId: fp ?? 'unknown-device',
+        passLive: () =>
+            PremiumController.instance.passEntitlementLive(),
+      );
+      await provider.testConnection();
+      if (!mounted) return;
+      setState(() {
+        _aiProvider = provider;
+        _aiConnected = true;
+        _aiConnectBusy = false;
+        _aiConnectNote =
+            'Connected to Vydra AI — describe an edit below.';
+      });
+    } on AiChatException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _aiConnectBusy = false;
+        _aiConnectNote = e.message;
+      });
+    }
+  }
+
   Widget _buildConnectCard() {
     if (!_aiConnected) {
       return _aiCardShell(
@@ -9228,6 +9325,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 fontSize: 12, color: VydraColors.textSecondary),
           ),
           const SizedBox(height: 12),
+          _buildVydraAiRow(),
+          const SizedBox(height: 8),
           _providerRow(
             id: 'gemini',
             icon: Icons.auto_awesome,

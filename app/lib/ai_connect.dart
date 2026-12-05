@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'ai_config.dart';
+
 /// Connect AI (Phase 8 revised): the provider layer behind the
 /// AI Studio chat box.
 ///
@@ -514,6 +516,133 @@ class OpenRouterProvider implements AiProvider {
     } on HandshakeException {
       throw const AiChatException(
           'Your AI couldn\'t be reached — check the '
+          'connection and try again.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+/// Vydra AI (M5 P6): the built-in provider — no key, no setup.
+/// It talks to Vydra's own small server (the proxy in the
+/// repo's `server/` folder), which holds the Gemini key as a
+/// server secret and enforces a per-device daily quota (small
+/// free, generous with Vydra Pass). The app sends its device
+/// fingerprint as the quota identity and — while a Pass is
+/// live — the entitlement token (a documented stub until M6
+/// replaces it with a store-signed token; see ai_config.dart).
+///
+/// The provider is only ever constructed when
+/// kVydraAiEndpoint is configured (M6, after the server is
+/// deployed); before that the Connect panel shows the honest
+/// "launching with Vydra Pass" state and no chat is possible.
+class VydraAiProvider implements AiProvider {
+  VydraAiProvider({
+    required this.endpoint,
+    required this.deviceId,
+    required this.passLive,
+  });
+
+  /// The deployed server's base URL (ai_config.dart).
+  final String endpoint;
+
+  /// The device fingerprint — the server's quota identity.
+  final String deviceId;
+
+  /// Whether a Vydra Pass entitlement is live right now
+  /// (PremiumController route B), read per request.
+  final bool Function() passLive;
+
+  @override
+  String get id => 'vydra';
+
+  @override
+  String get displayName => 'Vydra AI';
+
+  @override
+  Future<String> chat({
+    required String systemInstruction,
+    required List<AiChatMessage> history,
+  }) async {
+    final Map<String, dynamic> body = <String, dynamic>{
+      'deviceId': deviceId,
+      if (passLive()) 'entitlementToken': kVydraPassTokenStub,
+      'system': systemInstruction,
+      'messages': <Map<String, dynamic>>[
+        for (final AiChatMessage m in history)
+          <String, dynamic>{
+            'role': m.fromUser ? 'user' : 'model',
+            'text': m.text,
+          },
+      ],
+    };
+    final dynamic decoded = await _post(body);
+    final String reply =
+        decoded is Map ? (decoded['reply'] as String? ?? '') : '';
+    if (reply.trim().isEmpty) {
+      throw const AiChatException(
+          'Vydra AI couldn\'t answer that — try different words.');
+    }
+    return reply;
+  }
+
+  @override
+  Future<void> testConnection() async {
+    // The server's ping costs no quota and calls no model.
+    final dynamic decoded =
+        await _post(<String, dynamic>{'ping': true});
+    if (decoded is! Map || decoded['reply'] != 'ready') {
+      throw const AiChatException(
+          'Vydra AI couldn\'t be reached — try again in a moment.');
+    }
+  }
+
+  Future<dynamic> _post(Map<String, dynamic> body) async {
+    final Uri uri = Uri.parse('$endpoint/chat');
+    final HttpClient client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 20);
+    try {
+      final HttpClientRequest req = await client.postUrl(uri);
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode(body));
+      final HttpClientResponse resp =
+          await req.close().timeout(const Duration(seconds: 60));
+      final String text = await resp.transform(utf8.decoder).join();
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(text);
+      } catch (_) {
+        decoded = null;
+      }
+      if (resp.statusCode == 429) {
+        final String serverWords = decoded is Map
+            ? (decoded['error'] as String? ?? '')
+            : '';
+        throw AiChatException(serverWords.isNotEmpty
+            ? serverWords
+            : 'Vydra AI\'s daily free chats are used up — '
+                'Vydra Pass raises the limit, or connect your '
+                'own AI below.');
+      }
+      if (resp.statusCode != 200) {
+        throw const AiChatException(
+            'Vydra AI couldn\'t answer just then — try again '
+            'in a moment.');
+      }
+      return decoded;
+    } on AiChatException {
+      rethrow;
+    } on SocketException {
+      throw const AiChatException(
+          'Vydra AI couldn\'t be reached — check the '
+          'connection and try again.');
+    } on TimeoutException {
+      throw const AiChatException(
+          'Vydra AI couldn\'t be reached — check the '
+          'connection and try again.');
+    } on HandshakeException {
+      throw const AiChatException(
+          'Vydra AI couldn\'t be reached — check the '
           'connection and try again.');
     } finally {
       client.close(force: true);
