@@ -26,7 +26,8 @@ const int kGradeLutSize = 17;
 ///
 ///   exposure → temperature/tint gains → contrast →
 ///   highlights/shadows (luma-masked) → brilliance (luma-ratio)
-///   → whites/blacks points → vibrance → saturation → fade
+///   → whites/blacks points → vibrance → saturation →
+///   HSL mixer → colour wheels (luma-band tints) → fade
 ///
 /// Slider mapping: exposure −100..+100 = −2..+2 stops; contrast
 /// and saturation are multipliers 1 + v/100; the rest are v/100
@@ -87,6 +88,15 @@ extension GradeColorTools on GradeSettings {
     for (int ch = 0; ch < 4; ch++) {
       for (int pt = 0; pt < 3; pt++) {
         if (curveAt(ch, pt) != 0) return false;
+      }
+    }
+    return true;
+  }
+
+  bool get _wheelsAllZero {
+    for (int b = 0; b < 3; b++) {
+      for (int c = 0; c < 3; c++) {
+        if (wheelAt(b, c) != 0) return false;
       }
     }
     return true;
@@ -219,6 +229,35 @@ double _luma(double r, double g, double b) =>
     r = hr;
     g = hg;
     b = hb;
+  }
+  // 7c. Colour wheels (glow-up round): a faithful port of
+  // color_grade.py's _apply_color_wheels in its v3 form —
+  // each band's [r, g, b] tint is weighted by its luma band
+  // (shadows (1−L)², midtones 4L(1−L), highlights L²) and
+  // added at 0.25 strength, then clipped. Same chain
+  // position as the toolbox: after the HSL mixer, before
+  // fade. Cross-checked against the toolbox function on a
+  // colour grid (max abs diff ~1e-7, float32 noise).
+  if (!grade._wheelsAllZero) {
+    final double l = _luma(r, g, b);
+    final double wSh = (1.0 - l) * (1.0 - l);
+    final double wMid = 4.0 * l * (1.0 - l);
+    final double wHi = l * l;
+    r = _clamp01(r +
+        0.25 *
+            (wSh * grade.wheelAt(0, 0) +
+                wMid * grade.wheelAt(1, 0) +
+                wHi * grade.wheelAt(2, 0)));
+    g = _clamp01(g +
+        0.25 *
+            (wSh * grade.wheelAt(0, 1) +
+                wMid * grade.wheelAt(1, 1) +
+                wHi * grade.wheelAt(2, 1)));
+    b = _clamp01(b +
+        0.25 *
+            (wSh * grade.wheelAt(0, 2) +
+                wMid * grade.wheelAt(1, 2) +
+                wHi * grade.wheelAt(2, 2)));
   }
   // 8. Fade: lift the blacks toward grey and pull the whites
   // down a touch — the matte-film look. (The toolbox applies
@@ -525,3 +564,116 @@ GradeSettings autoGradeFromAnalysis(FrameAnalysis a) {
     tint: tint,
   );
 }
+
+/// One named Look in the Adjust panel's Looks row (glow-up
+/// round): a real [GradeSettings] preset — nothing about it
+/// is faked; the thumbnail is the playhead frame rendered
+/// through this exact grade, and tapping applies this exact
+/// grade as one undoable step. Only LUT-expressible fields
+/// are used, so the thumbnail is precisely what applying
+/// the look produces (spatial effects are not smuggled in).
+class GradeLook {
+  const GradeLook(this.id, this.name, this.grade);
+
+  final String id;
+  final String name;
+  final GradeSettings grade;
+}
+
+/// The Looks row presets. "Original" is the neutral grade.
+const List<GradeLook> kGradeLooks = <GradeLook>[
+  GradeLook('original', 'Original', GradeSettings()),
+  GradeLook(
+    'cinematic',
+    'Cinematic',
+    GradeSettings(
+      contrast: 18,
+      saturation: -12,
+      temperature: -6,
+      highlights: -15,
+      shadows: 8,
+      blacks: -8,
+      fade: 10,
+      // Teal shadows, warm highlights — the film split-tone,
+      // through the colour wheels.
+      wheels: <double>[
+        -0.10, 0.25, 0.35, // shadows
+        0.0, 0.0, 0.0, // midtones
+        0.30, 0.12, -0.15, // highlights
+      ],
+    ),
+  ),
+  GradeLook(
+    'warm',
+    'Warm',
+    GradeSettings(
+      temperature: 22,
+      vibrance: 12,
+      saturation: 6,
+      highlights: -5,
+      fade: 6,
+    ),
+  ),
+  GradeLook(
+    'cold',
+    'Cold',
+    GradeSettings(
+      temperature: -24,
+      tint: -4,
+      saturation: -4,
+      contrast: 8,
+      exposure: 2,
+    ),
+  ),
+  GradeLook(
+    'vivid',
+    'Vivid',
+    GradeSettings(
+      saturation: 32,
+      vibrance: 20,
+      contrast: 10,
+      brilliance: 6,
+    ),
+  ),
+  GradeLook(
+    'fade',
+    'Fade',
+    GradeSettings(
+      fade: 38,
+      contrast: -14,
+      blacks: 16,
+      saturation: -10,
+    ),
+  ),
+  GradeLook(
+    'mono',
+    'Mono',
+    GradeSettings(
+      saturation: -100,
+      contrast: 12,
+      brilliance: 8,
+    ),
+  ),
+  GradeLook(
+    'punch',
+    'Punch',
+    GradeSettings(
+      contrast: 26,
+      saturation: 10,
+      vibrance: 10,
+      blacks: -12,
+      whites: 8,
+    ),
+  ),
+  GradeLook(
+    'soft',
+    'Soft',
+    GradeSettings(
+      contrast: -8,
+      fade: 14,
+      saturation: -6,
+      highlights: -12,
+      brilliance: -10,
+    ),
+  ),
+];

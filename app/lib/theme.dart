@@ -128,6 +128,118 @@ class VydraColors {
   static const Color error = Color(0xFFFF6B6B);
 }
 
+/// Meaningful colour for tool tiles (glow-up addition,
+/// 2026-12-05, Sheroz: "instead of black and white, the
+/// color will represent their buttons"). Every strip tile
+/// gets a signature hue — one family per tab, distinct per
+/// tool, tasteful saturation: colour carries MEANING, it is
+/// not decoration confetti. The tile's icon glyph takes the
+/// hue and its icon box a soft tint of it (stronger when
+/// selected); labels stay white/neutral for readability.
+/// Tiles whose label is absent here keep the chrome look.
+const Map<String, Color> kToolAccentColors = <String, Color>{
+  // Edit family — steel blues.
+  'Trim': Color(0xFF4FC3F7),
+  'Split': Color(0xFF29B6F6),
+  'Import': Color(0xFF90A4AE),
+  'Speed': Color(0xFF64B5F6),
+  'Speed & Reverse': Color(0xFF64B5F6),
+  'Text': Color(0xFF90CAF9),
+  'Text Editor': Color(0xFF90CAF9),
+  // Color & Image family — the Lightroom-warm set.
+  'Adjust': Color(0xFFFFB300),
+  'Color Studio': Color(0xFFFFB300),
+  'Auto Grade': Color(0xFF7E57C2),
+  'Reset': Color(0xFFB0BEC5),
+  'Clarity & Sharpen': Color(0xFF4DD0E1),
+  'Perspective': Color(0xFF00897B),
+  'Color Tools': Color(0xFFEF5350),
+  'Mask Blur': Color(0xFF9575CD),
+  'Color Scopes': Color(0xFF4CE0B3),
+  'Motion Blur': Color(0xFF29B6F6),
+  'LockSteady': Color(0xFF9CCC65),
+  'Smart Continuity': Color(0xFF26C6DA),
+  // Effects & Tracking family — violets (Chroma Key is the
+  // honourable exception: its colour is its meaning, the
+  // green screen).
+  'Auto Follow': Color(0xFFB39DDB),
+  '3D Track': Color(0xFF7E57C2),
+  'Overlays': Color(0xFFBA68C8),
+  'Animation': Color(0xFFAB47BC),
+  'Cutout': Color(0xFFCE93D8),
+  'Particles': Color(0xFFF06292),
+  'Chroma Key': Color(0xFF43A047),
+  'Split Screen': Color(0xFF5C6BC0),
+  // Audio family — warm + teal.
+  'Audio Tools': Color(0xFF26A69A),
+  'Volume Envelope': Color(0xFFFFA726),
+  'Beat Grid': Color(0xFFFFCA28),
+  'Beat Pump': Color(0xFFFF7043),
+  'DJ Blend': Color(0xFFEC407A),
+  'Audio Split': Color(0xFF4DB6AC),
+  'Voice Enhance': Color(0xFF26C6DA),
+  'Noise Reduce': Color(0xFF80CBC4),
+  // AI Studio family — purple sparkle.
+  'Connect AI': Color(0xFFCE93D8),
+  'Match This Edit': Color(0xFFBA68C8),
+  'AI Edit Session': Color(0xFFB388FF),
+  'Brush Tracker': Color(0xFF9575CD),
+  'Object Remover': Color(0xFF7E57C2),
+  'Best Thumbnail': Color(0xFFF48FB1),
+  'Thumbnail': Color(0xFFF48FB1),
+  'Background Jobs': Color(0xFF7986CB),
+  // Export family.
+  'Vydra Pass': Color(0xFFFFD54F),
+  'Quality Inspector': Color(0xFFAED581),
+  'GIF Export': Color(0xFF4DD0E1),
+  'Platform Presets': Color(0xFF90CAF9),
+  // Photo workspace tiles.
+  'Layers': Color(0xFF90CAF9),
+  'Add Photo': Color(0xFF81C784),
+  'Add Text': Color(0xFFB39DDB),
+  'Edit Text': Color(0xFFB39DDB),
+  'Add Shape': Color(0xFFFFB74D),
+  'Add Solid': Color(0xFFF48FB1),
+  'Double Exposure': Color(0xFFBA68C8),
+  'Add Adjustment': Color(0xFFFFB300),
+  'Layer Blend': Color(0xFF4DD0E1),
+  'Mask Brush': Color(0xFF9575CD),
+  'Canvas': Color(0xFF26A69A),
+};
+
+/// The family hue each main tab's icon takes when selected
+/// (a subtle version of its tools' family; unselected tabs
+/// stay neutral chrome).
+const Map<String, Color> kTabAccentColors = <String, Color>{
+  'Edit': Color(0xFF64B5F6),
+  'Color & Image': Color(0xFFFFB300),
+  'Effects & Tracking': Color(0xFF9575CD),
+  'Audio': Color(0xFF26A69A),
+  'AI Studio': Color(0xFFB388FF),
+  'Export & License': Color(0xFF81C784),
+  'Layers': Color(0xFF64B5F6),
+  'Adjust': Color(0xFFFFB300),
+  'Mask': Color(0xFF9575CD),
+  'Text': Color(0xFFB388FF),
+  'Canvas': Color(0xFF26A69A),
+  'Export': Color(0xFF81C784),
+};
+
+/// The eight HSL band colours, in kHslBandNames order (band
+/// centre hues 0/30/60/120/180/240/275/315): the band chips
+/// wear their own colour, and the band's sliders take their
+/// gradients from it.
+const List<Color> kHslBandColors = <Color>[
+  Color(0xFFE53935), // Red
+  Color(0xFFFB8C00), // Orange
+  Color(0xFFFDD835), // Yellow
+  Color(0xFF43A047), // Green
+  Color(0xFF26C6DA), // Aqua
+  Color(0xFF1E88E5), // Blue
+  Color(0xFF8E24AA), // Purple
+  Color(0xFFD81B60), // Magenta
+];
+
 /// Corner radii — large and friendly, per the design system.
 class VydraRadii {
   VydraRadii._();

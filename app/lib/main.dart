@@ -1289,6 +1289,14 @@ class _EditorScreenState extends State<EditorScreen> {
   /// don't pile native calls up behind it.
   bool _gradeStillBusy = false;
 
+  /// Looks strip state: the ungraded source frame the thumbnails
+  /// were rendered from, and look id -> thumbnail path. A new
+  /// source (playhead moved to another frame) regenerates them.
+  String? _lookSource;
+  final Map<String, String> _lookThumbs = <String, String>{};
+  bool _looksBusy = false;
+  int _looksGen = 0;
+
   /// True while Auto Grade is analysing the playhead frame.
   bool _autoGrading = false;
 
@@ -3640,12 +3648,68 @@ class _EditorScreenState extends State<EditorScreen> {
   /// composed cube (project grade, then the playhead clip's
   /// correction) when the clip is corrected, else the project's
   /// own cube.
-  List<int> _previewLut() {
+  List<int> _previewLut() => _lutForGrade(_grade);
+
+  /// The preview LUT as if [g] were the project grade (the
+  /// playhead clip's correction still composes on top).
+  List<int> _lutForGrade(GradeSettings g) {
     final GradeSettings? clipGrade = _playheadClipGrade;
     if (clipGrade != null) {
-      return buildComposedGradeLut(_grade, clipGrade);
+      return buildComposedGradeLut(g, clipGrade);
     }
-    return buildGradeLut(_grade);
+    return buildGradeLut(g);
+  }
+
+  /// Renders the Looks thumbnails for the frame at the playhead
+  /// (once per source frame): the ungraded frame plus one graded
+  /// copy per preset, through the same native LUT route as the
+  /// preview still — so a thumbnail is exactly what applying the
+  /// look produces. Stale generations are discarded.
+  Future<void> _ensureLookThumbs() async {
+    if (_looksBusy) return;
+    final String? source = await _currentStillSourcePath();
+    if (!mounted || source == null) return;
+    if (source == _lookSource && _lookThumbs.isNotEmpty) return;
+    _looksBusy = true;
+    final int gen = ++_looksGen;
+    try {
+      final Map<String, String> made = <String, String>{};
+      for (final GradeLook look in kGradeLooks) {
+        if (look.id == 'original') continue;
+        try {
+          final List<String?> out =
+              await MobileVideoGrade.applyLutToImages(
+                imagePaths: <String>[source],
+                lutCube: _lutForGrade(look.grade),
+                lutSize: kGradeLutSize,
+              );
+          final String? first = out.isNotEmpty ? out.first : null;
+          if (first != null) made[look.id] = first;
+        } on PlatformException {
+          // One look failing leaves its tile as a placeholder;
+          // the rest still render.
+        }
+      }
+      if (!mounted || gen != _looksGen) return;
+      setState(() {
+        _lookSource = source;
+        _lookThumbs
+          ..clear()
+          ..addAll(made);
+      });
+    } finally {
+      _looksBusy = false;
+    }
+  }
+
+  /// Applies a preset look as ONE undoable step (the same
+  /// push-then-persist shape as every other grade change).
+  void _applyLook(GradeLook look) {
+    if (_grade.signature == look.grade.signature) return;
+    HapticFeedback.selectionClick();
+    _setGrade(look.grade);
+    _persistGrade();
+    _showSnack(context, 'Look applied: ${look.name}');
   }
 
   /// The spatial spec for the preview still: the project's
@@ -3876,7 +3940,10 @@ class _EditorScreenState extends State<EditorScreen> {
       _gradeOpen = !_gradeOpen;
       if (_gradeOpen) _colorPanel = null;
     });
-    if (_gradeOpen) _scheduleGradedStill();
+    if (_gradeOpen) {
+      _scheduleGradedStill();
+      _ensureLookThumbs();
+    }
   }
 
   /// Opens the Adjust panel focused on one group (the Clarity &
@@ -3895,6 +3962,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _maskDrawMode = false;
     });
     _scheduleGradedStill();
+    _ensureLookThumbs();
     _scrollToGradeGroup(focus);
   }
 
@@ -5593,7 +5661,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Icon(
                   Icons.workspace_premium_outlined,
                   size: 22,
-                  color: VydraColors.silver,
+                  // Vydra Pass gold — its signature colour.
+                  color: Color(0xFFFFD54F),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -5671,6 +5740,11 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool selected = index == _tab;
     final Color foreground =
         selected ? VydraColors.accent : VydraColors.textSecondary;
+    // The selected tab's ICON takes its family hue (glow-up
+    // addition); the label keeps the chrome treatment.
+    final Color iconColor = selected
+        ? (kTabAccentColors[tab.label] ?? VydraColors.accent)
+        : VydraColors.textSecondary;
     return Semantics(
       button: true,
       selected: selected,
@@ -5687,7 +5761,7 @@ class _EditorScreenState extends State<EditorScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(tab.icon, size: 22, color: foreground),
+              Icon(tab.icon, size: 22, color: iconColor),
               const SizedBox(height: 3),
               Text(
                 tab.label,
@@ -11229,16 +11303,26 @@ class _EditorScreenState extends State<EditorScreen> {
   /// drive a 3D LUT: the same values render the preview still
   /// and the export.
   Widget _buildGradeCard() {
+    final Color hslBandColor = kHslBandColors[_hslBand];
+    final Color curveChannelColor = _curveChannel == 1
+        ? const Color(0xFFE53935)
+        : _curveChannel == 2
+        ? const Color(0xFF43A047)
+        : _curveChannel == 3
+        ? const Color(0xFF1E88E5)
+        : const Color(0xFF9E9E9E);
     _GradeSliderRow slider(
       String label,
       int value,
       GradeSettings Function(GradeSettings g, int v) apply, {
       int min = -100,
+      List<Color>? gradient,
     }) {
       return _GradeSliderRow(
         label: label,
         value: value,
         min: min,
+        gradient: gradient,
         onChanged: (double v) => _setGrade(apply(_grade, v.round())),
         onChangeEnd: () => _persistGrade(),
         onReset: () {
@@ -11248,48 +11332,250 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     }
 
-    Widget groupLabel(String text, [String? group]) {
+    // A glass section card inside the Adjust panel: titled header,
+    // hairline divider, then the section's rows. The group key
+    // rides on the outer padding so the Color Tools shortcuts can
+    // still scroll a section into view.
+    Widget section(
+      String title,
+      IconData icon,
+      String? group,
+      List<Widget> children,
+    ) {
+      final bool focused = group != null && group == _gradeFocus;
       return Padding(
         key: group == null ? null : _gradeGroupKeys[group],
-        padding: const EdgeInsets.only(top: 10, bottom: 2),
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: group != null && group == _gradeFocus
-                ? VydraColors.silver
-                : VydraColors.textSecondary,
+        padding: const EdgeInsets.only(top: 10),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+          decoration: BoxDecoration(
+            gradient: VydraColors.glassSheen,
+            color: VydraColors.glassSurface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: VydraColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Icon(
+                    icon,
+                    size: 14,
+                    color: focused
+                        ? VydraColors.silver
+                        : VydraColors.textSecondary,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: focused
+                          ? VydraColors.silver
+                          : VydraColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+              const Divider(
+                height: 14,
+                thickness: 0.5,
+                color: VydraColors.glassDivider,
+              ),
+              ...children,
+            ],
           ),
         ),
       );
     }
 
-    Widget pickerChip(String label, bool selected, VoidCallback onTap) {
+    // An HSL band chip IN its band's colour: tinted when idle,
+    // filled with a bright ring when selected; dark text on the
+    // light bands (yellow, aqua...) so it stays readable.
+    Widget bandChip(int band) {
+      final Color c = kHslBandColors[band];
+      final bool selected = _hslBand == band;
+      final bool darkText = selected && c.computeLuminance() > 0.55;
       return GestureDetector(
-        onTap: onTap,
+        onTap: () => setState(() {
+          _hslBand = band;
+        }),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
-            color: selected
-                ? VydraColors.glassSelected
-                : VydraColors.surfaceFrosted,
+            color: selected ? c : c.withValues(alpha: 0.20),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: selected ? VydraColors.silver : VydraColors.border,
+              color: selected ? Colors.white : c.withValues(alpha: 0.55),
+              width: selected ? 1.5 : 1,
             ),
           ),
           child: Text(
-            label,
+            kHslBandNames[band],
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
               color: selected
-                  ? VydraColors.silver
+                  ? (darkText ? const Color(0xFF1A1A1A) : Colors.white)
                   : VydraColors.textSecondary,
             ),
           ),
         ),
+      );
+    }
+
+    // A tone-curve channel chip in its channel's colour.
+    Widget channelChip(int channel) {
+      final Color c = channel == 0
+          ? const Color(0xFF9E9E9E)
+          : channel == 1
+          ? const Color(0xFFE53935)
+          : channel == 2
+          ? const Color(0xFF43A047)
+          : const Color(0xFF1E88E5);
+      final bool selected = _curveChannel == channel;
+      return GestureDetector(
+        onTap: () => setState(() {
+          _curveChannel = channel;
+        }),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected ? c : c.withValues(alpha: 0.20),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selected ? Colors.white : c.withValues(alpha: 0.55),
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          child: Text(
+            kCurveChannelNames[channel],
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected ? Colors.white : VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      );
+    }
+
+    // The Looks strip: live thumbnails of the playhead frame
+    // through each preset (Original first). Tapping one applies
+    // it as a single undoable step.
+    Widget looksRow() {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Text(
+              'Looks',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 82,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: kGradeLooks.length,
+                separatorBuilder: (BuildContext c, int i) =>
+                    const SizedBox(width: 10),
+                itemBuilder: (BuildContext c, int i) {
+                  final GradeLook look = kGradeLooks[i];
+                  final String? thumb = look.id == 'original'
+                      ? _lookSource
+                      : _lookThumbs[look.id];
+                  final bool active = _grade.signature == look.grade.signature;
+                  return GestureDetector(
+                    onTap: () => _applyLook(look),
+                    child: Column(
+                      children: <Widget>[
+                        Container(
+                          width: 52,
+                          height: 52,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: active
+                                  ? VydraColors.silver
+                                  : VydraColors.border,
+                              width: active ? 2 : 1,
+                            ),
+                            color: VydraColors.surfaceFrosted,
+                          ),
+                          child: thumb == null
+                              ? const Icon(
+                                  Icons.image_outlined,
+                                  size: 18,
+                                  color: VydraColors.textTertiary,
+                                )
+                              : ClipRRect(
+                                  borderRadius: BorderRadius.circular(9),
+                                  child: Image.file(
+                                    File(thumb),
+                                    width: 52,
+                                    height: 52,
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          look.name,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: active
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: active
+                                ? VydraColors.textPrimary
+                                : VydraColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // The three colour wheels (Shadows / Midtones / Highlights).
+    Widget wheelsRow() {
+      const List<String> names = <String>[
+        'Shadows',
+        'Midtones',
+        'Highlights',
+      ];
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          for (int band = 0; band < 3; band++) ...<Widget>[
+            if (band > 0) const SizedBox(width: 8),
+            Expanded(
+              child: _ColorWheel(
+                label: names[band],
+                tintR: _grade.wheelAt(band, 0),
+                tintG: _grade.wheelAt(band, 1),
+                tintB: _grade.wheelAt(band, 2),
+                onChanged: (double r, double g, double b) =>
+                    _setGrade(_grade.withWheelTint(band, r, g, b)),
+                onChangeEnd: _persistGrade,
+              ),
+            ),
+          ],
+        ],
       );
     }
 
@@ -11331,75 +11617,98 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ],
           ),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 296),
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  groupLabel('Light', 'light'),
-                  slider(
-                    'Exposure',
-                    _grade.exposure,
-                    (GradeSettings g, int v) => g.copyWith(exposure: v),
-                  ),
-                  slider(
-                    'Contrast',
-                    _grade.contrast,
-                    (GradeSettings g, int v) => g.copyWith(contrast: v),
-                  ),
-                  slider(
-                    'Highlights',
-                    _grade.highlights,
-                    (GradeSettings g, int v) => g.copyWith(highlights: v),
-                  ),
-                  slider(
-                    'Shadows',
-                    _grade.shadows,
-                    (GradeSettings g, int v) => g.copyWith(shadows: v),
-                  ),
-                  slider(
-                    'Whites',
-                    _grade.whites,
-                    (GradeSettings g, int v) => g.copyWith(whites: v),
-                  ),
-                  slider(
-                    'Blacks',
-                    _grade.blacks,
-                    (GradeSettings g, int v) => g.copyWith(blacks: v),
-                  ),
-                  slider(
-                    'Brilliance',
-                    _grade.brilliance,
-                    (GradeSettings g, int v) => g.copyWith(brilliance: v),
-                  ),
-                  slider(
-                    'Fade',
-                    _grade.fade,
-                    (GradeSettings g, int v) => g.copyWith(fade: v),
-                  ),
-                  groupLabel('Color', 'color'),
-                  slider(
-                    'Saturation',
-                    _grade.saturation,
-                    (GradeSettings g, int v) => g.copyWith(saturation: v),
-                  ),
-                  slider(
-                    'Vibrance',
-                    _grade.vibrance,
-                    (GradeSettings g, int v) => g.copyWith(vibrance: v),
-                  ),
-                  slider(
-                    'Temperature',
-                    _grade.temperature,
-                    (GradeSettings g, int v) => g.copyWith(temperature: v),
-                  ),
-                  slider(
-                    'Tint',
-                    _grade.tint,
-                    (GradeSettings g, int v) => g.copyWith(tint: v),
-                  ),
-                  groupLabel('Color Tools', 'tools'),
+          looksRow(),
+          section('Light', Icons.wb_sunny_outlined, 'light', <Widget>[
+            slider(
+              'Exposure',
+              _grade.exposure,
+              (GradeSettings g, int v) => g.copyWith(exposure: v),
+              gradient: kGradLight,
+            ),
+            slider(
+              'Contrast',
+              _grade.contrast,
+              (GradeSettings g, int v) => g.copyWith(contrast: v),
+              gradient: kGradContrast,
+            ),
+            slider(
+              'Highlights',
+              _grade.highlights,
+              (GradeSettings g, int v) => g.copyWith(highlights: v),
+              gradient: kGradLight,
+            ),
+            slider(
+              'Shadows',
+              _grade.shadows,
+              (GradeSettings g, int v) => g.copyWith(shadows: v),
+              gradient: kGradLight,
+            ),
+            slider(
+              'Whites',
+              _grade.whites,
+              (GradeSettings g, int v) => g.copyWith(whites: v),
+              gradient: kGradLight,
+            ),
+            slider(
+              'Blacks',
+              _grade.blacks,
+              (GradeSettings g, int v) => g.copyWith(blacks: v),
+              gradient: kGradLight,
+            ),
+            slider(
+              'Brilliance',
+              _grade.brilliance,
+              (GradeSettings g, int v) => g.copyWith(brilliance: v),
+              gradient: kGradLight,
+            ),
+            slider(
+              'Fade',
+              _grade.fade,
+              (GradeSettings g, int v) => g.copyWith(fade: v),
+              gradient: kGradFade,
+            ),
+          ]),
+          section('Color', Icons.color_lens_outlined, 'color', <Widget>[
+            slider(
+              'Saturation',
+              _grade.saturation,
+              (GradeSettings g, int v) => g.copyWith(saturation: v),
+              gradient: kGradSaturation,
+            ),
+            slider(
+              'Vibrance',
+              _grade.vibrance,
+              (GradeSettings g, int v) => g.copyWith(vibrance: v),
+              gradient: kGradVibrance,
+            ),
+            slider(
+              'Temperature',
+              _grade.temperature,
+              (GradeSettings g, int v) => g.copyWith(temperature: v),
+              gradient: kGradTemperature,
+            ),
+            slider(
+              'Tint',
+              _grade.tint,
+              (GradeSettings g, int v) => g.copyWith(tint: v),
+              gradient: kGradTint,
+            ),
+          ]),
+          section('Colour Wheels', Icons.blur_circular, null, <Widget>[
+            wheelsRow(),
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'Drag a wheel\'s puck toward a colour to tint that '
+                'range; double-tap a wheel to reset it.',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ),
+          ]),
+          section('Color Tools', Icons.tune, 'tools', <Widget>[
                   const Padding(
                     padding: EdgeInsets.only(top: 4, bottom: 2),
                     child: Text(
@@ -11410,35 +11719,35 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
                   ),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: <Widget>[
-                      for (int b = 0; b < kHslBandNames.length; b++)
-                        pickerChip(
-                          kHslBandNames[b],
-                          _hslBand == b,
-                          () => setState(() {
-                            _hslBand = b;
-                          }),
-                        ),
-                    ],
-                  ),
-                  slider(
-                    'Hue',
-                    _grade.hslAt(_hslBand, 0),
-                    (GradeSettings g, int v) => g.withHsl(_hslBand, 0, v),
-                  ),
-                  slider(
-                    'Saturation',
-                    _grade.hslAt(_hslBand, 1),
-                    (GradeSettings g, int v) => g.withHsl(_hslBand, 1, v),
-                  ),
-                  slider(
-                    'Luminance',
-                    _grade.hslAt(_hslBand, 2),
-                    (GradeSettings g, int v) => g.withHsl(_hslBand, 2, v),
-                  ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (int b = 0; b < kHslBandNames.length; b++) bandChip(b),
+              ],
+            ),
+            slider(
+              'Hue',
+              _grade.hslAt(_hslBand, 0),
+              (GradeSettings g, int v) => g.withHsl(_hslBand, 0, v),
+              gradient: kGradHue,
+            ),
+            slider(
+              'Saturation',
+              _grade.hslAt(_hslBand, 1),
+              (GradeSettings g, int v) => g.withHsl(_hslBand, 1, v),
+              gradient: <Color>[const Color(0xFF8E8E93), hslBandColor],
+            ),
+            slider(
+              'Luminance',
+              _grade.hslAt(_hslBand, 2),
+              (GradeSettings g, int v) => g.withHsl(_hslBand, 2, v),
+              gradient: <Color>[
+                const Color(0xFF000000),
+                hslBandColor,
+                const Color(0xFFFFFFFF),
+              ],
+            ),
                   const Padding(
                     padding: EdgeInsets.only(top: 8, bottom: 2),
                     child: Text(
@@ -11450,45 +11759,59 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
                   ),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: <Widget>[
-                      for (int c = 0; c < kCurveChannelNames.length; c++)
-                        pickerChip(
-                          kCurveChannelNames[c],
-                          _curveChannel == c,
-                          () => setState(() {
-                            _curveChannel = c;
-                          }),
-                        ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (int c = 0; c < kCurveChannelNames.length; c++)
+                  channelChip(c),
+              ],
+            ),
+            slider(
+              'Shadows',
+              _grade.curveAt(_curveChannel, 0),
+              (GradeSettings g, int v) => g.withCurve(_curveChannel, 0, v),
+              gradient: _curveChannel == 0
+                  ? kGradLight
+                  : <Color>[
+                      const Color(0xFF000000),
+                      curveChannelColor,
+                      const Color(0xFFFFFFFF),
                     ],
-                  ),
-                  slider(
-                    'Shadows',
-                    _grade.curveAt(_curveChannel, 0),
-                    (GradeSettings g, int v) =>
-                        g.withCurve(_curveChannel, 0, v),
-                  ),
-                  slider(
-                    'Midtones',
-                    _grade.curveAt(_curveChannel, 1),
-                    (GradeSettings g, int v) =>
-                        g.withCurve(_curveChannel, 1, v),
-                  ),
-                  slider(
-                    'Highlights',
-                    _grade.curveAt(_curveChannel, 2),
-                    (GradeSettings g, int v) =>
-                        g.withCurve(_curveChannel, 2, v),
-                  ),
-                  groupLabel('Effects', 'effects'),
-                  slider(
-                    'Vignette',
-                    _grade.vignette,
-                    (GradeSettings g, int v) => g.copyWith(vignette: v),
-                    min: 0,
-                  ),
+            ),
+            slider(
+              'Midtones',
+              _grade.curveAt(_curveChannel, 1),
+              (GradeSettings g, int v) => g.withCurve(_curveChannel, 1, v),
+              gradient: _curveChannel == 0
+                  ? kGradLight
+                  : <Color>[
+                      const Color(0xFF000000),
+                      curveChannelColor,
+                      const Color(0xFFFFFFFF),
+                    ],
+            ),
+            slider(
+              'Highlights',
+              _grade.curveAt(_curveChannel, 2),
+              (GradeSettings g, int v) => g.withCurve(_curveChannel, 2, v),
+              gradient: _curveChannel == 0
+                  ? kGradLight
+                  : <Color>[
+                      const Color(0xFF000000),
+                      curveChannelColor,
+                      const Color(0xFFFFFFFF),
+                    ],
+            ),
+          ]),
+          section('Effects', Icons.auto_fix_high_outlined, 'effects', <Widget>[
+            slider(
+              'Vignette',
+              _grade.vignette,
+              (GradeSettings g, int v) => g.copyWith(vignette: v),
+              min: 0,
+              gradient: kGradVignette,
+            ),
                   slider(
                     'Grain',
                     _grade.grain,
@@ -11514,22 +11837,23 @@ class _EditorScreenState extends State<EditorScreen> {
                     (GradeSettings g, int v) => g.copyWith(sharpen: v),
                     min: 0,
                   ),
-                  groupLabel('Geometry', 'geometry'),
-                  slider(
-                    'Perspective V',
-                    _grade.perspectiveV,
-                    (GradeSettings g, int v) =>
-                        g.copyWith(perspectiveV: v),
-                  ),
-                  slider(
-                    'Perspective H',
-                    _grade.perspectiveH,
-                    (GradeSettings g, int v) =>
-                        g.copyWith(perspectiveH: v),
-                  ),
-                ],
+          ]),
+          section(
+            'Geometry',
+            Icons.crop_rotate_outlined,
+            'geometry',
+            <Widget>[
+              slider(
+                'Perspective V',
+                _grade.perspectiveV,
+                (GradeSettings g, int v) => g.copyWith(perspectiveV: v),
               ),
-            ),
+              slider(
+                'Perspective H',
+                _grade.perspectiveH,
+                (GradeSettings g, int v) => g.copyWith(perspectiveH: v),
+              ),
+            ],
           ),
           const SizedBox(height: 6),
           const Text(
@@ -20632,6 +20956,60 @@ class _PanelShellState extends State<_PanelShell> {
   }
 }
 
+/// Track gradients for the grade sliders, by meaning (the
+/// Lightroom cue): light values run black to white, temperature
+/// blue to orange, tint green to magenta, saturation grey to the
+/// full spectrum, hue the full rainbow.
+const List<Color> kGradLight = <Color>[Color(0xFF000000), Color(0xFFFFFFFF)];
+const List<Color> kGradContrast = <Color>[
+  Color(0xFFD6D6D6),
+  Color(0xFF8A8A8A),
+  Color(0xFF2E2E2E),
+];
+const List<Color> kGradFade = <Color>[Color(0xFF3A3A3A), Color(0xFFC9C9C9)];
+const List<Color> kGradSaturation = <Color>[
+  Color(0xFF8E8E93),
+  Color(0xFFE74C3C),
+  Color(0xFFF39C12),
+  Color(0xFFF1C40F),
+  Color(0xFF2ECC71),
+  Color(0xFF3498DB),
+  Color(0xFF9B59B6),
+];
+const List<Color> kGradVibrance = <Color>[
+  Color(0xFF8E8E93),
+  Color(0xFFB06A5F),
+  Color(0xFFC0A062),
+  Color(0xFFBDBB7A),
+  Color(0xFF7FA98C),
+  Color(0xFF7A9BB5),
+  Color(0xFF9A86AD),
+];
+const List<Color> kGradTemperature = <Color>[
+  Color(0xFF2D7DD2),
+  Color(0xFFB8C4CE),
+  Color(0xFFFF9E45),
+];
+const List<Color> kGradTint = <Color>[
+  Color(0xFF37D67A),
+  Color(0xFFB9B9B9),
+  Color(0xFFFF4FD8),
+];
+const List<Color> kGradHue = <Color>[
+  Color(0xFFE53935),
+  Color(0xFFFB8C00),
+  Color(0xFFFDD835),
+  Color(0xFF43A047),
+  Color(0xFF26C6DA),
+  Color(0xFF1E88E5),
+  Color(0xFF8E24AA),
+  Color(0xFFE53935),
+];
+const List<Color> kGradVignette = <Color>[
+  Color(0xFFEDEDED),
+  Color(0xFF000000),
+];
+
 class _GradeSliderRow extends StatelessWidget {
   const _GradeSliderRow({
     required this.label,
@@ -20640,6 +21018,7 @@ class _GradeSliderRow extends StatelessWidget {
     required this.onChangeEnd,
     required this.onReset,
     this.min = -100,
+    this.gradient,
   });
 
   final String label;
@@ -20652,8 +21031,52 @@ class _GradeSliderRow extends StatelessWidget {
   /// parameters, 0 for the Effects amounts.
   final int min;
 
+  /// The Lightroom treatment (glow-up round): when set, the
+  /// track paints THIS gradient — a gradient that MEANS the
+  /// parameter (blue→orange for Temperature, grey→rainbow
+  /// for Saturation, black→white for the Light family…) —
+  /// under a chrome thumb, instead of the flat accent track.
+  /// The gradient bar sits behind a transparent-tracked
+  /// slider, so the drag behaviour is the platform's own.
+  final List<Color>? gradient;
+
   @override
   Widget build(BuildContext context) {
+    final SliderThemeData theme = gradient == null
+        ? SliderTheme.of(context).copyWith(
+            activeTrackColor: VydraColors.accent,
+            inactiveTrackColor: const Color(0x3DFFFFFF),
+            thumbColor: VydraColors.accent,
+            trackHeight: 3,
+            thumbShape: const RoundSliderThumbShape(
+              enabledThumbRadius: 7,
+            ),
+            overlayShape: const RoundSliderOverlayShape(
+              overlayRadius: 14,
+            ),
+          )
+        : SliderTheme.of(context).copyWith(
+            activeTrackColor: Colors.transparent,
+            inactiveTrackColor: Colors.transparent,
+            thumbColor: VydraColors.silver,
+            trackHeight: 4,
+            thumbShape: const RoundSliderThumbShape(
+              enabledThumbRadius: 8,
+            ),
+            overlayShape: const RoundSliderOverlayShape(
+              overlayRadius: 14,
+            ),
+          );
+    final Widget slider = SliderTheme(
+      data: theme,
+      child: Slider(
+        value: value.toDouble(),
+        min: min.toDouble(),
+        max: 100,
+        onChanged: onChanged,
+        onChangeEnd: (_) => onChangeEnd(),
+      ),
+    );
     return Row(
       children: <Widget>[
         SizedBox(
@@ -20671,27 +21094,25 @@ class _GradeSliderRow extends StatelessWidget {
           ),
         ),
         Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: VydraColors.accent,
-              inactiveTrackColor: const Color(0x3DFFFFFF),
-              thumbColor: VydraColors.accent,
-              trackHeight: 3,
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 7,
-              ),
-              overlayShape: const RoundSliderOverlayShape(
-                overlayRadius: 14,
-              ),
-            ),
-            child: Slider(
-              value: value.toDouble(),
-              min: min.toDouble(),
-              max: 100,
-              onChanged: onChanged,
-              onChangeEnd: (_) => onChangeEnd(),
-            ),
-          ),
+          child: gradient == null
+              ? slider
+              : Stack(
+                  alignment: Alignment.center,
+                  children: <Widget>[
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      child: Container(
+                        height: 4,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(colors: gradient!),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    slider,
+                  ],
+                ),
         ),
         SizedBox(
           width: 36,
@@ -20707,6 +21128,214 @@ class _GradeSliderRow extends StatelessWidget {
       ],
     );
   }
+}
+
+/// A pure hue colour (HSV saturation/value 1) at [deg] degrees,
+/// as (r, g, b) in 0..1 — the wheel's puck math. A unit hue
+/// colour always has one component at 1.0, so a stored tint's
+/// strength is its largest component and its hue round-trips.
+(double, double, double) _wheelHueColour(double deg) {
+  final double h = deg % 360.0;
+  final double x = 1.0 - ((h / 60.0) % 2.0 - 1.0).abs();
+  if (h < 60) return (1.0, x, 0.0);
+  if (h < 120) return (x, 1.0, 0.0);
+  if (h < 180) return (0.0, 1.0, x);
+  if (h < 240) return (0.0, x, 1.0);
+  if (h < 300) return (x, 0.0, 1.0);
+  return (1.0, 0.0, x);
+}
+
+/// The hue (degrees) of an (r, g, b) colour, 0 when grey.
+double _wheelHueOf(double r, double g, double b) {
+  final double mx = math.max(r, math.max(g, b));
+  final double mn = math.min(r, math.min(g, b));
+  final double d = mx - mn;
+  if (d < 1e-9) return 0;
+  double h;
+  if (mx == r) {
+    h = 60.0 * (((g - b) / d) % 6.0);
+  } else if (mx == g) {
+    h = 60.0 * ((b - r) / d + 2.0);
+  } else {
+    h = 60.0 * ((r - g) / d + 4.0);
+  }
+  if (h < 0) h += 360.0;
+  return h;
+}
+
+/// One colour wheel (Shadows / Midtones / Highlights): a hue
+/// disc, desaturated toward the centre, with a draggable puck —
+/// direction is hue, distance is strength. Double-tap resets.
+/// The tint itself lives in the project's GradeSettings; this
+/// widget only renders and reports it.
+class _ColorWheel extends StatelessWidget {
+  const _ColorWheel({
+    required this.label,
+    required this.tintR,
+    required this.tintG,
+    required this.tintB,
+    required this.onChanged,
+    required this.onChangeEnd,
+  });
+
+  final String label;
+  final double tintR;
+  final double tintG;
+  final double tintB;
+  final void Function(double r, double g, double b) onChanged;
+  final VoidCallback onChangeEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    final double strength = math.max(
+      tintR.abs(),
+      math.max(tintG.abs(), tintB.abs()),
+    );
+    final double hueDeg = strength > 1e-4
+        ? _wheelHueOf(
+            tintR / strength,
+            tintG / strength,
+            tintB / strength,
+          )
+        : 0.0;
+    final (double hr, double hg, double hb) = _wheelHueColour(hueDeg);
+    final Color puckColor = strength > 1e-4
+        ? Color.fromARGB(
+            255,
+            (hr * 255).round(),
+            (hg * 255).round(),
+            (hb * 255).round(),
+          )
+        : const Color(0xFF8E8E93);
+    return Column(
+      children: <Widget>[
+        AspectRatio(
+          aspectRatio: 1,
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final double size = constraints.maxWidth;
+              final Offset centre = Offset(size / 2, size / 2);
+              final double radius = size / 2 - 4;
+              final double ang = (hueDeg - 90.0) * math.pi / 180.0;
+              final Offset puck = strength > 1e-4
+                  ? centre +
+                        Offset(math.cos(ang), math.sin(ang)) *
+                            (strength * radius)
+                  : centre;
+              void handle(Offset local) {
+                final Offset v = local - centre;
+                final double len = v.distance;
+                if (len < 1e-3) {
+                  onChanged(0, 0, 0);
+                  return;
+                }
+                final double s = math.min(len / radius, 1.0);
+                double deg =
+                    math.atan2(v.dy, v.dx) * 180.0 / math.pi + 90.0;
+                if (deg < 0) deg += 360.0;
+                final (double cr, double cg, double cb) =
+                    _wheelHueColour(deg);
+                onChanged(cr * s, cg * s, cb * s);
+              }
+
+              return GestureDetector(
+                onPanStart: (DragStartDetails d) =>
+                    handle(d.localPosition),
+                onPanUpdate: (DragUpdateDetails d) =>
+                    handle(d.localPosition),
+                onPanEnd: (_) => onChangeEnd(),
+                onDoubleTap: () {
+                  onChanged(0, 0, 0);
+                  onChangeEnd();
+                },
+                child: CustomPaint(
+                  painter: _WheelPainter(puck: puck, puckColor: puckColor),
+                  child: const SizedBox.expand(),
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Paints the wheel: a true-hue sweep disc (stops sampled every
+/// 30 degrees so the disc matches the puck's HSV math),
+/// desaturated toward the centre, with a chrome-ringed puck.
+class _WheelPainter extends CustomPainter {
+  _WheelPainter({required this.puck, required this.puckColor});
+
+  final Offset puck;
+  final Color puckColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Offset centre = Offset(size.width / 2, size.height / 2);
+    final double radius = math.min(size.width, size.height) / 2 - 4;
+    final Rect rect = Rect.fromCircle(center: centre, radius: radius);
+    final Paint huePaint = Paint()
+      ..shader = const SweepGradient(
+        colors: <Color>[
+          Color(0xFFFF0000),
+          Color(0xFFFF8000),
+          Color(0xFFFFFF00),
+          Color(0xFF80FF00),
+          Color(0xFF00FF00),
+          Color(0xFF00FF80),
+          Color(0xFF00FFFF),
+          Color(0xFF0080FF),
+          Color(0xFF0000FF),
+          Color(0xFF8000FF),
+          Color(0xFFFF00FF),
+          Color(0xFFFF0080),
+          Color(0xFFFF0000),
+        ],
+        transform: GradientRotation(-math.pi / 2),
+      ).createShader(rect);
+    canvas.drawCircle(centre, radius, huePaint);
+    final Paint corePaint = Paint()
+      ..shader = RadialGradient(
+        colors: <Color>[
+          Colors.white.withValues(alpha: 0.92),
+          Colors.white.withValues(alpha: 0.0),
+        ],
+        stops: const <double>[0.0, 0.72],
+      ).createShader(rect);
+    canvas.drawCircle(centre, radius, corePaint);
+    canvas.drawCircle(
+      centre,
+      radius,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..color = VydraColors.border,
+    );
+    canvas.drawCircle(puck, 11, Paint()..color = const Color(0x59000000));
+    canvas.drawCircle(
+      puck,
+      10,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5
+        ..color = VydraColors.silver,
+    );
+    canvas.drawCircle(puck, 8.5, Paint()..color = puckColor);
+  }
+
+  @override
+  bool shouldRepaint(_WheelPainter oldDelegate) =>
+      oldDelegate.puck != puck || oldDelegate.puckColor != puckColor;
 }
 
 /// One labelled trim slider row: "Start", the slider, and its time.
@@ -21195,6 +21824,7 @@ class _DockTile extends StatelessWidget {
     this.selected = false,
     this.premium = false,
     this.onTap,
+    this.accentColor,
   });
 
   final IconData icon;
@@ -21203,26 +21833,42 @@ class _DockTile extends StatelessWidget {
   final bool premium;
   final VoidCallback? onTap;
 
+  /// The tile's signature colour (glow-up addition): taken
+  /// from [accentColor] when given, else looked up by label
+  /// in kToolAccentColors. Null keeps the chrome treatment.
+  final Color? accentColor;
+
   @override
   Widget build(BuildContext context) {
+    final Color? accent = accentColor ?? kToolAccentColors[label];
     final Widget iconBox = Container(
       width: 28,
       height: 28,
       decoration: BoxDecoration(
-        color: selected || premium
-            ? VydraColors.accentSoft
-            : VydraColors.surfaceFrosted,
+        // The signature colour tints the icon box (soft at
+        // rest, stronger when selected); without one, the
+        // original chrome treatment applies.
+        color: accent != null
+            ? accent.withValues(alpha: selected ? 0.32 : 0.16)
+            : selected || premium
+                ? VydraColors.accentSoft
+                : VydraColors.surfaceFrosted,
         borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: VydraColors.border),
+        border: Border.all(
+          color: accent != null
+              ? accent.withValues(alpha: selected ? 0.8 : 0.4)
+              : VydraColors.border,
+        ),
       ),
       child: Icon(
         icon,
         size: 14,
-        color: selected
-            ? VydraColors.accent
-            : premium
-                ? VydraColors.silver
-                : VydraColors.textSecondary,
+        color: accent ??
+            (selected
+                ? VydraColors.accent
+                : premium
+                    ? VydraColors.silver
+                    : VydraColors.textSecondary),
       ),
     );
     return InkWell(

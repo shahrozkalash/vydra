@@ -1486,6 +1486,7 @@ class GradeSettings {
     this.perspectiveV = 0,
     this.hsl = const <int>[],
     this.curves = const <int>[],
+    this.wheels = const <double>[],
   });
 
   factory GradeSettings.fromJson(Map<String, dynamic>? json) {
@@ -1502,6 +1503,18 @@ class GradeSettings {
           i < raw.length
               ? ((raw[i] as num?)?.toInt() ?? 0).clamp(-100, 100)
               : 0,
+      ];
+    }
+
+    List<double> readWheels() {
+      final List<dynamic>? raw = json['wheels'] as List<dynamic>?;
+      if (raw == null) return const <double>[];
+      return <double>[
+        for (int i = 0; i < 9; i++)
+          i < raw.length
+              ? (((raw[i] as num?)?.toDouble() ?? 0.0).clamp(-1.0, 1.0))
+                  .toDouble()
+              : 0.0,
       ];
     }
 
@@ -1527,6 +1540,7 @@ class GradeSettings {
       perspectiveV: read('perspectiveV'),
       hsl: readList('hsl', 24),
       curves: readList('curves', 12),
+      wheels: readWheels(),
     );
   }
 
@@ -1567,6 +1581,15 @@ class GradeSettings {
   /// each −100..+100. Empty reads as all-zero via [curveAt].
   final List<int> curves;
 
+  /// Colour wheels (glow-up round, 2026-12-05): three
+  /// luma-band tints — shadows, midtones, highlights — each
+  /// an [r, g, b] triple in −1..1, stored flat as 9 doubles.
+  /// A port of color_grade.py's color_wheels in its v3 form
+  /// (balance 0, blending 1, no global wheel — the app
+  /// exposes exactly the three band wheels). Empty reads as
+  /// all-zero via [wheelAt].
+  final List<double> wheels;
+
   /// One HSL mixer value: [band] 0..7, [component] 0 = hue,
   /// 1 = saturation, 2 = luminance.
   int hslAt(int band, int component) {
@@ -1597,6 +1620,36 @@ class GradeSettings {
     ];
     next[channel * 3 + point] = value.clamp(-100, 100);
     return copyWith(curves: next);
+  }
+
+  /// One colour-wheel tint component: [band] 0 = shadows,
+  /// 1 = midtones, 2 = highlights; [channel] 0 = r, 1 = g,
+  /// 2 = b. Out-of-range reads as 0 (the neutral tint).
+  double wheelAt(int band, int channel) {
+    final int i = band * 3 + channel;
+    return (i >= 0 && i < wheels.length) ? wheels[i] : 0.0;
+  }
+
+  /// This grade with one wheel's tint replaced (components
+  /// clamped to the toolbox's −1..1).
+  GradeSettings withWheelTint(int band, double r, double g, double b) {
+    final List<double> next = <double>[
+      for (int bb = 0; bb < 3; bb++)
+        for (int c = 0; c < 3; c++) wheelAt(bb, c),
+    ];
+    next[band * 3] = r.clamp(-1.0, 1.0).toDouble();
+    next[band * 3 + 1] = g.clamp(-1.0, 1.0).toDouble();
+    next[band * 3 + 2] = b.clamp(-1.0, 1.0).toDouble();
+    return copyWith(wheels: next);
+  }
+
+  bool get _wheelsNeutral {
+    for (int b = 0; b < 3; b++) {
+      for (int c = 0; c < 3; c++) {
+        if (wheelAt(b, c) != 0) return false;
+      }
+    }
+    return true;
   }
 
   bool get _hslNeutral {
@@ -1639,7 +1692,8 @@ class GradeSettings {
       perspectiveH == 0 &&
       perspectiveV == 0 &&
       _hslNeutral &&
-      _curvesNeutral;
+      _curvesNeutral &&
+      _wheelsNeutral;
 
   /// True when a LUT-expressible parameter is set (the point
   /// ops, the HSL mixer, or the tone curves).
@@ -1657,7 +1711,8 @@ class GradeSettings {
       temperature != 0 ||
       tint != 0 ||
       !_hslNeutral ||
-      !_curvesNeutral;
+      !_curvesNeutral ||
+      !_wheelsNeutral;
 
   /// True when a spatial Effect is set (vignette / grain /
   /// clarity / noise reduction / sharpen) — these need the
@@ -1689,6 +1744,12 @@ class GradeSettings {
     for (int i = 0; i < 4; i++) {
       for (int c = 0; c < 3; c++) {
         b.write('${curveAt(i, c)},');
+      }
+    }
+    b.write('|');
+    for (int i = 0; i < 3; i++) {
+      for (int c = 0; c < 3; c++) {
+        b.write('${wheelAt(i, c)},');
       }
     }
     return b.toString();
@@ -1736,6 +1797,7 @@ class GradeSettings {
     int? perspectiveV,
     List<int>? hsl,
     List<int>? curves,
+    List<double>? wheels,
   }) {
     return GradeSettings(
       exposure: exposure ?? this.exposure,
@@ -1759,6 +1821,7 @@ class GradeSettings {
       perspectiveV: perspectiveV ?? this.perspectiveV,
       hsl: hsl ?? this.hsl,
       curves: curves ?? this.curves,
+      wheels: wheels ?? this.wheels,
     );
   }
 
@@ -1794,6 +1857,11 @@ class GradeSettings {
         'curves': <int>[
           for (int ch = 0; ch < 4; ch++)
             for (int pt = 0; pt < 3; pt++) curveAt(ch, pt),
+        ],
+      if (!_wheelsNeutral)
+        'wheels': <double>[
+          for (int b = 0; b < 3; b++)
+            for (int c = 0; c < 3; c++) wheelAt(b, c),
         ],
     };
   }
