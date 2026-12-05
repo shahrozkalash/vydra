@@ -10244,12 +10244,18 @@ class _EditorScreenState extends State<EditorScreen> {
     required String title,
     required IconData icon,
     required List<Widget> children,
+    bool studio = false,
   }) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
-        gradient: VydraColors.surfaceSheen,
+        // The Studio treatment (Phase 2, Photo Editor): the
+        // floating-glass sheen instead of the opaque surface
+        // sheen, and a serif section header below. Opt-in so
+        // the AI Studio cards keep their Phase 1 dress.
+        gradient:
+            studio ? VydraColors.glassSheen : VydraColors.surfaceSheen,
         borderRadius: BorderRadius.circular(VydraRadii.card),
         border: Border.all(color: VydraColors.border),
       ),
@@ -10260,12 +10266,24 @@ class _EditorScreenState extends State<EditorScreen> {
             children: <Widget>[
               Icon(icon, size: 16, color: VydraColors.silver),
               const SizedBox(width: 8),
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: VydraColors.textPrimary,
+              Flexible(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: studio
+                      ? const TextStyle(
+                          fontFamily: 'Playfair Display',
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.1,
+                          color: VydraColors.textPrimary,
+                        )
+                      : const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: VydraColors.textPrimary,
+                        ),
                 ),
               ),
               const Spacer(),
@@ -24288,6 +24306,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final PhotoLayer? layer = _selectedPhotoLayer;
     if (layer == null || layer.type == 'adjustment') {
       return _aiCardShell(
+        studio: true,
         title: 'Mask brush',
         icon: Icons.brush,
         children: const <Widget>[
@@ -24303,6 +24322,7 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     }
     return _aiCardShell(
+      studio: true,
       title: 'Mask — ${layer.name}',
       icon: Icons.brush,
       children: <Widget>[
@@ -24835,6 +24855,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final List<PhotoLayer> topFirst =
         doc.layers.reversed.toList();
     return _aiCardShell(
+      studio: true,
       title: 'Layers',
       icon: Icons.layers,
       children: <Widget>[
@@ -24889,12 +24910,15 @@ class _EditorScreenState extends State<EditorScreen> {
       key: ValueKey<String>(layer.id),
       margin: const EdgeInsets.only(bottom: 6),
       decoration: BoxDecoration(
-        color: selected
-            ? VydraColors.glassSelected
-            : VydraColors.surfaceFrosted,
+        // Studio glass (Phase 2): unselected rows ride the
+        // glass sheen; the selected row takes the gold wash
+        // with a gold hairline — the tab bar's selection
+        // language, one size down.
+        gradient: selected ? null : VydraColors.glassSheen,
+        color: selected ? VydraColors.accentSoft : null,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: selected ? VydraColors.silver : VydraColors.border,
+          color: selected ? VydraColors.accent : VydraColors.border,
         ),
       ),
       child: Row(
@@ -25092,9 +25116,15 @@ class _EditorScreenState extends State<EditorScreen> {
       default:
         inner = const Icon(Icons.layers, size: 20);
     }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(6),
-      child: SizedBox(width: size, height: size, child: inner),
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(7),
+        child: SizedBox(width: size, height: size, child: inner),
+      ),
     );
   }
 
@@ -25246,6 +25276,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final PhotoLayer? layer = _selectedPhotoLayer;
     if (layer == null) {
       return _aiCardShell(
+        studio: true,
         title: 'Adjust',
         icon: Icons.tune,
         children: const <Widget>[
@@ -25260,6 +25291,7 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     }
     return _aiCardShell(
+      studio: true,
       title: 'Adjust — ${layer.name}',
       icon: Icons.tune,
       children: <Widget>[
@@ -25420,6 +25452,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final PhotoLayer? layer = _selectedPhotoLayer;
     if (layer == null || layer.type != 'text') {
       return _aiCardShell(
+        studio: true,
         title: 'Text',
         icon: Icons.text_fields,
         children: const <Widget>[
@@ -25434,6 +25467,7 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     }
     return _aiCardShell(
+      studio: true,
       title: 'Text — ${layer.name}',
       icon: Icons.text_fields,
       children: <Widget>[
@@ -25542,6 +25576,7 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _buildPhotoExportCard() {
     final PhotoDoc doc = _photoDoc!;
     return _aiCardShell(
+      studio: true,
       title: 'Export photo',
       icon: Icons.ios_share,
       children: <Widget>[
@@ -25868,6 +25903,7 @@ class _EditorScreenState extends State<EditorScreen> {
       (label: 'Black', argb: 0xFF000000),
     ];
     return _aiCardShell(
+      studio: true,
       title: 'Canvas',
       icon: Icons.aspect_ratio,
       children: <Widget>[
@@ -26277,6 +26313,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
 
     return _aiCardShell(
+      studio: true,
       title: 'Double Exposure',
       icon: Icons.exposure_outlined,
       children: <Widget>[

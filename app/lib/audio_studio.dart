@@ -617,13 +617,14 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: <Color>[Color(0xFF0A0A0A), VydraColors.background],
+            colors: <Color>[Color(0xFF101013), VydraColors.background],
           ),
         ),
         child: SafeArea(
           child: Column(
             children: <Widget>[
               _buildHeader(),
+              _buildNameRow(),
               _buildTransport(totalMs),
               _buildImportRow(),
               _buildExportRow(),
@@ -653,37 +654,58 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     );
   }
 
+  /// The Studio header (Phase 2 restyle, mirroring the video
+  /// editor's Phase 1 header): back chevron + the studio's
+  /// name in small caps at the left, the serif VYDRA STUDIO
+  /// wordmark centred, undo/redo at the right. The project
+  /// name rides the centred caps row under the header,
+  /// exactly as the video editor's stage name row carries
+  /// it. Fixed-width chrome at both ends and an ellipsised
+  /// Expanded wordmark keep the row overflow-proof.
   Widget _buildHeader() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+      padding: const EdgeInsets.fromLTRB(2, 8, 6, 0),
       child: Row(
         children: <Widget>[
           IconButton(
-            icon: const Icon(Icons.arrow_back, color: VydraColors.textPrimary),
+            icon: const Icon(
+              Icons.arrow_back_ios_new,
+              size: 17,
+              color: VydraColors.textPrimary,
+            ),
+            tooltip: 'Back',
             onPressed: () => Navigator.of(context).pop(),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints:
+                const BoxConstraints(minWidth: 34, minHeight: 34),
           ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  widget.project.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: VydraColors.textPrimary,
-                  ),
-                ),
-                const Text(
-                  'Audio Editor',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: VydraColors.textSecondary,
-                  ),
-                ),
-              ],
+          const SizedBox(
+            width: 56,
+            child: Text(
+              'AUDIO\nEDITOR',
+              style: TextStyle(
+                fontSize: 8.5,
+                height: 1.3,
+                letterSpacing: 1.5,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          const Expanded(
+            child: Text(
+              'VYDRA STUDIO',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'Playfair Display',
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 2.2,
+                color: VydraColors.textPrimary,
+              ),
             ),
           ),
           IconButton(
@@ -692,6 +714,10 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                 ? VydraColors.textTertiary
                 : VydraColors.textPrimary,
             onPressed: _undoStack.isEmpty ? null : _undo,
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints:
+                const BoxConstraints(minWidth: 34, minHeight: 34),
           ),
           IconButton(
             icon: const Icon(Icons.redo, size: 20),
@@ -699,8 +725,33 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                 ? VydraColors.textTertiary
                 : VydraColors.textPrimary,
             onPressed: _redoStack.isEmpty ? null : _redo,
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints:
+                const BoxConstraints(minWidth: 34, minHeight: 34),
           ),
         ],
+      ),
+    );
+  }
+
+  /// The project name row under the header — the video
+  /// editor's stage name row language: centred, uppercase,
+  /// letter-spaced caps, ellipsised at any width.
+  Widget _buildNameRow() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+      child: Text(
+        widget.project.name.toUpperCase(),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        style: const TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 1.8,
+          color: VydraColors.textSecondary,
+        ),
       ),
     );
   }
@@ -715,14 +766,13 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             child: Container(
               width: 44,
               height: 44,
-              decoration: BoxDecoration(
-                color: VydraColors.glassSelected,
+              decoration: const BoxDecoration(
+                gradient: VydraColors.silverGradient,
                 shape: BoxShape.circle,
-                border: Border.all(color: VydraColors.silver),
               ),
               child: Icon(
                 _playing ? Icons.pause : Icons.play_arrow,
-                color: VydraColors.silver,
+                color: const Color(0xFF09090B),
               ),
             ),
           ),
@@ -745,7 +795,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               ),
               decoration: BoxDecoration(
                 color: _doc.loopStartMs != null
-                    ? VydraColors.glassSelected
+                    ? VydraColors.accentSoft
                     : VydraColors.surfaceFrosted,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
@@ -876,7 +926,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: active
-                ? VydraColors.glassSelected
+                ? VydraColors.accentSoft
                 : VydraColors.surfaceFrosted,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
@@ -1096,7 +1146,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                 top: 0,
                 bottom: 0,
                 child: Container(
-                  color: const Color(0x22FFFFFF),
+                  color: const Color(0x1FD9BB8E),
                 ),
               ),
           ],
@@ -1114,7 +1164,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
       decoration: BoxDecoration(
-        gradient: VydraColors.surfaceSheen,
+        gradient: VydraColors.glassSheen,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: selectedTrack ? VydraColors.silver : VydraColors.border,
@@ -1223,6 +1273,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           ),
           _MiniSlider(
             labelWidth: 30,
+            accentColor: VydraColors.audioMint,
             label: 'Vol',
             value: track.volume,
             min: 0,
@@ -1238,6 +1289,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           ),
           _MiniSlider(
             labelWidth: 30,
+            accentColor: VydraColors.audioMint,
             label: 'Pan',
             value: track.pan,
             min: -1,
@@ -1573,7 +1625,12 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           width: width,
           height: 52,
           decoration: BoxDecoration(
-            color: const Color(0xFF2E3B2E),
+            // The rack's audio family (layout rescue): deep
+            // green block, darker still when the track is
+            // muted; the waveform inside stays mint.
+            color: track.muted
+                ? const Color(0xFF14231B)
+                : const Color(0xFF1E3329),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: selected ? VydraColors.silver : VydraColors.border,
@@ -1587,6 +1644,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                 Positioned.fill(
                   child: CustomPaint(
                     painter: _WaveformPainter(
+                      muted: track.muted,
                       peaks: _peaks[_peaksKey(clip)] ?? const <double>[],
                       fadeInFrac: clip.durationMs == 0
                           ? 0
@@ -1618,14 +1676,14 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                   top: 0,
                   bottom: 0,
                   width: 5,
-                  child: Container(color: const Color(0x66FFFFFF)),
+                  child: Container(color: const Color(0x66D9BB8E)),
                 ),
                 Positioned(
                   right: 0,
                   top: 0,
                   bottom: 0,
                   width: 5,
-                  child: Container(color: const Color(0x66FFFFFF)),
+                  child: Container(color: const Color(0x66D9BB8E)),
                 ),
               ],
             ),
@@ -1653,7 +1711,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
       decoration: BoxDecoration(
-        gradient: VydraColors.surfaceSheen,
+        gradient: VydraColors.glassSheen,
         borderRadius: BorderRadius.circular(VydraRadii.card),
         border: Border.all(color: VydraColors.border),
       ),
@@ -1948,7 +2006,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: active
-                ? VydraColors.glassSelected
+                ? VydraColors.accentSoft
                 : VydraColors.surfaceFrosted,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
@@ -1977,7 +2035,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: value
-                ? VydraColors.glassSelected
+                ? VydraColors.accentSoft
                 : VydraColors.surfaceFrosted,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
@@ -2011,8 +2069,10 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             const Text(
               'Effects',
               style: TextStyle(
-                fontSize: 13,
+                fontFamily: 'Playfair Display',
+                fontSize: 15.5,
                 fontWeight: FontWeight.w700,
+                letterSpacing: 0.8,
                 color: VydraColors.textPrimary,
               ),
             ),
@@ -2218,8 +2278,10 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
         const Text(
           'Noise Reduce',
           style: TextStyle(
-            fontSize: 12,
+            fontFamily: 'Playfair Display',
+            fontSize: 14,
             fontWeight: FontWeight.w700,
+            letterSpacing: 0.8,
             color: VydraColors.textPrimary,
           ),
         ),
@@ -2316,8 +2378,10 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
         const Text(
           'Variations — many sounds from one sound',
           style: TextStyle(
-            fontSize: 13,
+            fontFamily: 'Playfair Display',
+            fontSize: 15.5,
             fontWeight: FontWeight.w700,
+            letterSpacing: 0.8,
             color: VydraColors.textPrimary,
           ),
         ),
@@ -2351,7 +2415,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                       horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
                     color: _variationSteps.contains(step)
-                        ? VydraColors.glassSelected
+                        ? VydraColors.accentSoft
                         : VydraColors.surfaceFrosted,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
@@ -2474,7 +2538,9 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   }
 }
 
-/// A compact glass button for the studio.
+/// A compact glass button for the studio: frosted-glass
+/// sheen fill, hairline border, and a slim gold line icon
+/// (the Phase 1 Studio language) with a white label.
 class _StudioButton extends StatelessWidget {
   const _StudioButton({
     required this.icon,
@@ -2494,7 +2560,7 @@ class _StudioButton extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
-          color: VydraColors.surfaceFrosted,
+          gradient: VydraColors.glassSheen,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: VydraColors.border),
         ),
@@ -2506,7 +2572,7 @@ class _StudioButton extends StatelessWidget {
               icon,
               size: 16,
               color: enabled
-                  ? VydraColors.textPrimary
+                  ? VydraColors.accent
                   : VydraColors.textTertiary,
             ),
             const SizedBox(width: 6),
@@ -2550,7 +2616,7 @@ class _TrackToggleChip extends StatelessWidget {
         width: 24,
         height: 22,
         decoration: BoxDecoration(
-          color: active ? VydraColors.silver : VydraColors.surfaceFrosted,
+          color: active ? VydraColors.silver : VydraColors.glassSurface,
           borderRadius: BorderRadius.circular(6),
           border: Border.all(color: VydraColors.border),
         ),
@@ -2572,6 +2638,9 @@ class _TrackToggleChip extends StatelessWidget {
 }
 
 /// A labelled mini slider row used across the studio panels.
+/// The slider wears a colour by MEANING (the glow-up rule):
+/// gold by default; the track header's Vol/Pan pass the
+/// audio family's mint, the sound colour.
 class _MiniSlider extends StatelessWidget {
   const _MiniSlider({
     required this.label,
@@ -2583,6 +2652,7 @@ class _MiniSlider extends StatelessWidget {
     this.onChangeStart,
     this.onChangeEnd,
     this.labelWidth = 52,
+    this.accentColor,
   });
 
   final String label;
@@ -2594,9 +2664,11 @@ class _MiniSlider extends StatelessWidget {
   final ValueChanged<double>? onChangeStart;
   final ValueChanged<double>? onChangeEnd;
   final double labelWidth;
+  final Color? accentColor;
 
   @override
   Widget build(BuildContext context) {
+    final Color accent = accentColor ?? VydraColors.accent;
     return Row(
       children: <Widget>[
         SizedBox(
@@ -2610,13 +2682,21 @@ class _MiniSlider extends StatelessWidget {
           ),
         ),
         Expanded(
-          child: Slider(
-            value: value.clamp(min, max).toDouble(),
-            min: min,
-            max: max,
-            onChangeStart: onChangeStart,
-            onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              activeTrackColor: accent,
+              thumbColor: accent,
+              inactiveTrackColor: VydraColors.surfaceRaised,
+              overlayColor: accent.withAlpha(0x1F),
+            ),
+            child: Slider(
+              value: value.clamp(min, max).toDouble(),
+              min: min,
+              max: max,
+              onChangeStart: onChangeStart,
+              onChanged: onChanged,
+              onChangeEnd: onChangeEnd,
+            ),
           ),
         ),
         SizedBox(
@@ -2642,17 +2722,24 @@ class _WaveformPainter extends CustomPainter {
     required this.peaks,
     required this.fadeInFrac,
     required this.fadeOutFrac,
+    this.muted = false,
   });
 
   final List<double> peaks;
   final double fadeInFrac;
   final double fadeOutFrac;
 
+  /// Muted tracks draw the resting mint, per the rack
+  /// decision (live mint #7FE7B2 / muted #46685A).
+  final bool muted;
+
   @override
   void paint(Canvas canvas, Size size) {
+    final Color mint =
+        muted ? VydraColors.audioMintMuted : VydraColors.audioMint;
     if (peaks.isEmpty) {
       final Paint line = Paint()
-        ..color = const Color(0x55FFFFFF)
+        ..color = mint.withAlpha(0x55)
         ..strokeWidth = 1;
       canvas.drawLine(
         Offset(0, size.height / 2),
@@ -2661,7 +2748,7 @@ class _WaveformPainter extends CustomPainter {
       );
       return;
     }
-    final Paint bar = Paint()..color = const Color(0xB7FFFFFF);
+    final Paint bar = Paint()..color = mint.withAlpha(0xD9);
     final double mid = size.height / 2;
     final double barWidth = size.width / peaks.length;
     for (int i = 0; i < peaks.length; i++) {
@@ -2694,5 +2781,6 @@ class _WaveformPainter extends CustomPainter {
   bool shouldRepaint(_WaveformPainter oldDelegate) =>
       oldDelegate.peaks != peaks ||
       oldDelegate.fadeInFrac != fadeInFrac ||
-      oldDelegate.fadeOutFrac != fadeOutFrac;
+      oldDelegate.fadeOutFrac != fadeOutFrac ||
+      oldDelegate.muted != muted;
 }

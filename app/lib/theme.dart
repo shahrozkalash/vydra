@@ -112,6 +112,18 @@ class VydraColors {
     stops: <double>[0.0, 1.0],
   );
 
+  /// The audio family's mint (layout-rescue rack decision,
+  /// 2026-12-05): live audio waveforms and audio accents
+  /// across the editors — A1/A-track peaks in the video
+  /// editor, the Audio Editor's waveforms and track sliders.
+  /// Gold stays the chrome; mint is the SOUND colour and is
+  /// never repainted gold.
+  static const Color audioMint = Color(0xFF7FE7B2);
+
+  /// The mint at rest: muted tracks and quiet waveform
+  /// states.
+  static const Color audioMintMuted = Color(0xFF46685A);
+
   /// Hairline divider inside the glass tab bar, between tabs —
   /// white at ~8%.
   static const Color glassDivider = Color(0x14FFFFFF);
@@ -278,7 +290,7 @@ class VydraMotion {
 /// Builds the single (dark-only) Vydra theme.
 /// The app version label shown on the Profile tab. Kept in
 /// step with pubspec.yaml's version by hand at each bump.
-const String kVydraVersionLabel = '0.11.25';
+const String kVydraVersionLabel = '0.11.38';
 
 /// Vydra's page transition (Premium Feel round): a short fade
 /// with a small rise, ease-out — calm and premium, never
