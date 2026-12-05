@@ -1583,8 +1583,9 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           const Text(
             'No projects yet',
             style: TextStyle(
-              fontSize: 19,
-              fontWeight: FontWeight.w600,
+              fontFamily: 'Playfair Display',
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
               color: VydraColors.textPrimary,
             ),
           ),
@@ -1792,7 +1793,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                   return Container(
                     margin: const EdgeInsets.only(bottom: 10),
                     decoration: BoxDecoration(
-                      color: VydraColors.surfaceFrosted,
+                      gradient: VydraColors.glassSheen,
+                      color: VydraColors.glassSurface,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: VydraColors.border),
                     ),
@@ -1823,7 +1825,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: VydraColors.surfaceFrosted,
+                  gradient: VydraColors.glassSheen,
+                  color: VydraColors.glassSurface,
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: VydraColors.border),
                 ),
@@ -1853,7 +1856,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: VydraColors.surfaceFrosted,
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: VydraColors.border),
       ),
@@ -1962,6 +1966,7 @@ class _StudioCard extends StatelessWidget {
                             Text(
                               name,
                               style: const TextStyle(
+                                fontFamily: 'Playfair Display',
                                 fontSize: 17,
                                 fontWeight: FontWeight.w700,
                                 color: VydraColors.textPrimary,
@@ -2006,6 +2011,7 @@ class _StudioCard extends StatelessWidget {
                             Text(
                               name,
                               style: const TextStyle(
+                                fontFamily: 'Playfair Display',
                                 fontSize: 16,
                                 fontWeight: FontWeight.w700,
                                 color: VydraColors.textPrimary,
@@ -2063,7 +2069,8 @@ class _CreateOptionCard extends StatelessWidget {
       aspectRatio: 1,
       child: Container(
         decoration: BoxDecoration(
-          gradient: VydraColors.surfaceSheen,
+          gradient: VydraColors.glassSheen,
+          color: VydraColors.glassSurface,
           borderRadius: VydraRadii.cardRadius,
           border: Border.all(color: VydraColors.border),
         ),
@@ -3995,8 +4002,9 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Text(
                   'Import',
                   style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
+                    fontFamily: 'Playfair Display',
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
                     color: VydraColors.textPrimary,
                   ),
                 ),
@@ -4135,8 +4143,9 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Text(
                   'Add audio',
                   style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
+                    fontFamily: 'Playfair Display',
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
                     color: VydraColors.textPrimary,
                   ),
                 ),
@@ -9944,7 +9953,8 @@ class _EditorScreenState extends State<EditorScreen> {
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
-        gradient: VydraColors.surfaceSheen,
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
         borderRadius: BorderRadius.circular(VydraRadii.card),
         border: Border.all(color: VydraColors.border),
       ),
@@ -9959,8 +9969,10 @@ class _EditorScreenState extends State<EditorScreen> {
               Text(
                 'Export in background',
                 style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+                  fontFamily: 'Playfair Display',
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.1,
                   color: VydraColors.textPrimary,
                 ),
               ),
@@ -20810,8 +20822,9 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Text(
                   'Add track',
                   style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
+                    fontFamily: 'Playfair Display',
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
                     color: VydraColors.textPrimary,
                   ),
                 ),
@@ -26543,8 +26556,9 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Text(
                   'Settings',
                   style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
+                    fontFamily: 'Playfair Display',
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
                     color: VydraColors.textPrimary,
                   ),
                 ),
@@ -30274,11 +30288,8 @@ class _ExportCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[VydraColors.surface, VydraColors.surfaceRaised],
-        ),
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
         borderRadius: VydraRadii.cardRadius,
         border: Border.all(color: VydraColors.border),
       ),
@@ -30305,8 +30316,10 @@ class _ExportCard extends StatelessWidget {
               const Text(
                 'Export video',
                 style: TextStyle(
+                  fontFamily: 'Playfair Display',
                   fontSize: 15,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.1,
                   color: VydraColors.textPrimary,
                 ),
               ),
@@ -30719,7 +30732,7 @@ class _SettingsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListTile(
       contentPadding: EdgeInsets.zero,
-      leading: Icon(icon, size: 22, color: VydraColors.textSecondary),
+      leading: Icon(icon, size: 22, color: VydraColors.silver),
       title: Text(
         label,
         style: const TextStyle(

@@ -290,7 +290,7 @@ class VydraMotion {
 /// Builds the single (dark-only) Vydra theme.
 /// The app version label shown on the Profile tab. Kept in
 /// step with pubspec.yaml's version by hand at each bump.
-const String kVydraVersionLabel = '0.11.38';
+const String kVydraVersionLabel = '0.11.39';
 
 /// Vydra's page transition (Premium Feel round): a short fade
 /// with a small rise, ease-out — calm and premium, never
@@ -394,6 +394,87 @@ ThemeData buildVydraTheme() {
         ),
         textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+      ),
+    ),
+    // Elevated buttons are primary actions wherever they
+    // remain (the Audio panels' render actions, the Pass
+    // screen's fallbacks): the Studio gold pill, so no
+    // primary action renders in the old M3 gray.
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ElevatedButton.styleFrom(
+        backgroundColor: VydraColors.accent,
+        foregroundColor: VydraColors.onAccent,
+        disabledBackgroundColor: VydraColors.accentSoft,
+        disabledForegroundColor: VydraColors.textSecondary,
+        elevation: 0,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(999)),
+        ),
+        textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      ),
+    ),
+    // Dialogs (Studio Phase 3): the app's dialog surface —
+    // glossy black card, sheet radius, serif display title —
+    // so every AlertDialog / SimpleDialog in the app (delete
+    // confirm, name/text prompts, the photo dialogs, project
+    // details) wears the system without per-call styling.
+    dialogTheme: const DialogThemeData(
+      backgroundColor: VydraColors.surface,
+      iconColor: VydraColors.silver,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(VydraRadii.sheet)),
+      ),
+      titleTextStyle: TextStyle(
+        fontFamily: 'Playfair Display',
+        fontSize: 19,
+        fontWeight: FontWeight.w700,
+        color: VydraColors.textPrimary,
+      ),
+      contentTextStyle: TextStyle(
+        fontSize: 14,
+        height: 1.4,
+        color: VydraColors.textSecondary,
+      ),
+    ),
+    // Bottom sheets: the raised glossy surface and sheet
+    // radius the sheets already pass by hand, as the theme
+    // default so any sheet inherits the system.
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: VydraColors.surfaceRaised,
+      modalBackgroundColor: VydraColors.surfaceRaised,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(VydraRadii.sheet),
+        ),
+      ),
+    ),
+    // Text fields: hairline outline, gold focus — the field
+    // treatment the dialogs and the Pass redeem field share.
+    inputDecorationTheme: InputDecorationTheme(
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(VydraRadii.chip),
+        borderSide: const BorderSide(color: VydraColors.border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(VydraRadii.chip),
+        borderSide: const BorderSide(color: VydraColors.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(VydraRadii.chip),
+        borderSide: const BorderSide(color: VydraColors.accent, width: 1.4),
+      ),
+      labelStyle: const TextStyle(
+        fontSize: 14,
+        color: VydraColors.textSecondary,
+      ),
+      floatingLabelStyle: const TextStyle(
+        fontSize: 14,
+        color: VydraColors.accent,
+      ),
+      hintStyle: const TextStyle(
+        fontSize: 14,
+        color: VydraColors.textTertiary,
       ),
     ),
     snackBarTheme: const SnackBarThemeData(

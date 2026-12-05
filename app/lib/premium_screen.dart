@@ -48,7 +48,14 @@ class PremiumScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Vydra Pass'),
+        title: const Text(
+          'Vydra Pass',
+          style: TextStyle(
+            fontFamily: 'Playfair Display',
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
       ),
       body: Container(
         decoration: const BoxDecoration(
@@ -177,9 +184,10 @@ class _PremiumBodyState extends State<PremiumBody> {
                   const Text(
                     'What Pass unlocks',
                     style: TextStyle(
+                      fontFamily: 'Playfair Display',
                       color: VydraColors.textPrimary,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -231,9 +239,10 @@ class _PremiumBodyState extends State<PremiumBody> {
                           Text(
                             plan.name,
                             style: const TextStyle(
+                              fontFamily: 'Playfair Display',
                               color: VydraColors.textPrimary,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                           const SizedBox(height: 2),
@@ -248,11 +257,11 @@ class _PremiumBodyState extends State<PremiumBody> {
                       ),
                     ),
                     const SizedBox(width: 12),
-                    ElevatedButton(
+                    _GoldPillButton(
+                      label: 'Get Pass',
                       onPressed: status.isPremium
                           ? null
                           : () => _buyTapped(plan),
-                      child: const Text('Get Pass'),
                     ),
                   ],
                 ),
@@ -271,9 +280,10 @@ class _PremiumBodyState extends State<PremiumBody> {
                   const Text(
                     'Have an access card?',
                     style: TextStyle(
+                      fontFamily: 'Playfair Display',
                       color: VydraColors.textPrimary,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -300,9 +310,9 @@ class _PremiumBodyState extends State<PremiumBody> {
                         ),
                       ),
                       const SizedBox(width: 10),
-                      ElevatedButton(
+                      _GoldPillButton(
+                        label: 'Redeem',
                         onPressed: _redeemTapped,
-                        child: const Text('Redeem'),
                       ),
                     ],
                   ),
@@ -381,8 +391,9 @@ class _PassHeader extends StatelessWidget {
                 Text(
                   status.statusLine,
                   style: const TextStyle(
+                    fontFamily: 'Playfair Display',
                     color: VydraColors.textPrimary,
-                    fontSize: 18,
+                    fontSize: 19,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -398,6 +409,48 @@ class _PassHeader extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// The Pass screen's primary action (Studio Phase 3): the
+/// champagne-gold gradient as a pill — the same recipe as the
+/// editor's SilverFilledButton (polished metal fill, black
+/// label, dimmed while disabled) at the compact scale the
+/// plan and redeem rows wear. Decoration only; the handlers
+/// it carries are the call sites' own.
+class _GoldPillButton extends StatelessWidget {
+  const _GoldPillButton({required this.label, required this.onPressed});
+
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    const BorderRadius pillRadius = BorderRadius.all(Radius.circular(999));
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: VydraColors.silverGradient,
+        borderRadius: pillRadius,
+      ),
+      child: Opacity(
+        opacity: onPressed == null ? 0.45 : 1,
+        child: FilledButton(
+          onPressed: onPressed,
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.transparent,
+            foregroundColor: VydraColors.onAccent,
+            shadowColor: Colors.transparent,
+            shape: const RoundedRectangleBorder(borderRadius: pillRadius),
+            textStyle: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          ),
+          child: Text(label),
+        ),
       ),
     );
   }
@@ -456,8 +509,9 @@ class BlockedScreen extends StatelessWidget {
                   Text(
                     'This copy of Vydra is modified',
                     style: TextStyle(
+                      fontFamily: 'Playfair Display',
                       color: VydraColors.textPrimary,
-                      fontSize: 20,
+                      fontSize: 21,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -500,8 +554,9 @@ class BlockedScreen extends StatelessWidget {
                     Text(
                       'Your trial has ended',
                       style: TextStyle(
+                        fontFamily: 'Playfair Display',
                         color: VydraColors.textPrimary,
-                        fontSize: 22,
+                        fontSize: 23,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
