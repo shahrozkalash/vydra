@@ -621,6 +621,7 @@ class EditClip {
     this.speedCurve = const <SpeedPoint>[],
     this.transitionAfter = 'none',
     this.transitionMs = 500,
+    this.transitionFlavour = 'both',
     this.fxKind = 'none',
     this.fxIntensity = 50,
     this.fxFlavour = 'both',
@@ -746,6 +747,8 @@ class EditClip {
       // 'transitionAfter' key: a straight cut follows the clip.
       transitionAfter: json['transitionAfter'] as String? ?? 'none',
       transitionMs: (json['transitionMs'] as num?)?.toInt() ?? 500,
+      transitionFlavour:
+          json['transitionFlavour'] as String? ?? 'both',
       fxKind: json['fxKind'] as String? ?? 'none',
       fxIntensity: (json['fxIntensity'] as num?)?.toInt() ?? 50,
       // Projects saved before the Batch-2 keyframe round have
@@ -925,13 +928,22 @@ class EditClip {
   /// The transition INTO the next clip (Curves & Time, Phase C):
   /// the join AFTER this clip. 'none' is a straight cut; the
   /// rendered kinds are 'crossfade', 'dipBlack', 'dipWhite',
-  /// 'wipe' and 'slide'. The transition is duration-preserving:
-  /// it renders inside the composite pass centred on the clip
-  /// boundary, [transitionMs] long in total, and never changes
-  /// the edit clock — the preview keeps the straight cut and the
-  /// panel says the transition renders in the export.
+  /// 'wipe' and 'slide', plus the Batch-2 Phase D shelf:
+  /// 'tremble', 'spin', 'zoomBlur' and 'swoosh'. The transition
+  /// is duration-preserving: it renders inside the composite
+  /// pass centred on the clip boundary, [transitionMs] long in
+  /// total, and never changes the edit clock — the preview
+  /// keeps the straight cut and the panel says the transition
+  /// renders in the export.
   final String transitionAfter;
   final int transitionMs;
+
+  /// The Tremble transition's flavour (Batch-2 Phase D): the
+  /// same vocabulary as the Shake FX flavour — 'both' (two-axis
+  /// jitter), 'vertical', 'horizontal' or 'zoom' (a scale
+  /// tremble). Only read while [transitionAfter] is 'tremble';
+  /// honoured by the composite pass's transition math.
+  final String transitionFlavour;
 
   bool get hasTransition => transitionAfter != 'none' && transitionMs > 0;
 
@@ -939,6 +951,12 @@ class EditClip {
   /// 'none', 'shake', 'rgb' (RGB split) or 'ripple', at
   /// [fxIntensity] 0..100, applied over the clip's whole
   /// edit span by the composite pass's base phase (GL).
+  /// The Batch-2 Phase D shelf adds 'rays' (God Rays),
+  /// 'leak' (Light leak), 'glitch', 'halftone', 'fisheye'
+  /// and 'flash' — those run in the finished-base blit, like
+  /// shake, so they cover transitions as one picture. For
+  /// 'flash', [fxFlavour] picks the variant: 'black' is the
+  /// black flash, anything else the white flash.
   /// The preview shows the plain clip; the panel says the
   /// effect renders in the export.
   final String fxKind;
@@ -949,8 +967,11 @@ class EditClip {
   /// The Shake flavour (Batch-2 Phase C): 'both' (the original
   /// two-axis jitter), 'vertical' (up-down rock only),
   /// 'horizontal' (side-to-side only) or 'zoom' (a scale
-  /// tremble with no translation). Only read while [fxKind]
-  /// is 'shake'; honoured by the composite pass's blit math.
+  /// tremble with no translation). Read while [fxKind] is
+  /// 'shake'; honoured by the composite pass's blit math.
+  /// Batch-2 Phase D reuses the field for the Flash variant:
+  /// while [fxKind] is 'flash', 'black' selects the black
+  /// flash and anything else the white flash.
   final String fxFlavour;
 
   /// True when this clip needs an FX spec in the export: an
@@ -1214,6 +1235,7 @@ class EditClip {
     List<SpeedPoint>? speedCurve,
     String? transitionAfter,
     int? transitionMs,
+    String? transitionFlavour,
     String? fxKind,
     int? fxIntensity,
     String? fxFlavour,
@@ -1275,6 +1297,7 @@ class EditClip {
           : (speedCurve ?? this.speedCurve),
       transitionAfter: transitionAfter ?? this.transitionAfter,
       transitionMs: transitionMs ?? this.transitionMs,
+      transitionFlavour: transitionFlavour ?? this.transitionFlavour,
       fxKind: fxKind ?? this.fxKind,
       fxIntensity: fxIntensity ?? this.fxIntensity,
       fxFlavour: fxFlavour ?? this.fxFlavour,
@@ -1328,6 +1351,8 @@ class EditClip {
       if (transitionAfter != 'none') 'transitionAfter': transitionAfter,
       if (transitionAfter != 'none' && transitionMs != 500)
         'transitionMs': transitionMs,
+      if (transitionAfter != 'none' && transitionFlavour != 'both')
+        'transitionFlavour': transitionFlavour,
       if (fxKind != 'none') 'fxKind': fxKind,
       if (fxKind != 'none' && fxIntensity != 50)
         'fxIntensity': fxIntensity,

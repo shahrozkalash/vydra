@@ -2153,6 +2153,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }
         // Curves & Time (Phase C): between-clip transitions —
         // {atMs, durationMs, kind} maps on the base clock.
+        // Batch-2 Phase D adds one optional key: 'flavour'
+        // (the tremble flavour; absent = 'both').
         val transitionSpecs =
             mutableListOf<NativeMediaEngine.TransitionSpec>()
         for (entry in call.argument<List<*>>("transitions")
@@ -2170,7 +2172,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 return
             }
             transitionSpecs.add(
-                NativeMediaEngine.TransitionSpec(atMs, durationMs, kind)
+                NativeMediaEngine.TransitionSpec(
+                    atMs, durationMs, kind,
+                    flavour = map?.get("flavour") as? String ?: "both"
+                )
             )
         }
         // Per-clip video effects (Phase D): {startMs, endMs,

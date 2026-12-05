@@ -734,10 +734,15 @@ String _applyStep(
           'dipWhite',
         'wipe' => 'wipe',
         'slide' => 'slide',
+        'tremble' || 'shake' || 'camera_shake' || 'shake_transition' =>
+          'tremble',
+        'spin' || 'rotate' || 'rotation' => 'spin',
+        'zoom_blur' || 'zoomblur' || 'zoom' => 'zoomBlur',
+        'swoosh' || 'stretch' || 'whip' || 'whip_pan' => 'swoosh',
         'none' || 'cut' => 'none',
         _ => _refuse("Unknown transition type '$typeRaw' — Vydra "
             'has crossfade, dip_to_black, dip_to_white, wipe, '
-            'slide and none.'),
+            'slide, tremble, spin, zoom_blur, swoosh and none.'),
       };
       final int durationMs =
           _secondsToMs(_reqNum(a, 'duration'), 'duration');

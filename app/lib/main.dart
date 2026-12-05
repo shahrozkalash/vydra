@@ -7196,6 +7196,7 @@ class _EditorScreenState extends State<EditorScreen> {
             'atMs': cursorMs,
             'durationMs': c.transitionMs.clamp(100, maxDur).toInt(),
             'kind': c.transitionAfter,
+            'flavour': c.transitionFlavour,
           });
         }
         // Phase D clip effects: each clip's effect over its
@@ -13889,8 +13890,22 @@ class _EditorScreenState extends State<EditorScreen> {
       (kind: 'dipWhite', label: 'Dip to white'),
       (kind: 'wipe', label: 'Wipe'),
       (kind: 'slide', label: 'Slide'),
+      (kind: 'tremble', label: 'Tremble'),
+      (kind: 'spin', label: 'Spin'),
+      (kind: 'zoomBlur', label: 'Zoom blur'),
+      (kind: 'swoosh', label: 'Swoosh'),
     ];
-    void apply({String? kind, int? ms, bool persist = true}) {
+    // The Tremble flavours (Batch-2 Phase D): the Shake FX
+    // flavour vocabulary, stored on the clip's transition.
+    const List<(String, String)> trembleFlavours =
+        <(String, String)>[
+      ('both', 'Both ways'),
+      ('vertical', 'Vertical rock'),
+      ('horizontal', 'Horizontal'),
+      ('zoom', 'Zoom tremble'),
+    ];
+    void apply(
+        {String? kind, int? ms, String? flavour, bool persist = true}) {
       setState(() {
         _clips = <EditClip>[
           for (int i = 0; i < _clips.length; i++)
@@ -13898,6 +13913,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 ? _clips[i].copyWith(
                     transitionAfter: kind ?? _clips[i].transitionAfter,
                     transitionMs: ms ?? _clips[i].transitionMs,
+                    transitionFlavour:
+                        flavour ?? _clips[i].transitionFlavour,
                   )
                 : _clips[i],
         ];
@@ -13928,6 +13945,21 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
             ],
           ),
+          if (clip.transitionAfter == 'tremble') ...<Widget>[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final (String, String) f in trembleFlavours)
+                  _panelChip(
+                    label: f.$2,
+                    selected: clip.transitionFlavour == f.$1,
+                    onTap: () => apply(flavour: f.$1),
+                  ),
+              ],
+            ),
+          ],
           if (clip.hasTransition) ...<Widget>[
             const SizedBox(height: 6),
             _fxSliderRow(
@@ -13948,7 +13980,10 @@ class _EditorScreenState extends State<EditorScreen> {
             'join; the total length never changes. The preview '
             'keeps the straight cut so the join stays easy to '
             'trim. Crossfade eases into the first frame of the '
-            'next clip and lands exactly on it.',
+            'next clip and lands exactly on it. Tremble, Spin, '
+            'Zoom blur and Swoosh work the same way: the next '
+            'clip joins as its held first frame, exactly like '
+            'Crossfade.',
           ),
         ],
       ],
@@ -13956,11 +13991,13 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// The Clip FX card (Curves & Time, Phase D): one video
-  /// effect per V1 clip — Shake, RGB Split or Ripple — at an
-  /// intensity, over the clip's whole span. The effects run
-  /// in the composite pass's GL base phase, so they render
-  /// in the export; the preview shows the plain clip and the
-  /// card says so. Targets the same clip as the Speed and
+  /// effect per V1 clip — Shake, RGB Split or Ripple, plus
+  /// the Batch-2 Phase D shelf (God Rays, Light Leak,
+  /// Glitch, Halftone, Fisheye, Flash) — at an intensity,
+  /// over the clip's whole span. The effects run in the
+  /// composite pass's GL base phase, so they render in the
+  /// export; the preview shows the plain clip and the card
+  /// says so. Targets the same clip as the Speed and
   /// Transition panels.
   Widget _buildClipFxCard() {
     if (_clips.isEmpty) {
@@ -13977,6 +14014,12 @@ class _EditorScreenState extends State<EditorScreen> {
       ('shake', 'Shake'),
       ('rgb', 'RGB Split'),
       ('ripple', 'Ripple'),
+      ('rays', 'God Rays'),
+      ('leak', 'Light Leak'),
+      ('glitch', 'Glitch'),
+      ('halftone', 'Halftone'),
+      ('fisheye', 'Fisheye'),
+      ('flash', 'Flash'),
     ];
     void setKind(String kind) {
       setState(() {
@@ -14037,6 +14080,25 @@ class _EditorScreenState extends State<EditorScreen> {
             ],
           ),
         ],
+        if (clip.fxKind == 'flash') ...<Widget>[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              _panelChip(
+                label: 'White flash',
+                selected: clip.fxFlavour != 'black',
+                onTap: () => setFlavour('white'),
+              ),
+              _panelChip(
+                label: 'Black flash',
+                selected: clip.fxFlavour == 'black',
+                onTap: () => setFlavour('black'),
+              ),
+            ],
+          ),
+        ],
         if (clip.fxKind != 'none') ...<Widget>[
           const SizedBox(height: 10),
           _fxSliderRow(
@@ -14073,6 +14135,25 @@ class _EditorScreenState extends State<EditorScreen> {
                 onTap: () => _openKeyframesFor('fx:$target'),
               ),
             ],
+          ),
+        ],
+        if (clip.fxKind == 'flash') ...<Widget>[
+          const SizedBox(height: 8),
+          _fxNote(
+            'Flash washes the whole clip toward white or '
+            'black at the set intensity — a steady intensity '
+            'is a steady wash. For a brief flash at one '
+            'moment (a cut, a beat), keyframe the strength: '
+            'spike it up and back down in Keyframes.',
+          ),
+        ],
+        if (clip.fxKind == 'halftone') ...<Widget>[
+          const SizedBox(height: 8),
+          _fxNote(
+            'Halftone prints the clip as black-and-white '
+            'dots at one fixed dot size; the intensity slider '
+            'blends between the plain clip and the full '
+            'halftone.',
           ),
         ],
         const SizedBox(height: 8),

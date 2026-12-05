@@ -162,11 +162,16 @@ internal class NativeMediaEngine(
      *  clock, [durationMs] long in total, [kind] 'crossfade' |
      *  'dipBlack' | 'dipWhite' | 'wipe' | 'slide'. Rendered
      *  over the concatenated base inside the base FBO phase —
-     *  duration-preserving (the edit clock never changes). */
+     *  duration-preserving (the edit clock never changes).
+     *  Batch-2 Phase D adds 'tremble' | 'spin' | 'zoomBlur' |
+     *  'swoosh', and [flavour] — the tremble's motion ('both' |
+     *  'vertical' | 'horizontal' | 'zoom', the shake flavour
+     *  vocabulary; read only for 'tremble'). */
     data class TransitionSpec(
         val atMs: Long,
         val durationMs: Long,
-        val kind: String
+        val kind: String,
+        val flavour: String = "both"
     )
 
     /** One per-clip video effect (Phase D): [kind] 'shake' |
@@ -178,7 +183,13 @@ internal class NativeMediaEngine(
      *  'horizontal', 'zoom' — read only for shake), and [kf],
      *  when present, drives the 'fx' channel (0..100) over
      *  the span (point times local to the span), replacing
-     *  [intensity] wherever a point drives it. */
+     *  [intensity] wherever a point drives it.
+     *  Batch-2 Phase D adds 'rays' | 'leak' | 'glitch' |
+     *  'halftone' | 'fisheye' | 'flash', which run in the
+     *  blit's 2D shader over the finished base (like shake,
+     *  they cover transitions as one picture); for 'flash',
+     *  [flavour] 'black' selects the black flash, anything
+     *  else the white flash. */
     data class FxSpec(
         val startMs: Long,
         val endMs: Long,
@@ -1899,6 +1910,15 @@ internal class NativeMediaEngine(
                 GLES20.glGetUniformLocation(program2d, "uBorderVec")
             val u2BorderEnabled =
                 GLES20.glGetUniformLocation(program2d, "uBorderEnabled")
+            // Batch-2 Phase D blit FX uniforms (program2d).
+            val u2FxKind =
+                GLES20.glGetUniformLocation(program2d, "uFxKind")
+            val u2FxAmount =
+                GLES20.glGetUniformLocation(program2d, "uFxAmount")
+            val u2FxTime =
+                GLES20.glGetUniformLocation(program2d, "uFxTime")
+            val u2FxFlavour =
+                GLES20.glGetUniformLocation(program2d, "uFxFlavour")
             val aPPosition =
                 GLES20.glGetAttribLocation(programPoints, "aPosition")
             val uPColor = GLES20.glGetUniformLocation(programPoints, "uColor")
@@ -2106,7 +2126,11 @@ internal class NativeMediaEngine(
                 paintTex: Int = 0,
                 borderArgb: Long? = null,
                 borderVecX: Float = 0f,
-                borderVecY: Float = 0f
+                borderVecY: Float = 0f,
+                fxKind: Int = 0,
+                fxAmount: Float = 0f,
+                fxTime: Float = 0f,
+                fxFlavour: Int = 0
             ) {
                 GLES20.glUseProgram(program2d)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
@@ -2135,6 +2159,13 @@ internal class NativeMediaEngine(
                 GLES20.glUniform1f(
                     u2MaskInvert, if (maskInvert) 1f else 0f
                 )
+                // Batch-2 Phase D blit FX: only the
+                // finished-base blit passes a kind; every
+                // other 2D draw leaves the defaults (0).
+                GLES20.glUniform1f(u2FxKind, fxKind.toFloat())
+                GLES20.glUniform1f(u2FxAmount, fxAmount)
+                GLES20.glUniform1f(u2FxTime, fxTime)
+                GLES20.glUniform1f(u2FxFlavour, fxFlavour.toFloat())
                 // Phase B image border: thickness as quad-local
                 // fractions per axis (the caller equalizes the
                 // physical thickness using the quad's aspect).
@@ -2645,6 +2676,26 @@ internal class NativeMediaEngine(
                     "ripple" -> 3
                     else -> 0
                 }
+                // Batch-2 Phase D: the blit FX kinds — the
+                // new shelf runs in the blit's 2D shader over
+                // the finished base, like shake's jitter, so
+                // it covers transitions as one picture.
+                val blitFxCode = when (fxNow?.kind) {
+                    "rays" -> 1
+                    "leak" -> 2
+                    "glitch" -> 3
+                    "halftone" -> 4
+                    "fisheye" -> 5
+                    "flash" -> 6
+                    else -> 0
+                }
+                val blitFxFlavour = if (fxNow?.kind == "flash" &&
+                    fxNow.flavour == "black"
+                ) {
+                    1
+                } else {
+                    0
+                }
                 // Batch-2 Phase C: a driven 'fx' keyframe
                 // channel replaces the spec's flat intensity
                 // for this frame.
@@ -2709,6 +2760,54 @@ internal class NativeMediaEngine(
                     } else {
                         0.0
                     }
+                    // Batch-2 Phase D: the tremble transition's
+                    // shared jitter matrix — both sides ride
+                    // the same matrix, so the join shakes as
+                    // one picture, and the sine envelope
+                    // settles the shake at both ends of the
+                    // window. The flavour vocabulary is the
+                    // shake flavour's ('both' = the two-axis
+                    // jitter, unchanged).
+                    val trembleMvp: FloatArray? =
+                        if (trans != null && trans.kind == "tremble") {
+                            val env = Math.sin(Math.PI * transP)
+                            val amp = (0.07 * env).toFloat()
+                            val tSec = ptsMs / 1000.0
+                            val waveX = (Math.sin(tSec * 91.7) * 0.6 +
+                                Math.sin(tSec * 47.3 + 1.7) * 0.4)
+                                .toFloat()
+                            val waveY = (Math.cos(tSec * 83.1 + 0.6) * 0.6 +
+                                Math.sin(tSec * 59.9 + 2.9) * 0.4)
+                                .toFloat()
+                            val m = FloatArray(16)
+                            Matrix.setIdentityM(m, 0)
+                            when (trans.flavour) {
+                                "vertical" -> Matrix.translateM(
+                                    m, 0, 0f, waveY * amp, 0f
+                                )
+                                "horizontal" -> Matrix.translateM(
+                                    m, 0, waveX * amp, 0f, 0f
+                                )
+                                "zoom" -> {
+                                    val z = 1f + waveX * amp * 0.6f
+                                    Matrix.scaleM(m, 0, z, z, 1f)
+                                }
+                                else -> Matrix.translateM(
+                                    m, 0, waveX * amp, waveY * amp, 0f
+                                )
+                            }
+                            m
+                        } else {
+                            null
+                        }
+                    // The swoosh / zoom-blur envelope: peaks
+                    // mid-window, zero at both ends, so both
+                    // settle exactly onto the plain picture.
+                    val transEnv = if (trans != null) {
+                        Math.sin(Math.PI * transP).toFloat()
+                    } else {
+                        0f
+                    }
                     if (trans != null && trans.kind == "slide") {
                         val aMvp = FloatArray(16)
                         Matrix.setIdentityM(aMvp, 0)
@@ -2721,6 +2820,85 @@ internal class NativeMediaEngine(
                             baseTexRot,
                             fxKind = fxKindCode, fxAmount = fxAmt,
                             fxTime = fxTime
+                        )
+                    } else if (trans != null &&
+                        trans.kind == "tremble"
+                    ) {
+                        // Both sides ride the shared tremble
+                        // matrix (computed above); the B side
+                        // fades in over this draw below.
+                        drawQuad(
+                            base.textureId, base.transformMatrix,
+                            composeMvp(trembleMvp!!, xformA),
+                            baseTexRot,
+                            fxKind = fxKindCode, fxAmount = fxAmt,
+                            fxTime = fxTime
+                        )
+                    } else if (trans != null &&
+                        trans.kind == "spin"
+                    ) {
+                        // The outgoing side spins away: half a
+                        // turn while it shrinks and fades; the
+                        // B side fades in over it below.
+                        val aMvp = FloatArray(16)
+                        Matrix.setIdentityM(aMvp, 0)
+                        Matrix.rotateM(
+                            aMvp, 0, (transP * 180).toFloat(),
+                            0f, 0f, 1f
+                        )
+                        val sc = (1.0 - transP * 0.45).toFloat()
+                        Matrix.scaleM(aMvp, 0, sc, sc, 1f)
+                        drawQuad(
+                            base.textureId, base.transformMatrix,
+                            composeMvp(aMvp, xformA),
+                            baseTexRot, (1 - transP).toFloat(),
+                            fxKind = fxKindCode, fxAmount = fxAmt,
+                            fxTime = fxTime
+                        )
+                    } else if (trans != null &&
+                        trans.kind == "zoomBlur"
+                    ) {
+                        // The outgoing side zooms toward the
+                        // viewer, streaked by the base
+                        // shader's zoom blur (fx kind 4 — it
+                        // wins over a clip FX on these draws
+                        // for the window's length).
+                        val aMvp = FloatArray(16)
+                        Matrix.setIdentityM(aMvp, 0)
+                        val sc = (1.0 + transP * 0.3).toFloat()
+                        Matrix.scaleM(aMvp, 0, sc, sc, 1f)
+                        drawQuad(
+                            base.textureId, base.transformMatrix,
+                            composeMvp(aMvp, xformA),
+                            baseTexRot,
+                            fxKind = 4, fxAmount = transEnv,
+                            fxTime = fxTime
+                        )
+                    } else if (trans != null &&
+                        trans.kind == "swoosh"
+                    ) {
+                        // The outgoing side whips off to the
+                        // left, stretched and smeared
+                        // horizontally (an x-only blur) as it
+                        // accelerates out; the B side whips
+                        // in from the right below.
+                        val aMvp = FloatArray(16)
+                        Matrix.setIdentityM(aMvp, 0)
+                        Matrix.translateM(
+                            aMvp, 0, (-transP * 2).toFloat(), 0f, 0f
+                        )
+                        Matrix.scaleM(
+                            aMvp, 0, (1.0 + transP * 1.6).toFloat(),
+                            1f, 1f
+                        )
+                        drawQuad(
+                            base.textureId, base.transformMatrix,
+                            composeMvp(aMvp, xformA),
+                            baseTexRot,
+                            fxKind = fxKindCode, fxAmount = fxAmt,
+                            fxTime = fxTime,
+                            blurTexels = transEnv * 14f,
+                            texelX = 1f / outW, texelY = 0f
                         )
                     } else {
                         drawQuad(
@@ -2746,7 +2924,8 @@ internal class NativeMediaEngine(
                                     flip = false
                                 )
                             }
-                            "crossfade", "wipe", "slide" -> {
+                            "crossfade", "wipe", "slide", "tremble",
+                            "spin", "zoomBlur", "swoosh" -> {
                                 // The B side: the base file's
                                 // frame at the window's END, held
                                 // (advanceTo holds the frame once
@@ -2785,6 +2964,76 @@ internal class NativeMediaEngine(
                                             fxAmount = fxAmt,
                                             fxTime = fxTime
                                         )
+                                        "tremble" -> drawQuad(
+                                            bSrc.textureId,
+                                            bSrc.transformMatrix,
+                                            composeMvp(
+                                                trembleMvp!!, xformB
+                                            ),
+                                            baseTexRot,
+                                            transP.toFloat(),
+                                            fxKind = fxKindCode,
+                                            fxAmount = fxAmt,
+                                            fxTime = fxTime
+                                        )
+                                        "spin" -> drawQuad(
+                                            bSrc.textureId,
+                                            bSrc.transformMatrix,
+                                            xformB ?: identity, baseTexRot,
+                                            transP.toFloat(),
+                                            fxKind = fxKindCode,
+                                            fxAmount = fxAmt,
+                                            fxTime = fxTime
+                                        )
+                                        "zoomBlur" -> {
+                                            val bMvp = FloatArray(16)
+                                            Matrix.setIdentityM(bMvp, 0)
+                                            val sc = (1.0 +
+                                                (1 - transP) * 0.3)
+                                                .toFloat()
+                                            Matrix.scaleM(
+                                                bMvp, 0, sc, sc, 1f
+                                            )
+                                            drawQuad(
+                                                bSrc.textureId,
+                                                bSrc.transformMatrix,
+                                                composeMvp(bMvp, xformB),
+                                                baseTexRot,
+                                                transP.toFloat(),
+                                                fxKind = 4,
+                                                fxAmount = transEnv,
+                                                fxTime = fxTime
+                                            )
+                                        }
+                                        "swoosh" -> {
+                                            val bMvp = FloatArray(16)
+                                            Matrix.setIdentityM(bMvp, 0)
+                                            Matrix.translateM(
+                                                bMvp, 0,
+                                                ((1 - transP) * 2)
+                                                    .toFloat(),
+                                                0f, 0f
+                                            )
+                                            Matrix.scaleM(
+                                                bMvp, 0,
+                                                (1.0 + (1 - transP) * 1.6)
+                                                    .toFloat(),
+                                                1f, 1f
+                                            )
+                                            drawQuad(
+                                                bSrc.textureId,
+                                                bSrc.transformMatrix,
+                                                composeMvp(bMvp, xformB),
+                                                baseTexRot,
+                                                fxKind = fxKindCode,
+                                                fxAmount = fxAmt,
+                                                fxTime = fxTime,
+                                                blurTexels =
+                                                    transEnv * 14f,
+                                                texelX = 1f / outW,
+                                                texelY = 0f
+                                            )
+                                        }
                                         "wipe" -> {
                                             GLES20.glEnable(
                                                 GLES20.GL_SCISSOR_TEST
@@ -2891,7 +3140,9 @@ internal class NativeMediaEngine(
                     identity
                 }
                 drawQuad2d(
-                    baseFboTex, blitMvp, 1f, null, 50, flip = false
+                    baseFboTex, blitMvp, 1f, null, 50, flip = false,
+                    fxKind = blitFxCode, fxAmount = fxAmt,
+                    fxTime = fxTime, fxFlavour = blitFxFlavour
                 )
                 // Overlays in list order (lowest track first —
                 // later draws paint over earlier ones, exactly
@@ -8399,6 +8650,22 @@ internal class NativeMediaEngine(
                     c.r = texture2D(uTexture, coord + off).r;
                     c.b = texture2D(uTexture, coord - off).b;
                 }
+                if (uFxKind > 3.5 && uFxKind < 4.5) {
+                    // Zoom blur (Batch-2 Phase D): set ONLY on
+                    // the zoomBlur transition's draws, never by
+                    // a clip FX spec. Taps step from the sample
+                    // point toward the frame centre, so the
+                    // picture streaks radially outward; the
+                    // caller scales uFxAmount with the window
+                    // envelope and zooms the MVP to match.
+                    vec2 dir = vLocal - vec2(0.5);
+                    vec4 acc = c;
+                    for (int i = 1; i <= 6; i++) {
+                        acc += texture2D(uTexture, coord -
+                            dir * (uFxAmount * 0.05 * float(i)));
+                    }
+                    c = acc / 7.0;
+                }
                 if (uBlurTexels > 0.01) {
                     vec2 t = uTexel * uBlurTexels;
                     vec4 acc = c * 4.0;
@@ -8521,6 +8788,10 @@ internal class NativeMediaEngine(
             uniform vec3 uBorderColor;
             uniform vec2 uBorderVec;
             uniform float uBorderEnabled;
+            uniform float uFxKind;
+            uniform float uFxAmount;
+            uniform float uFxTime;
+            uniform float uFxFlavour;
             vec3 blendWith(float mode, vec3 base, vec3 over) {
                 if (mode < 1.5) {
                     vec3 lo = 2.0 * base * over;
@@ -8561,7 +8832,51 @@ internal class NativeMediaEngine(
                 return keep;
             }
             void main() {
-                vec4 c = texture2D(uTexture, vTextureCoord);
+                // Batch-2 Phase D blit FX: uFxKind is non-zero
+                // ONLY on the finished-base blit (every other
+                // 2D draw passes 0, so overlays, texts and the
+                // dip solids are untouched). Kinds: 1 rays,
+                // 2 leak, 3 glitch, 4 halftone, 5 fisheye,
+                // 6 flash. Fisheye and Glitch warp the
+                // sampling coordinate before the first tap.
+                vec2 fxCoord = vTextureCoord;
+                float glitchFan = 0.0;
+                if (uFxKind > 4.5 && uFxKind < 5.5) {
+                    // Fisheye (barrel): pull the sample point
+                    // toward the centre, more with (aspect-
+                    // corrected) radius — the centre bulges
+                    // and the edges compress.
+                    float aspect = uFrameSize.x /
+                        max(uFrameSize.y, 1.0);
+                    vec2 p = vLocal - vec2(0.5);
+                    vec2 pa = vec2(p.x * aspect, p.y);
+                    float s = clamp(
+                        1.0 - uFxAmount * 0.5 * dot(pa, pa),
+                        0.12, 1.0);
+                    fxCoord = vTextureCoord + p * (s - 1.0);
+                }
+                if (uFxKind > 2.5 && uFxKind < 3.5) {
+                    // Glitch: horizontal bands jump sideways
+                    // in steps that re-roll about 12 times a
+                    // second; band count and jump size ride
+                    // the amount, and each jumped band fans
+                    // its red/blue channels apart.
+                    float bands = mix(6.0, 42.0, uFxAmount);
+                    float band = floor(vLocal.y * bands);
+                    float seed = floor(uFxTime * 12.0);
+                    float h = fract(sin(band * 127.1 +
+                        seed * 311.7) * 43758.5453);
+                    fxCoord.x += (h - 0.5) * 2.0 *
+                        step(0.62, h) * uFxAmount * 0.16;
+                    glitchFan = (h - 0.5) * uFxAmount * 0.03;
+                }
+                vec4 c = texture2D(uTexture, fxCoord);
+                if (uFxKind > 2.5 && uFxKind < 3.5) {
+                    c.r = texture2D(uTexture,
+                        fxCoord + vec2(glitchFan, 0.0)).r;
+                    c.b = texture2D(uTexture,
+                        fxCoord - vec2(glitchFan, 0.0)).b;
+                }
                 if (uBlurTexels > 0.01) {
                     vec2 t = uTexel * uBlurTexels;
                     vec4 acc = c * 4.0;
@@ -8582,6 +8897,63 @@ internal class NativeMediaEngine(
                     acc += texture2D(uTexture, vTextureCoord -
                         vec2(t.x * 0.7071, -t.y * 0.7071));
                     c = acc / 12.0;
+                }
+                if (uFxKind > 0.5 && uFxKind < 1.5) {
+                    // God Rays: additive shafts from the
+                    // top-left corner — a high power of the
+                    // angle around the source, shimmering
+                    // slowly with frame time, falling off
+                    // with distance from the corner.
+                    vec2 sp = vLocal - vec2(0.14, 0.88);
+                    float shaft = pow(
+                        0.5 + 0.5 * sin(atan(sp.y, sp.x) * 16.0 +
+                            uFxTime * 0.6), 5.0);
+                    float fall = exp(-length(sp) * 2.0);
+                    c.rgb += vec3(1.0, 0.95, 0.82) * shaft *
+                        fall * uFxAmount * 0.85;
+                }
+                if (uFxKind > 1.5 && uFxKind < 2.5) {
+                    // Light leak: a warm glow screen-blended
+                    // in from the right edge and the top —
+                    // deep red at the fringe, orange through
+                    // the middle, pale yellow at the core.
+                    float g = clamp(
+                        vLocal.x * 0.8 + vLocal.y * 0.45 - 0.3,
+                        0.0, 1.0);
+                    g = pow(g / 0.95, 2.0);
+                    vec3 leakCol = mix(
+                        vec3(0.5, 0.06, 0.0),
+                        vec3(1.0, 0.5, 0.12),
+                        smoothstep(0.0, 0.65, g));
+                    leakCol = mix(leakCol,
+                        vec3(1.0, 0.85, 0.55),
+                        smoothstep(0.6, 1.0, g));
+                    vec3 add = clamp(
+                        leakCol * g * uFxAmount, 0.0, 1.0);
+                    c.rgb = 1.0 - (1.0 - c.rgb) * (1.0 - add);
+                }
+                if (uFxKind > 3.5 && uFxKind < 4.5) {
+                    // Halftone: black dots on white on a
+                    // fixed 7 px grid, the dot radius set by
+                    // the pixel's luminance; the amount
+                    // blends the plain picture into the print.
+                    float lum = dot(c.rgb,
+                        vec3(0.299, 0.587, 0.114));
+                    vec2 cellC = (floor(gl_FragCoord.xy / 7.0) +
+                        0.5) * 7.0;
+                    float d = length(gl_FragCoord.xy - cellC);
+                    float r = (1.0 - lum) * 7.0 * 0.72;
+                    float inside = smoothstep(
+                        r + 0.75, r - 0.75, d);
+                    c.rgb = mix(c.rgb, vec3(1.0 - inside),
+                        uFxAmount);
+                }
+                if (uFxKind > 5.5) {
+                    // Flash: wash the picture toward white,
+                    // or toward black when uFxFlavour is 1.
+                    vec3 target = vec3(1.0);
+                    if (uFxFlavour > 0.5) target = vec3(0.0);
+                    c.rgb = mix(c.rgb, target, uFxAmount);
                 }
                 float a = c.a * uOpacity;
                 if (uKeyEnabled > 0.5) {
