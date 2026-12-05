@@ -17,8 +17,6 @@
 /// reason at check time, never half-applied:
 ///   - set_fit / set_look: fit is a whole-export choice in Vydra
 ///     (Platform Presets) and looks are not a per-clip setting.
-///   - set_transition: Vydra joins clips with straight cuts;
-///     transitions are not in the app model yet.
 ///   - set_dj_blend / clear_dj_blend: the app keeps no project
 ///     blend setting — a blend is a rendered mix made on the
 ///     Audio tab, so there is nothing for a plan to set or clear.
@@ -710,10 +708,47 @@ String _applyStep(
           'Vydra keeps no DJ blend setting to clear — blends are '
           'rendered mixes on the Audio tab.');
     case 'set_transition':
-      _indexArg(a, 'index', ws.clips.length);
-      return _refuse(
-          'Vydra joins clips with straight cuts — transitions '
-          'are not in the app yet.');
+      final int ti = _indexArg(a, 'index', ws.clips.length);
+      final dynamic typeRaw = a['type'];
+      if (typeRaw is! String) _refuse("'type' must be a string.");
+      final String kind = switch ((typeRaw as String).toLowerCase()) {
+        'crossfade' || 'dissolve' => 'crossfade',
+        'dip_to_black' || 'dip_black' || 'dipblack' || 'fade_to_black' =>
+          'dipBlack',
+        'dip_to_white' || 'dip_white' || 'dipwhite' || 'fade_to_white' =>
+          'dipWhite',
+        'wipe' => 'wipe',
+        'slide' => 'slide',
+        'none' || 'cut' => 'none',
+        _ => _refuse("Unknown transition type '$typeRaw' — Vydra "
+            'has crossfade, dip_to_black, dip_to_white, wipe, '
+            'slide and none.'),
+      };
+      final int durationMs =
+          _secondsToMs(_reqNum(a, 'duration'), 'duration');
+      if (kind != 'none') {
+        if (durationMs <= 0) {
+          _refuse("'duration' must be more than 0 for a transition.");
+        }
+        if (durationMs > 5000) {
+          _refuse("'duration' is too long — a transition is at "
+              'most 5 seconds.');
+        }
+        if (ti >= ws.clips.length - 1) {
+          _refuse('Clip ${ti + 1} is the last clip — a transition '
+              'sits on the join AFTER a clip, and there is no '
+              'join after the last one.');
+        }
+      }
+      ws.clips[ti] = ws.clips[ti].copyWith(
+        transitionAfter: kind,
+        transitionMs: durationMs > 0 ? durationMs : 500,
+      );
+      return kind == 'none'
+          ? 'Clear the transition after clip ${ti + 1}'
+          : 'Set a $kind transition after clip ${ti + 1} '
+              '(${_fmtNum(durationMs / 1000)}s, rendered in the '
+              'export)';
     case 'add_text':
       return _stepAddText(ws, a);
     case 'remove_text':

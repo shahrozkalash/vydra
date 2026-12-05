@@ -234,6 +234,8 @@ class MobileVideoNative {
     required String operationId,
     List<Map<String, Object?>> particles = const <Map<String, Object?>>[],
     Map<String, Object?>? split,
+    List<Map<String, Object?>> transitions =
+        const <Map<String, Object?>>[],
   }) async {
     await _methods.invokeMethod<Object?>(
       'compositeOverlays',
@@ -246,6 +248,7 @@ class MobileVideoNative {
             .toList(),
         if (particles.isNotEmpty) 'particles': particles,
         if (split != null) 'split': split,
+        if (transitions.isNotEmpty) 'transitions': transitions,
       },
     );
   }
@@ -530,6 +533,15 @@ class CompositeOverlay {
     this.textSize = 0.07,
     this.colorArgb = 0xFFFFFFFF,
     this.bold = false,
+    this.fracGeom = false,
+    this.blendMode = 'normal',
+    this.blur = 0,
+    this.maskKind,
+    this.maskAngleDeg = 0,
+    this.maskFeather = 0.15,
+    this.maskPos = 0.5,
+    this.maskInvert = false,
+    this.paintPath,
   });
 
   final String sourcePath;
@@ -565,6 +577,42 @@ class CompositeOverlay {
   /// Bold face ('text' kind).
   final bool bold;
 
+  /// Fraction geometry (Phase C, video overlays): when true,
+  /// [x]/[y] are the quad's CENTRE as frame fractions and
+  /// [width] its width as a fraction of the base width (the
+  /// height follows the source's display aspect) — the same
+  /// convention as image overlays — instead of the legacy
+  /// pixel rectangle. [rotationDeg] and [opacity] apply as
+  /// usual.
+  final bool fracGeom;
+
+  /// Blend mode (Phase C): 'normal', 'overlay', 'darken',
+  /// 'lighten', 'screen' or 'multiply'. The keyframe 'blend'
+  /// channel is the mode's strength 0..1; without keyframes a
+  /// non-normal mode applies at full strength.
+  final String blendMode;
+
+  /// Per-overlay blur 0..100 (Phase C): the overlay's texture
+  /// is blurred before drawing (two-pass box blur in the
+  /// composite shader, radius scaled by this value).
+  final int blur;
+
+  /// Mask (Phase C): [maskKind] null/'linear'/'mirror'/'rect'/
+  /// 'oval'; [maskAngleDeg] rotates the linear/mirror edge;
+  /// [maskFeather] 0..1 softens the edge; [maskPos] 0..1 is
+  /// the edge position (the keyframe 'mask' channel drives
+  /// it); [maskInvert] flips the kept side.
+  final String? maskKind;
+  final double maskAngleDeg;
+  final double maskFeather;
+  final double maskPos;
+  final bool maskInvert;
+
+  /// The brush-cutout mask PNG (Phase D): a white-on-black
+  /// image sampled as the overlay's alpha mask (white = keep).
+  /// Null = no painted mask.
+  final String? paintPath;
+
   Map<String, Object?> toMap() => {
     'sourcePath': sourcePath,
     'startOffsetMs': startOffset.inMilliseconds,
@@ -588,6 +636,17 @@ class CompositeOverlay {
     if (kind == 'text') 'textSize': textSize,
     if (kind == 'text') 'colorArgb': colorArgb,
     if (kind == 'text' && bold) 'bold': true,
+    if (fracGeom) 'fracGeom': true,
+    if (blendMode != 'normal') 'blendMode': blendMode,
+    if (blur != 0) 'blur': blur,
+    if (maskKind != null) 'maskKind': maskKind,
+    if (maskKind != null && maskAngleDeg != 0)
+      'maskAngleDeg': maskAngleDeg,
+    if (maskKind != null && maskFeather != 0.15)
+      'maskFeather': maskFeather,
+    if (maskKind != null && maskPos != 0.5) 'maskPos': maskPos,
+    if (maskKind != null && maskInvert) 'maskInvert': true,
+    if (paintPath != null) 'paintPath': paintPath,
   };
 }
 

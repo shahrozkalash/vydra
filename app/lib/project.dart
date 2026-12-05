@@ -493,6 +493,8 @@ class EditClip {
     this.speedCurveOutMs = 0,
     this.speedCurveSpanMs = 0,
     this.speedCurveSignature,
+    this.transitionAfter = 'none',
+    this.transitionMs = 500,
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -551,6 +553,10 @@ class EditClip {
       speedCurveOutMs: (json['speedCurveOutMs'] as num?)?.toInt() ?? 0,
       speedCurveSpanMs: (json['speedCurveSpanMs'] as num?)?.toInt() ?? 0,
       speedCurveSignature: json['speedCurveSignature'] as String?,
+      // Projects saved before transitions existed have no
+      // 'transitionAfter' key: a straight cut follows the clip.
+      transitionAfter: json['transitionAfter'] as String? ?? 'none',
+      transitionMs: (json['transitionMs'] as num?)?.toInt() ?? 500,
     );
   }
 
@@ -754,6 +760,19 @@ class EditClip {
   final int speedCurveSpanMs;
   final String? speedCurveSignature;
 
+  /// The transition INTO the next clip (Curves & Time, Phase C):
+  /// the join AFTER this clip. 'none' is a straight cut; the
+  /// rendered kinds are 'crossfade', 'dipBlack', 'dipWhite',
+  /// 'wipe' and 'slide'. The transition is duration-preserving:
+  /// it renders inside the composite pass centred on the clip
+  /// boundary, [transitionMs] long in total, and never changes
+  /// the edit clock — the preview keeps the straight cut and the
+  /// panel says the transition renders in the export.
+  final String transitionAfter;
+  final int transitionMs;
+
+  bool get hasTransition => transitionAfter != 'none' && transitionMs > 0;
+
   bool get hasSpeedCurve => speedCurve.isNotEmpty;
   bool get hasSpeedCurveRender => speedCurvePath != null;
 
@@ -847,6 +866,8 @@ class EditClip {
     int? speedCurveOutMs,
     int? speedCurveSpanMs,
     String? speedCurveSignature,
+    String? transitionAfter,
+    int? transitionMs,
     bool clearReversedPath = false,
     bool clearPreRender = false,
     bool clearGrade = false,
@@ -902,6 +923,8 @@ class EditClip {
       speedCurveSignature: (clearSpeedCurve || clearSpeedCurveRender)
           ? null
           : (speedCurveSignature ?? this.speedCurveSignature),
+      transitionAfter: transitionAfter ?? this.transitionAfter,
+      transitionMs: transitionMs ?? this.transitionMs,
     );
   }
 
@@ -946,6 +969,11 @@ class EditClip {
       if (speedCurvePath != null) 'speedCurveSpanMs': speedCurveSpanMs,
       if (speedCurvePath != null && speedCurveSignature != null)
         'speedCurveSignature': speedCurveSignature,
+      // The transition after this clip: written only while a
+      // real transition is set (duration only when non-default).
+      if (transitionAfter != 'none') 'transitionAfter': transitionAfter,
+      if (transitionAfter != 'none' && transitionMs != 500)
+        'transitionMs': transitionMs,
     }..addAll(audioJsonExtras());
   }
 
@@ -1000,6 +1028,20 @@ class OverlayClip {
     this.keyColorArgb,
     this.keyTolerance = 50,
     this.kf = const KfTrack(),
+    this.gx,
+    this.gy,
+    this.gw,
+    this.rotationDeg = 0,
+    this.opacity = 1.0,
+    this.blendMode = 'normal',
+    this.blur = 0,
+    this.maskKind,
+    this.maskAngleDeg = 0,
+    this.maskFeather = 0.15,
+    this.maskPos = 0.5,
+    this.maskInvert = false,
+    this.paintMaskPath,
+    this.brushStrokes,
   });
 
   factory OverlayClip.fromJson(Map<String, dynamic> json) {
@@ -1020,6 +1062,22 @@ class OverlayClip {
       keyColorArgb: (json['keyColorArgb'] as num?)?.toInt(),
       keyTolerance: (json['keyTolerance'] as num?)?.toInt() ?? 50,
       kf: KfTrack.fromJson(json['kf']),
+      // Projects saved before Phase C geometry have none of
+      // these keys: the entry keeps the legacy 35% PiP inset.
+      gx: (json['gx'] as num?)?.toDouble(),
+      gy: (json['gy'] as num?)?.toDouble(),
+      gw: (json['gw'] as num?)?.toDouble(),
+      rotationDeg: (json['rotationDeg'] as num?)?.toDouble() ?? 0,
+      opacity: (json['opacity'] as num?)?.toDouble() ?? 1.0,
+      blendMode: json['blendMode'] as String? ?? 'normal',
+      blur: (json['blur'] as num?)?.toInt() ?? 0,
+      maskKind: json['maskKind'] as String?,
+      maskAngleDeg: (json['maskAngleDeg'] as num?)?.toDouble() ?? 0,
+      maskFeather: (json['maskFeather'] as num?)?.toDouble() ?? 0.15,
+      maskPos: (json['maskPos'] as num?)?.toDouble() ?? 0.5,
+      maskInvert: json['maskInvert'] as bool? ?? false,
+      paintMaskPath: json['paintMaskPath'] as String?,
+      brushStrokes: json['brushStrokes'] as String?,
     );
   }
 
@@ -1083,6 +1141,55 @@ class OverlayClip {
   /// mask-edge position (Phase C).
   final KfTrack kf;
 
+  /// Authored geometry (Curves & Time, Phase C): the overlay's
+  /// centre as fractions of the frame ([gx], [gy]) and its
+  /// width as a fraction of the frame width ([gw]); the height
+  /// follows the source's aspect. All three are null together
+  /// for legacy entries, which keep the fixed 35% PiP inset —
+  /// the moment the user drags/scales the overlay (or a panel
+  /// sets them) the entry carries free geometry, up to the
+  /// full frame. [rotationDeg] rotates the quad, [opacity] is
+  /// its base opacity 0..1.
+  final double? gx;
+  final double? gy;
+  final double? gw;
+  final double rotationDeg;
+  final double opacity;
+
+  bool get hasGeometry => gx != null && gy != null && gw != null;
+
+  /// The blend mode the composite pass mixes this overlay into
+  /// the base with: 'normal', 'overlay', 'darken', 'lighten',
+  /// 'screen' or 'multiply'. The keyframe 'blend' channel is
+  /// the mode's strength 0..1 (the R5 splice ramp).
+  final String blendMode;
+
+  /// Per-overlay blur 0..100 (Phase C): the composite pass
+  /// blurs THIS overlay's texture before drawing it — the
+  /// face-cover blur of R8 scopes to the overlay only.
+  final int blur;
+
+  /// The per-overlay mask (Phase C): [maskKind] is null (no
+  /// mask), 'linear', 'mirror', 'rect' or 'oval'. [maskAngleDeg]
+  /// rotates the linear/mirror edge, [maskFeather] 0..1 softens
+  /// it, [maskPos] 0..1 is the edge position the 'mask'
+  /// keyframe channel drives, [maskInvert] flips the kept side.
+  final String? maskKind;
+  final double maskAngleDeg;
+  final double maskFeather;
+  final double maskPos;
+  final bool maskInvert;
+
+  /// The brush cutout (Phase D): [brushStrokes] is the painted
+  /// strokes as a JSON string (kept so the painting can be
+  /// re-edited), and [paintMaskPath] is the rasterized
+  /// white-on-black PNG the composite pass samples as this
+  /// overlay's alpha mask (white = keep). The mask is STATIC
+  /// per clip — it does not track motion (tracked brush waits
+  /// for the Round 4 models; the panel says so).
+  final String? paintMaskPath;
+  final String? brushStrokes;
+
   /// The file the preview/export read this entry's audio from.
   String get effectiveAudioPath => audioRenderPath ?? sourcePath;
 
@@ -1104,6 +1211,23 @@ class OverlayClip {
     int? keyTolerance,
     bool clearKey = false,
     KfTrack? kf,
+    double? gx,
+    double? gy,
+    double? gw,
+    double? rotationDeg,
+    double? opacity,
+    String? blendMode,
+    int? blur,
+    String? maskKind,
+    double? maskAngleDeg,
+    double? maskFeather,
+    double? maskPos,
+    bool? maskInvert,
+    bool clearGeometry = false,
+    bool clearMask = false,
+    String? paintMaskPath,
+    String? brushStrokes,
+    bool clearPaint = false,
   }) {
     return OverlayClip(
       sourcePath: sourcePath ?? this.sourcePath,
@@ -1124,6 +1248,20 @@ class OverlayClip {
       keyColorArgb: clearKey ? null : (keyColorArgb ?? this.keyColorArgb),
       keyTolerance: keyTolerance ?? this.keyTolerance,
       kf: kf ?? this.kf,
+      gx: clearGeometry ? null : (gx ?? this.gx),
+      gy: clearGeometry ? null : (gy ?? this.gy),
+      gw: clearGeometry ? null : (gw ?? this.gw),
+      rotationDeg: rotationDeg ?? this.rotationDeg,
+      opacity: opacity ?? this.opacity,
+      blendMode: blendMode ?? this.blendMode,
+      blur: blur ?? this.blur,
+      maskKind: clearMask ? null : (maskKind ?? this.maskKind),
+      maskAngleDeg: maskAngleDeg ?? this.maskAngleDeg,
+      maskFeather: maskFeather ?? this.maskFeather,
+      maskPos: maskPos ?? this.maskPos,
+      maskInvert: maskInvert ?? this.maskInvert,
+      paintMaskPath: clearPaint ? null : (paintMaskPath ?? this.paintMaskPath),
+      brushStrokes: clearPaint ? null : (brushStrokes ?? this.brushStrokes),
     );
   }
 
@@ -1140,6 +1278,24 @@ class OverlayClip {
       if (keyColorArgb != null && keyTolerance != 50)
         'keyTolerance': keyTolerance,
       if (kf.isNotEmpty) 'kf': kf.toJson(),
+      // Phase C geometry/blend/mask: written only while
+      // non-default, so legacy entries keep their old shape.
+      if (gx != null) 'gx': gx,
+      if (gy != null) 'gy': gy,
+      if (gw != null) 'gw': gw,
+      if (rotationDeg != 0) 'rotationDeg': rotationDeg,
+      if (opacity != 1.0) 'opacity': opacity,
+      if (blendMode != 'normal') 'blendMode': blendMode,
+      if (blur != 0) 'blur': blur,
+      if (maskKind != null) 'maskKind': maskKind,
+      if (maskKind != null && maskAngleDeg != 0)
+        'maskAngleDeg': maskAngleDeg,
+      if (maskKind != null && maskFeather != 0.15)
+        'maskFeather': maskFeather,
+      if (maskKind != null && maskPos != 0.5) 'maskPos': maskPos,
+      if (maskKind != null && maskInvert) 'maskInvert': true,
+      if (paintMaskPath != null) 'paintMaskPath': paintMaskPath,
+      if (brushStrokes != null) 'brushStrokes': brushStrokes,
     }..addAll(_audioJsonExtras());
   }
 

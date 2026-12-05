@@ -508,7 +508,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
     // Only real tools are listed (strip honesty sweep,
     // 2026-12-05): the everyday edit actions (Split, Import,
     // trim, per-part mute…) live in the timeline action row,
-    // and the strip carries the two panel tools. The umbrella
+    // and the strip carries the three panel tools. The umbrella
     // tiles that used to sit here (Video Tools, Editor Core)
     // and the unbuilt features (Keyframes, Clean Cut
     // (I-frame), Multicam, Nested Sequences) were removed
@@ -517,6 +517,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
     // product plan.
     tools: <EditorTool>[
       EditorTool('Speed', Icons.speed),
+      EditorTool('Transition', Icons.swap_horiz),
       EditorTool('Text Editor', Icons.text_fields),
     ],
   ),
@@ -549,6 +550,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
       EditorTool('Cutout', Icons.person_remove),
       EditorTool('Particles', Icons.grain),
       EditorTool('Chroma Key', Icons.gradient),
+      EditorTool('Overlay FX', Icons.tune),
       EditorTool('Split Screen', Icons.splitscreen),
     ],
   ),
@@ -2498,6 +2500,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// dock (the Speed tile's rate chips for one V1 clip).
   bool _speedOpen = false;
 
+  /// Whether the transition panel is expanded above the Edit
+  /// tools dock (Curves & Time, Phase C: the join after one V1
+  /// clip).
+  bool _transitionOpen = false;
+
   /// Whether the text panel is expanded above the Edit tools
   /// dock (add / edit controls for the text overlays).
   bool _textOpen = false;
@@ -2627,6 +2634,16 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The Chroma Key panel's target: 'video:<track>:<index>' for
   /// a video-track entry or 'image:<id>' for an image overlay.
   String? _chromaTargetKey;
+
+  /// The Overlay FX panel's target (Phase C): the same
+  /// 'video:<track>:<index>' key shape as the Chroma panel.
+  String? _overlayFxTargetKey;
+
+  /// The stage pinch gesture's last cumulative scale/rotation
+  /// (Phase C): updates apply incrementally, so a rebuild in
+  /// the middle of a pinch cannot lose the gesture's start.
+  double _lastPinchScale = 1;
+  double _lastPinchRot = 0;
 
   /// The keyed-still preview for the Chroma panel (Android's CPU
   /// still pipeline): the last rendered still's path and its
@@ -6141,6 +6158,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _trimOpen = false;
       _speedOpen = false;
       _textOpen = false;
+      _transitionOpen = false;
       _gradeOpen = false;
       _colorPanel = null;
       _audioPanel = null;
@@ -6539,9 +6557,15 @@ class _EditorScreenState extends State<EditorScreen> {
             (TextItem item) =>
                 item.endMs > 0 && item.startMs < editDuration,
           );
+      // Phase C: transitions also need the composite pass
+      // (they render inside its base phase).
+      final bool transitionsNeeded = Platform.isAndroid &&
+          _clips.length > 1 &&
+          _clips.any((EditClip c) => c.hasTransition);
       final bool compositeNeeded = overlayEntries.isNotEmpty ||
           fxCompositeNeeded ||
-          textCompositeNeeded;
+          textCompositeNeeded ||
+          transitionsNeeded;
       // The spatial grade pass (grade round 2): when any spatial
       // op, perspective tilt, or the mask is active, a native GL
       // grade pass runs AFTER the Media3 pass and BEFORE the
@@ -6671,6 +6695,8 @@ class _EditorScreenState extends State<EditorScreen> {
       final List<Map<String, Object?>> compositeParticles =
           <Map<String, Object?>>[];
       Map<String, Object?>? compositeSplit;
+      final List<Map<String, Object?>> compositeTransitions =
+          <Map<String, Object?>>[];
       if (compositeNeeded) {
         final int baseW = presetFrame?.width ?? config.profile.width;
         final int baseH = presetFrame?.height ?? config.profile.height;
@@ -6694,24 +6720,68 @@ class _EditorScreenState extends State<EditorScreen> {
                       editDuration
                   ? editDuration - item.entry.startOffsetMs
                   : item.entry.durationMs;
+          // Phase C: an entry with authored geometry exports
+          // with fraction geometry (centre + width fraction,
+          // up to the full frame); a legacy entry keeps the
+          // 35% PiP inset rect computed above. Blend mode,
+          // blur, mask and the brush mask ride along either
+          // way, as do rotation and opacity.
           compositeSpecs.add(
-            CompositeOverlay(
-              sourcePath: item.entry.sourcePath,
-              startOffset:
-                  Duration(milliseconds: item.entry.startOffsetMs),
-              duration: Duration(milliseconds: clampedDuration),
-              sourceIn: Duration(milliseconds: item.entry.sourceInMs),
-              x: baseW - w - margin,
-              y: baseH - h - margin,
-              width: w,
-              height: h,
-              // The entry's chroma key, when the Chroma Key
-              // panel enabled one.
-              keyColorArgb: item.entry.keyColorArgb,
-              keyTolerance: item.entry.keyTolerance,
-              // The entry's keyframes (Phase A).
-              kf: _kfToMaps(item.entry.kf),
-            ),
+            item.entry.hasGeometry
+                ? CompositeOverlay(
+                    sourcePath: item.entry.sourcePath,
+                    startOffset:
+                        Duration(milliseconds: item.entry.startOffsetMs),
+                    duration: Duration(milliseconds: clampedDuration),
+                    sourceIn:
+                        Duration(milliseconds: item.entry.sourceInMs),
+                    x: item.entry.gx!,
+                    y: item.entry.gy!,
+                    width: item.entry.gw!,
+                    height: 0,
+                    fracGeom: true,
+                    rotationDeg: item.entry.rotationDeg,
+                    opacity: item.entry.opacity,
+                    keyColorArgb: item.entry.keyColorArgb,
+                    keyTolerance: item.entry.keyTolerance,
+                    kf: _kfToMaps(item.entry.kf),
+                    blendMode: item.entry.blendMode,
+                    blur: item.entry.blur,
+                    maskKind: item.entry.maskKind,
+                    maskAngleDeg: item.entry.maskAngleDeg,
+                    maskFeather: item.entry.maskFeather,
+                    maskPos: item.entry.maskPos,
+                    maskInvert: item.entry.maskInvert,
+                    paintPath: item.entry.paintMaskPath,
+                  )
+                : CompositeOverlay(
+                    sourcePath: item.entry.sourcePath,
+                    startOffset:
+                        Duration(milliseconds: item.entry.startOffsetMs),
+                    duration: Duration(milliseconds: clampedDuration),
+                    sourceIn:
+                        Duration(milliseconds: item.entry.sourceInMs),
+                    x: baseW - w - margin,
+                    y: baseH - h - margin,
+                    width: w,
+                    height: h,
+                    rotationDeg: item.entry.rotationDeg,
+                    opacity: item.entry.opacity,
+                    // The entry's chroma key, when the Chroma Key
+                    // panel enabled one.
+                    keyColorArgb: item.entry.keyColorArgb,
+                    keyTolerance: item.entry.keyTolerance,
+                    // The entry's keyframes (Phase A).
+                    kf: _kfToMaps(item.entry.kf),
+                    blendMode: item.entry.blendMode,
+                    blur: item.entry.blur,
+                    maskKind: item.entry.maskKind,
+                    maskAngleDeg: item.entry.maskAngleDeg,
+                    maskFeather: item.entry.maskFeather,
+                    maskPos: item.entry.maskPos,
+                    maskInvert: item.entry.maskInvert,
+                    paintPath: item.entry.paintMaskPath,
+                  ),
           );
           // The split partner's index in this list, resolved
           // while its spec is the one just appended.
@@ -6829,6 +6899,26 @@ class _EditorScreenState extends State<EditorScreen> {
             'intensity': p.intensity,
           });
         }
+        // Phase C transitions: the boundary after each clip
+        // that carries one, on the edit clock; the duration
+        // clamps to the shorter neighbour so a transition
+        // window never swallows a whole clip.
+        int cursorMs = 0;
+        for (int i = 0; i + 1 < _clips.length; i++) {
+          cursorMs += _clips[i].editDurationMs;
+          final EditClip c = _clips[i];
+          if (!c.hasTransition) continue;
+          final int maxDur =
+              c.editDurationMs < _clips[i + 1].editDurationMs
+                  ? c.editDurationMs
+                  : _clips[i + 1].editDurationMs;
+          if (maxDur < 100) continue;
+          compositeTransitions.add(<String, Object?>{
+            'atMs': cursorMs,
+            'durationMs': c.transitionMs.clamp(100, maxDur).toInt(),
+            'kind': c.transitionAfter,
+          });
+        }
       }
       // One progress bar across the passes this export runs:
       // the Media3 export (its events carry no phase) fills the
@@ -6902,6 +6992,7 @@ class _EditorScreenState extends State<EditorScreen> {
               'cmp-${DateTime.now().microsecondsSinceEpoch}',
           particles: compositeParticles,
           split: compositeSplit,
+          transitions: compositeTransitions,
         );
         exportedPath = finalOutputPath;
       }
@@ -7308,6 +7399,9 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_tab == 0 && _canTrim) {
       if (_trimOpen) return (id: 'trim', panel: _buildTrimCard());
       if (_speedOpen) return (id: 'speed', panel: _buildSpeedCard());
+      if (_transitionOpen) {
+        return (id: 'transition', panel: _buildTransitionCard());
+      }
       if (_textOpen) return (id: 'text', panel: _buildTextCard());
     }
     if (_tab == 1) {
@@ -7334,7 +7428,7 @@ class _EditorScreenState extends State<EditorScreen> {
   bool get _panelOpenCheap {
     if (_photoMode) return _photoPanel != null;
     if (_tab == 0 && _canTrim) {
-      return _trimOpen || _speedOpen || _textOpen;
+      return _trimOpen || _speedOpen || _textOpen || _transitionOpen;
     }
     if (_tab == 1) return _colorPanel != null || _gradeOpen;
     if (_tab == 2) return _fxPanel != null;
@@ -7720,6 +7814,7 @@ class _EditorScreenState extends State<EditorScreen> {
       if (_trimOpen) {
         _speedOpen = false;
         _textOpen = false;
+        _transitionOpen = false;
       }
     });
     if (_trimOpen && !_previewingExport && _clips.isNotEmpty) {
@@ -8026,6 +8121,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _trimOpen = false;
         _speedOpen = false;
         _textOpen = false;
+        _transitionOpen = false;
       }
     });
   }
@@ -8055,6 +8151,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _trimOpen = false;
         _speedOpen = false;
         _textOpen = false;
+        _transitionOpen = false;
       }
     });
   }
@@ -12665,6 +12762,24 @@ class _EditorScreenState extends State<EditorScreen> {
       if (_speedOpen) {
         _trimOpen = false;
         _textOpen = false;
+        _transitionOpen = false;
+      }
+    });
+  }
+
+  void _toggleTransitionPanel() {
+    if (!_canTrim) {
+      _showSnack(context, 'Import a video first');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _transitionOpen = !_transitionOpen;
+      // One panel at a time above the strip.
+      if (_transitionOpen) {
+        _trimOpen = false;
+        _speedOpen = false;
+        _textOpen = false;
       }
     });
   }
@@ -13267,6 +13382,123 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  /// One selectable chip for the Phase C panels (the Speed
+  /// card's rate-chip shape, shared).
+  Widget _panelChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected
+              ? VydraColors.glassSelected
+              : VydraColors.surfaceFrosted,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: selected ? VydraColors.silver : VydraColors.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color:
+                selected ? VydraColors.silver : VydraColors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The Transition panel (Curves & Time, Phase C): the join
+  /// AFTER the target clip (the Speed panel's target). The
+  /// transition renders inside the export's composite pass,
+  /// centred on the boundary, and never changes the edit
+  /// clock; the preview keeps the straight cut — the card
+  /// says so, so nobody hunts for the effect in the preview.
+  Widget _buildTransitionCard() {
+    final int target = _speedTargetIndex;
+    final EditClip clip = _clips[target];
+    final bool isLast = target >= _clips.length - 1;
+    const List<({String kind, String label})> kinds =
+        <({String kind, String label})>[
+      (kind: 'none', label: 'None'),
+      (kind: 'crossfade', label: 'Crossfade'),
+      (kind: 'dipBlack', label: 'Dip to black'),
+      (kind: 'dipWhite', label: 'Dip to white'),
+      (kind: 'wipe', label: 'Wipe'),
+      (kind: 'slide', label: 'Slide'),
+    ];
+    void apply({String? kind, int? ms, bool persist = true}) {
+      setState(() {
+        _clips = <EditClip>[
+          for (int i = 0; i < _clips.length; i++)
+            i == target
+                ? _clips[i].copyWith(
+                    transitionAfter: kind ?? _clips[i].transitionAfter,
+                    transitionMs: ms ?? _clips[i].transitionMs,
+                  )
+                : _clips[i],
+        ];
+      });
+      if (persist) _persistClips();
+    }
+
+    return _colorPanelCard(
+      icon: Icons.swap_horiz,
+      title: 'Transition · after clip ${target + 1} of ${_clips.length}',
+      children: <Widget>[
+        if (isLast)
+          _fxNote(
+            'This is the last clip — a transition sits on the '
+            'join AFTER a clip, and there is no join after the '
+            'last one. Select an earlier clip to set one.',
+          )
+        else ...<Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final ({String kind, String label}) k in kinds)
+                _panelChip(
+                  label: k.label,
+                  selected: clip.transitionAfter == k.kind,
+                  onTap: () => apply(kind: k.kind),
+                ),
+            ],
+          ),
+          if (clip.hasTransition) ...<Widget>[
+            const SizedBox(height: 6),
+            _fxSliderRow(
+              label: 'Length',
+              value: clip.transitionMs.toDouble(),
+              min: 100,
+              max: 2000,
+              display:
+                  '${(clip.transitionMs / 1000).toStringAsFixed(1)}s',
+              onChanged: (double v) =>
+                  apply(ms: v.round(), persist: false),
+              onChangeEnd: () => _persistClips(),
+            ),
+          ],
+          const SizedBox(height: 4),
+          _fxNote(
+            'Transitions render in the export, centred on the '
+            'join; the total length never changes. The preview '
+            'keeps the straight cut so the join stays easy to '
+            'trim. Crossfade eases into the first frame of the '
+            'next clip and lands exactly on it.',
+          ),
+        ],
+      ],
     );
   }
 
@@ -14040,6 +14272,7 @@ class _EditorScreenState extends State<EditorScreen> {
       if (_textOpen) {
         _trimOpen = false;
         _speedOpen = false;
+        _transitionOpen = false;
       }
     });
   }
@@ -15319,6 +15552,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildParticlesCard();
       case 'chroma':
         return _buildChromaCard();
+      case 'overlayfx':
+        return _buildOverlayFxCard();
       case 'split':
         return _buildSplitCard();
       default:
@@ -16014,13 +16249,29 @@ class _EditorScreenState extends State<EditorScreen> {
             startMs: _vTracks[t][i].startOffsetMs,
             endMs: _vTracks[t][i].endOffsetMs,
             kf: _vTracks[t][i].kf,
-            base: <String, double>{
-              'x': 0.825,
-              'y': 0.8,
-              'scale': 0.35,
-              'rot': 0.0,
-              'opacity': 1.0,
-            },
+            // Phase C: an entry with authored geometry bases
+            // its channels on it (plus the blend strength and
+            // the mask edge); a legacy entry bases them on its
+            // corner-inset placement.
+            base: _vTracks[t][i].hasGeometry
+                ? <String, double>{
+                    'x': _vTracks[t][i].gx!,
+                    'y': _vTracks[t][i].gy!,
+                    'scale': _vTracks[t][i].gw!,
+                    'rot': _vTracks[t][i].rotationDeg,
+                    'opacity': _vTracks[t][i].opacity,
+                    'blend': 1.0,
+                    'mask': _vTracks[t][i].maskPos,
+                  }
+                : <String, double>{
+                    'x': 0.825,
+                    'y': 0.8,
+                    'scale': 0.35,
+                    'rot': 0.0,
+                    'opacity': 1.0,
+                    'blend': 1.0,
+                    'mask': _vTracks[t][i].maskPos,
+                  },
           ),
     ];
   }
@@ -16374,6 +16625,35 @@ class _EditorScreenState extends State<EditorScreen> {
                   fmt: (double v) => '${(v * 100).round()}%',
                 ),
               ];
+              // Phase C: video overlays also carry the blend
+              // strength (the R5 splice ramp) and the mask
+              // edge — keyframable through the same panel.
+              if (target.key.startsWith('video:')) {
+                sliders.addAll(
+                  <({
+                    String channel,
+                    String label,
+                    double min,
+                    double max,
+                    String Function(double) fmt,
+                  })>[
+                    (
+                      channel: 'blend',
+                      label: 'Blend',
+                      min: 0.0,
+                      max: 1.0,
+                      fmt: (double v) => '${(v * 100).round()}%',
+                    ),
+                    (
+                      channel: 'mask',
+                      label: 'Mask edge',
+                      min: 0.0,
+                      max: 1.0,
+                      fmt: (double v) => '${(v * 100).round()}%',
+                    ),
+                  ],
+                );
+              }
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -16900,6 +17180,331 @@ class _EditorScreenState extends State<EditorScreen> {
             'neighbourhood.',
           ),
         ],
+      ],
+    );
+  }
+
+  /// The Overlay FX panel (Curves & Time, Phase C): the
+  /// selected video overlay's placement, blend, blur and
+  /// mask — the base values the composite pass renders.
+  /// Blend strength and the mask edge are keyframable in
+  /// the Keyframes panel (the Blend / Mask edge channels):
+  /// the seamless splice ramp and the mirror-mask curtain
+  /// are built from exactly those two ramps.
+  Widget _buildOverlayFxCard() {
+    final List<({int track, int index, OverlayClip entry})> entries =
+        <({int track, int index, OverlayClip entry})>[
+      for (int t = 0; t < _vTracks.length; t++)
+        for (int i = 0; i < _vTracks[t].length; i++)
+          (track: t, index: i, entry: _vTracks[t][i]),
+    ];
+    ({int track, int index, OverlayClip entry})? target;
+    for (final ({int track, int index, OverlayClip entry}) e
+        in entries) {
+      if ('video:${e.track}:${e.index}' == _overlayFxTargetKey) {
+        target = e;
+      }
+    }
+    target ??= entries.isEmpty ? null : entries.first;
+
+    Widget section(String label) => Padding(
+          padding: const EdgeInsets.only(top: 12, bottom: 6),
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: VydraColors.silver,
+            ),
+          ),
+        );
+
+    if (target == null) {
+      return _colorPanelCard(
+        icon: Icons.tune,
+        title: 'Overlay FX',
+        children: <Widget>[
+          _fxNote(
+            'No video overlay yet. Add one first (Import → Add '
+            'overlay, or the Overlays panel), then its '
+            'placement, blend, blur and mask live here.',
+          ),
+        ],
+      );
+    }
+    final ({int track, int index, OverlayClip entry}) tgt = target;
+    final OverlayClip entry = tgt.entry;
+    void upd(OverlayClip Function(OverlayClip) fn,
+        {bool persist = true}) {
+      _overlayFxTargetKey = 'video:${tgt.track}:${tgt.index}';
+      _updateVideoEntry(tgt.track, tgt.index, fn, persist: persist);
+    }
+
+    String pct(double v) => '${(v * 100).round()}%';
+    const List<({String kind, String label})> blendKinds =
+        <({String kind, String label})>[
+      (kind: 'normal', label: 'Normal'),
+      (kind: 'overlay', label: 'Overlay'),
+      (kind: 'darken', label: 'Darken'),
+      (kind: 'lighten', label: 'Lighten'),
+      (kind: 'screen', label: 'Screen'),
+      (kind: 'multiply', label: 'Multiply'),
+    ];
+    const List<({String kind, String label})> maskKinds =
+        <({String kind, String label})>[
+      (kind: 'linear', label: 'Linear'),
+      (kind: 'mirror', label: 'Mirror'),
+      (kind: 'rect', label: 'Rect'),
+      (kind: 'oval', label: 'Oval'),
+    ];
+    return _colorPanelCard(
+      icon: Icons.tune,
+      title: 'Overlay FX · V${tgt.track + 2} clip ${tgt.index + 1}',
+      children: <Widget>[
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final ({int track, int index, OverlayClip entry}) e
+                in entries)
+              _panelChip(
+                label: 'V${e.track + 2} · ${e.index + 1}',
+                selected: e.track == tgt.track && e.index == tgt.index,
+                onTap: () => setState(() {
+                  _overlayFxTargetKey = 'video:${e.track}:${e.index}';
+                }),
+              ),
+          ],
+        ),
+        section('Placement'),
+        if (!entry.hasGeometry) ...<Widget>[
+          _fxNote(
+            'This overlay still sits in the corner inset. Give '
+            'it free placement — then drag it on the stage, or '
+            'pinch to scale and rotate it.',
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              _panelChip(
+                label: 'Full frame',
+                selected: false,
+                onTap: () => upd(
+                  (OverlayClip e) =>
+                      e.copyWith(gx: 0.5, gy: 0.5, gw: 1.0),
+                ),
+              ),
+              _panelChip(
+                label: 'Free at inset size',
+                selected: false,
+                onTap: () => upd(
+                  (OverlayClip e) =>
+                      e.copyWith(gx: 0.825, gy: 0.8, gw: 0.35),
+                ),
+              ),
+            ],
+          ),
+        ] else ...<Widget>[
+          _fxSliderRow(
+            label: 'Width',
+            value: entry.gw!,
+            min: 0.1,
+            max: 1.0,
+            display: pct(entry.gw!),
+            onChanged: (double v) => upd(
+              (OverlayClip e) => e.copyWith(gw: v),
+              persist: false,
+            ),
+            onChangeEnd: _persistOverlays,
+          ),
+          _fxSliderRow(
+            label: 'Centre X',
+            value: entry.gx!,
+            min: 0,
+            max: 1,
+            display: pct(entry.gx!),
+            onChanged: (double v) => upd(
+              (OverlayClip e) => e.copyWith(gx: v),
+              persist: false,
+            ),
+            onChangeEnd: _persistOverlays,
+          ),
+          _fxSliderRow(
+            label: 'Centre Y',
+            value: entry.gy!,
+            min: 0,
+            max: 1,
+            display: pct(entry.gy!),
+            onChanged: (double v) => upd(
+              (OverlayClip e) => e.copyWith(gy: v),
+              persist: false,
+            ),
+            onChangeEnd: _persistOverlays,
+          ),
+          _fxSliderRow(
+            label: 'Rotate',
+            value: entry.rotationDeg,
+            min: -180,
+            max: 180,
+            display: '${entry.rotationDeg.round()}°',
+            onChanged: (double v) => upd(
+              (OverlayClip e) => e.copyWith(rotationDeg: v),
+              persist: false,
+            ),
+            onChangeEnd: _persistOverlays,
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              _panelChip(
+                label: 'Full frame',
+                selected: entry.gw! >= 0.999 && entry.gx! == 0.5,
+                onTap: () => upd(
+                  (OverlayClip e) =>
+                      e.copyWith(gx: 0.5, gy: 0.5, gw: 1.0),
+                ),
+              ),
+              _panelChip(
+                label: 'Back to corner inset',
+                selected: false,
+                onTap: () => upd(
+                  (OverlayClip e) => e.copyWith(clearGeometry: true),
+                ),
+              ),
+            ],
+          ),
+        ],
+        _fxSliderRow(
+          label: 'Opacity',
+          value: entry.opacity,
+          min: 0,
+          max: 1,
+          display: pct(entry.opacity),
+          onChanged: (double v) => upd(
+            (OverlayClip e) => e.copyWith(opacity: v),
+            persist: false,
+          ),
+          onChangeEnd: _persistOverlays,
+        ),
+        section('Blend'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final ({String kind, String label}) k in blendKinds)
+              _panelChip(
+                label: k.label,
+                selected: entry.blendMode == k.kind,
+                onTap: () => upd(
+                  (OverlayClip e) => e.copyWith(blendMode: k.kind),
+                ),
+              ),
+          ],
+        ),
+        section('Blur'),
+        _fxSliderRow(
+          label: 'Blur',
+          value: entry.blur.toDouble(),
+          min: 0,
+          max: 100,
+          display: '${entry.blur}',
+          onChanged: (double v) => upd(
+            (OverlayClip e) => e.copyWith(blur: v.round()),
+            persist: false,
+          ),
+          onChangeEnd: _persistOverlays,
+        ),
+        _fxNote(
+          'Blur touches only this overlay. The face-cover '
+          'recipe: cut the face out into an overlay (Cutout), '
+          'then blur it here.',
+        ),
+        section('Mask'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            _panelChip(
+              label: 'None',
+              selected: entry.maskKind == null,
+              onTap: () => upd(
+                (OverlayClip e) => e.copyWith(clearMask: true),
+              ),
+            ),
+            for (final ({String kind, String label}) k in maskKinds)
+              _panelChip(
+                label: k.label,
+                selected: entry.maskKind == k.kind,
+                onTap: () => upd(
+                  (OverlayClip e) => e.copyWith(maskKind: k.kind),
+                ),
+              ),
+          ],
+        ),
+        if (entry.maskKind != null) ...<Widget>[
+          if (entry.maskKind == 'linear' ||
+              entry.maskKind == 'mirror')
+            _fxSliderRow(
+              label: 'Angle',
+              value: entry.maskAngleDeg,
+              min: -90,
+              max: 90,
+              display: '${entry.maskAngleDeg.round()}°',
+              onChanged: (double v) => upd(
+                (OverlayClip e) => e.copyWith(maskAngleDeg: v),
+                persist: false,
+              ),
+              onChangeEnd: _persistOverlays,
+            ),
+          _fxSliderRow(
+            label: 'Edge',
+            value: entry.maskPos,
+            min: 0,
+            max: 1,
+            display: pct(entry.maskPos),
+            onChanged: (double v) => upd(
+              (OverlayClip e) => e.copyWith(maskPos: v),
+              persist: false,
+            ),
+            onChangeEnd: _persistOverlays,
+          ),
+          _fxSliderRow(
+            label: 'Feather',
+            value: entry.maskFeather,
+            min: 0,
+            max: 1,
+            display: pct(entry.maskFeather),
+            onChanged: (double v) => upd(
+              (OverlayClip e) => e.copyWith(maskFeather: v),
+              persist: false,
+            ),
+            onChangeEnd: _persistOverlays,
+          ),
+          const SizedBox(height: 6),
+          _panelChip(
+            label: entry.maskInvert ? 'Inverted' : 'Invert',
+            selected: entry.maskInvert,
+            onTap: () => upd(
+              (OverlayClip e) =>
+                  e.copyWith(maskInvert: !e.maskInvert),
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        _fxNote(
+          'Placement, rotation and opacity preview live on '
+          'the stage; blend, blur and the mask render in the '
+          'export. Blend strength and the mask edge can be '
+          'keyframed — open the Keyframes panel and use its '
+          'Blend / Mask edge channels. The seamless splice '
+          'ramp and the mirror-mask curtain are built from '
+          'those two ramps. Keyframes win over the base '
+          'values above while they play.',
+        ),
       ],
     );
   }
@@ -21344,6 +21949,17 @@ class _EditorScreenState extends State<EditorScreen> {
                 selected: _speedOpen,
                 onTap: _toggleSpeedPanel,
               ),
+          ] else if (tool.name == 'Transition') ...<Widget>[
+            // The real Transition tool (Phase C, video projects
+            // only): the join after the target clip — crossfade,
+            // dips, wipe and slide, rendered in the export.
+            if (!widget.project.isPhoto)
+              _DockTile(
+                icon: Icons.swap_horiz,
+                label: 'Transition',
+                selected: _transitionOpen,
+                onTap: _toggleTransitionPanel,
+              ),
           ] else if (tool.name == 'Text Editor') ...<Widget>[
             // The real Text tool (video projects only): its
             // panel expands above the strip; the texts themselves
@@ -21512,6 +22128,13 @@ class _EditorScreenState extends State<EditorScreen> {
               label: tool.name,
               selected: _fxPanel == 'chroma',
               onTap: () => _toggleFxPanel('chroma'),
+            ),
+          ] else if (tool.name == 'Overlay FX') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'overlayfx',
+              onTap: () => _toggleFxPanel('overlayfx'),
             ),
           ] else if (tool.name == 'Split Screen') ...<Widget>[
             _DockTile(
@@ -26041,8 +26664,31 @@ class _EditorScreenState extends State<EditorScreen> {
                                     editMsInsets -
                                         activeEntry.startOffsetMs,
                                   );
-                        final double insetW = (kfv['scale'] ?? 0.35) *
-                            constraints.maxWidth;
+                        // Phase C: an entry with authored
+                        // geometry bases its placement on it
+                        // (centre + width fractions, its own
+                        // rotation/opacity); keyframes still win
+                        // per frame. Dragging the inset moves
+                        // it: a keyframed (or armed) entry edits
+                        // the keyframe at the playhead, a plain
+                        // entry gains authored geometry.
+                        final bool hasGeom =
+                            activeEntry?.hasGeometry ?? false;
+                        final double effScale =
+                            kfv['scale'] ??
+                                (hasGeom ? activeEntry!.gw! : 0.35);
+                        final double effCx =
+                            kfv['x'] ??
+                                (hasGeom ? activeEntry!.gx! : 0.825);
+                        final double effCy =
+                            kfv['y'] ??
+                                (hasGeom ? activeEntry!.gy! : 0.8);
+                        final double effRot = kfv['rot'] ??
+                            (hasGeom ? activeEntry!.rotationDeg : 0.0);
+                        final double effOpacity = kfv['opacity'] ??
+                            (hasGeom ? activeEntry!.opacity : 1.0);
+                        final double insetW =
+                            effScale * constraints.maxWidth;
                         final double insetH =
                             insetW / _safeAspectRatio(overlay);
                         final Widget insetBody = Container(
@@ -26058,41 +26704,121 @@ class _EditorScreenState extends State<EditorScreen> {
                             ),
                           ),
                         );
+                        final int activeIndex = _vPlayers[t].activeIndex;
+                        Widget draggableInset(Widget child) {
+                          if (activeEntry == null) return child;
+                          final OverlayClip entry = activeEntry;
+                          return GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onScaleStart: (ScaleStartDetails _) {
+                              _lastPinchScale = 1;
+                              _lastPinchRot = 0;
+                            },
+                            onScaleUpdate: (ScaleUpdateDetails d) {
+                              // Drag moves the centre; pinch
+                              // scales and rotates. The scale
+                              // details are cumulative since the
+                              // gesture started, so each update
+                              // applies only its delta over the
+                              // last one — a rebuild mid-gesture
+                              // cannot lose the start.
+                              final double factor =
+                                  _lastPinchScale > 0
+                                      ? d.scale / _lastPinchScale
+                                      : 1.0;
+                              final double dRotDeg =
+                                  (d.rotation - _lastPinchRot) *
+                                      57.29577951308232;
+                              _lastPinchScale = d.scale;
+                              _lastPinchRot = d.rotation;
+                              final double ncx = (effCx +
+                                      d.focalPointDelta.dx /
+                                          constraints.maxWidth)
+                                  .clamp(0.0, 1.0)
+                                  .toDouble();
+                              final double ncy = (effCy +
+                                      d.focalPointDelta.dy /
+                                          constraints.maxHeight)
+                                  .clamp(0.0, 1.0)
+                                  .toDouble();
+                              final double nScale = (effScale * factor)
+                                  .clamp(0.05, 1.0)
+                                  .toDouble();
+                              final double nRot = (effRot + dRotDeg)
+                                  .clamp(-180.0, 180.0)
+                                  .toDouble();
+                              final int localMs =
+                                  editMsInsets - entry.startOffsetMs;
+                              if (entry.kf.isNotEmpty || _kfArmed) {
+                                final Map<String, double> frame =
+                                    entry.kf.frameAt(localMs);
+                                final KfPoint point = KfPoint(
+                                  tMs: localMs,
+                                  easing: entry.kf
+                                          .pointAt(localMs)
+                                          ?.easing ??
+                                      _kfEasingChoice,
+                                  v: <String, double>{
+                                    ...frame,
+                                    'x': ncx,
+                                    'y': ncy,
+                                    'scale': nScale,
+                                    'rot': nRot,
+                                  },
+                                );
+                                _updateVideoEntry(
+                                  t,
+                                  activeIndex,
+                                  (OverlayClip e) => e.copyWith(
+                                    kf: e.kf.upsert(point),
+                                  ),
+                                  persist: false,
+                                );
+                              } else {
+                                _updateVideoEntry(
+                                  t,
+                                  activeIndex,
+                                  (OverlayClip e) => e.copyWith(
+                                    gx: ncx,
+                                    gy: ncy,
+                                    gw: nScale,
+                                    rotationDeg: nRot,
+                                  ),
+                                  persist: false,
+                                );
+                              }
+                            },
+                            onScaleEnd: (ScaleEndDetails _) {
+                              _persistOverlays();
+                            },
+                            child: child,
+                          );
+                        }
+
+                        final Widget insetVisual = Opacity(
+                          opacity: effOpacity.clamp(0.0, 1.0).toDouble(),
+                          child: Transform.rotate(
+                            angle: effRot * 0.017453292519943295,
+                            child: insetBody,
+                          ),
+                        );
                         insets.add(
-                          kfv.containsKey('x') || kfv.containsKey('y')
+                          hasGeom ||
+                                  kfv.containsKey('x') ||
+                                  kfv.containsKey('y')
                               ? Positioned(
-                                  left: (kfv['x'] ?? 0.825) *
-                                          constraints.maxWidth -
+                                  left: effCx * constraints.maxWidth -
                                       insetW / 2,
-                                  top: (kfv['y'] ?? 0.8) *
-                                          constraints.maxHeight -
+                                  top: effCy * constraints.maxHeight -
                                       insetH / 2,
                                   width: insetW,
-                                  child: Opacity(
-                                    opacity: (kfv['opacity'] ?? 1.0)
-                                        .clamp(0.0, 1.0)
-                                        .toDouble(),
-                                    child: Transform.rotate(
-                                      angle: (kfv['rot'] ?? 0.0) *
-                                          0.017453292519943295,
-                                      child: insetBody,
-                                    ),
-                                  ),
+                                  child: draggableInset(insetVisual),
                                 )
                               : Positioned(
                                   right: 10.0 + t * 12,
                                   bottom: 10.0 + t * 12,
                                   width: insetW,
-                                  child: Opacity(
-                                    opacity: (kfv['opacity'] ?? 1.0)
-                                        .clamp(0.0, 1.0)
-                                        .toDouble(),
-                                    child: Transform.rotate(
-                                      angle: (kfv['rot'] ?? 0.0) *
-                                          0.017453292519943295,
-                                      child: insetBody,
-                                    ),
-                                  ),
+                                  child: draggableInset(insetVisual),
                                 ),
                         );
                       }

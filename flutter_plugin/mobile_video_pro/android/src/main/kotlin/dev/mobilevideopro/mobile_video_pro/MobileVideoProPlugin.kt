@@ -2038,7 +2038,26 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     colorArgb =
                         (map?.get("colorArgb") as? Number)?.toLong()
                             ?: 0xFFFFFFFFL,
-                    bold = map?.get("bold") as? Boolean ?: false
+                    bold = map?.get("bold") as? Boolean ?: false,
+                    // Curves & Time (Phase C): free geometry,
+                    // blend mode, per-overlay blur, mask and the
+                    // brush-cutout paint mask.
+                    fracGeom = map?.get("fracGeom") as? Boolean ?: false,
+                    blendMode =
+                        map?.get("blendMode") as? String ?: "normal",
+                    blur = (map?.get("blur") as? Number)?.toInt() ?: 0,
+                    maskKind = map?.get("maskKind") as? String,
+                    maskAngleDeg =
+                        (map?.get("maskAngleDeg") as? Number)?.toDouble()
+                            ?: 0.0,
+                    maskFeather =
+                        (map?.get("maskFeather") as? Number)?.toDouble()
+                            ?: 0.15,
+                    maskPos =
+                        (map?.get("maskPos") as? Number)?.toDouble() ?: 0.5,
+                    maskInvert =
+                        map?.get("maskInvert") as? Boolean ?: false,
+                    paintPath = map?.get("paintPath") as? String
                 )
             )
         }
@@ -2080,11 +2099,33 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             }
             NativeMediaEngine.SplitSpec(layout, partnerIndex)
         }
+        // Curves & Time (Phase C): between-clip transitions —
+        // {atMs, durationMs, kind} maps on the base clock.
+        val transitionSpecs =
+            mutableListOf<NativeMediaEngine.TransitionSpec>()
+        for (entry in call.argument<List<*>>("transitions")
+            ?: emptyList<Any>()) {
+            val map = entry as? Map<*, *>
+            val atMs = (map?.get("atMs") as? Number)?.toLong()
+            val durationMs = (map?.get("durationMs") as? Number)?.toLong()
+            val kind = map?.get("kind") as? String
+            if (atMs == null || durationMs == null || kind == null) {
+                result.error(
+                    "invalid_arguments",
+                    "Every transition needs atMs, durationMs and kind.",
+                    null
+                )
+                return
+            }
+            transitionSpecs.add(
+                NativeMediaEngine.TransitionSpec(atMs, durationMs, kind)
+            )
+        }
         Thread {
             try {
                 nativeEngine.compositeOverlays(
                     basePath, specs, outputPath, operationId,
-                    particleSpecs, splitSpec
+                    particleSpecs, splitSpec, transitionSpecs
                 )
                 mainHandler.post {
                     result.success(

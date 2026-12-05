@@ -105,7 +105,43 @@ internal class NativeMediaEngine(
         val text: String? = null,
         val textSize: Double = 0.07,
         val colorArgb: Long = 0xFFFFFFFFL,
-        val bold: Boolean = false
+        val bold: Boolean = false,
+        // Curves & Time (Phase C): free geometry for video
+        // overlays — when [fracGeom] is set, x/y are the CENTRE
+        // as frame fractions and width the width as a fraction
+        // of the base width (height follows the source aspect),
+        // like image overlays. [blendMode] 'normal' | 'overlay' |
+        // 'darken' | 'lighten' | 'screen' | 'multiply' mixes the
+        // overlay into the BASE frame (sampled from the base
+        // FBO; the keyframe 'blend' channel is its strength).
+        // [blur] 0..100 blurs this overlay's texture only.
+        // The mask: [maskKind] null | 'linear' | 'mirror' |
+        // 'rect' | 'oval', [maskAngleDeg] the linear/mirror edge
+        // angle, [maskFeather] 0..1 the edge softness, [maskPos]
+        // 0..1 the edge position (the keyframe 'mask' channel
+        // drives it), [maskInvert] flips the kept side.
+        // [paintPath] is a brush-cutout mask PNG (white = keep).
+        val fracGeom: Boolean = false,
+        val blendMode: String = "normal",
+        val blur: Int = 0,
+        val maskKind: String? = null,
+        val maskAngleDeg: Double = 0.0,
+        val maskFeather: Double = 0.15,
+        val maskPos: Double = 0.5,
+        val maskInvert: Boolean = false,
+        val paintPath: String? = null
+    )
+
+    /** One between-clip transition for the composite pass
+     *  (Phase C): centred on the boundary at [atMs] on the base
+     *  clock, [durationMs] long in total, [kind] 'crossfade' |
+     *  'dipBlack' | 'dipWhite' | 'wipe' | 'slide'. Rendered
+     *  over the concatenated base inside the base FBO phase —
+     *  duration-preserving (the edit clock never changes). */
+    data class TransitionSpec(
+        val atMs: Long,
+        val durationMs: Long,
+        val kind: String
     )
 
     /** One keyframe (the Kotlin mirror of project.dart's
@@ -1257,13 +1293,16 @@ internal class NativeMediaEngine(
         outputPath: String,
         operationId: String,
         particles: List<ParticleSpec> = emptyList(),
-        split: SplitSpec? = null
+        split: SplitSpec? = null,
+        transitions: List<TransitionSpec> = emptyList()
     ) {
         val base = File(basePath)
         if (!base.exists()) {
             throw NativeException("input_missing", "Base file does not exist: $basePath")
         }
-        if (overlays.isEmpty() && particles.isEmpty() && split == null) {
+        if (overlays.isEmpty() && particles.isEmpty() && split == null &&
+            transitions.isEmpty()
+        ) {
             throw NativeException("invalid_arguments", "No overlays to composite.")
         }
         for (spec in overlays) {
@@ -1276,7 +1315,9 @@ internal class NativeMediaEngine(
                 )
             }
             if (spec.durationMs <= 0 ||
-                (spec.kind == "video" && (spec.width <= 0 || spec.height <= 0)) ||
+                (spec.kind == "video" && !spec.fracGeom &&
+                    (spec.width <= 0 || spec.height <= 0)) ||
+                (spec.kind == "video" && spec.fracGeom && spec.width <= 0) ||
                 (spec.kind == "image" && spec.width <= 0)
             ) {
                 throw NativeException(
@@ -1306,7 +1347,7 @@ internal class NativeMediaEngine(
         try {
             renderCompositeVideo(
                 basePath, overlays, videoTemp, outW, outH, baseRotation,
-                operationId, particles, split
+                operationId, particles, split, transitions
             )
             progress(operationId, "composite", 0.92)
             mergeAv(
@@ -1486,7 +1527,8 @@ internal class NativeMediaEngine(
         baseRotation: Int,
         operationId: String,
         particles: List<ParticleSpec> = emptyList(),
-        split: SplitSpec? = null
+        split: SplitSpec? = null,
+        transitions: List<TransitionSpec> = emptyList()
     ) {
         // --- Encoder (surface input) + muxer for the temp file. ---
         val baseFps = try {
@@ -1641,6 +1683,20 @@ internal class NativeMediaEngine(
         // overlay index — (texture id, pixel width, pixel height).
         val imageTextures = mutableMapOf<Int, Triple<Int, Int, Int>>()
         var splitSource: FrameSource? = null
+        // Phase C: the base frame renders into this FBO texture
+        // first each frame (transitions render there too), the
+        // screen pass blits it, and overlays then draw over the
+        // blit — blend modes sample THIS texture as the base.
+        // Paint-mask textures cache per overlay index; the
+        // transition B-side is one held FrameSource on the base
+        // file; the dip colours are 1x1 textures.
+        var baseFboTex = 0
+        var baseFbo = 0
+        val paintTextures = mutableMapOf<Int, Int>()
+        var transSource: FrameSource? = null
+        var transBoundary = -1L
+        var solidBlackTex = 0
+        var solidWhiteTex = 0
         try {
             program = buildGlProgram()
             program2d = buildProgram(
@@ -1660,6 +1716,29 @@ internal class NativeMediaEngine(
             val uKeyEnabled =
                 GLES20.glGetUniformLocation(program, "uKeyEnabled")
             val uKeyTol = GLES20.glGetUniformLocation(program, "uKeyTol")
+            // Phase C FX uniforms (both programs): blend
+            // against the base FBO, blur, masks, paint mask.
+            val uBaseTex = GLES20.glGetUniformLocation(program, "uBaseTex")
+            val uFrameSize =
+                GLES20.glGetUniformLocation(program, "uFrameSize")
+            val uBlendMode =
+                GLES20.glGetUniformLocation(program, "uBlendMode")
+            val uBlendStrength =
+                GLES20.glGetUniformLocation(program, "uBlendStrength")
+            val uBlurTexels =
+                GLES20.glGetUniformLocation(program, "uBlurTexels")
+            val uTexel = GLES20.glGetUniformLocation(program, "uTexel")
+            val uMaskKind = GLES20.glGetUniformLocation(program, "uMaskKind")
+            val uMaskAngle =
+                GLES20.glGetUniformLocation(program, "uMaskAngle")
+            val uMaskFeather =
+                GLES20.glGetUniformLocation(program, "uMaskFeather")
+            val uMaskPos = GLES20.glGetUniformLocation(program, "uMaskPos")
+            val uMaskInvert =
+                GLES20.glGetUniformLocation(program, "uMaskInvert")
+            val uPaintTex = GLES20.glGetUniformLocation(program, "uPaintTex")
+            val uPaintEnabled =
+                GLES20.glGetUniformLocation(program, "uPaintEnabled")
             val a2Position = GLES20.glGetAttribLocation(program2d, "aPosition")
             val a2TexCoord =
                 GLES20.glGetAttribLocation(program2d, "aTextureCoord")
@@ -1671,6 +1750,31 @@ internal class NativeMediaEngine(
             val u2KeyEnabled =
                 GLES20.glGetUniformLocation(program2d, "uKeyEnabled")
             val u2KeyTol = GLES20.glGetUniformLocation(program2d, "uKeyTol")
+            val u2BaseTex =
+                GLES20.glGetUniformLocation(program2d, "uBaseTex")
+            val u2FrameSize =
+                GLES20.glGetUniformLocation(program2d, "uFrameSize")
+            val u2BlendMode =
+                GLES20.glGetUniformLocation(program2d, "uBlendMode")
+            val u2BlendStrength =
+                GLES20.glGetUniformLocation(program2d, "uBlendStrength")
+            val u2BlurTexels =
+                GLES20.glGetUniformLocation(program2d, "uBlurTexels")
+            val u2Texel = GLES20.glGetUniformLocation(program2d, "uTexel")
+            val u2MaskKind =
+                GLES20.glGetUniformLocation(program2d, "uMaskKind")
+            val u2MaskAngle =
+                GLES20.glGetUniformLocation(program2d, "uMaskAngle")
+            val u2MaskFeather =
+                GLES20.glGetUniformLocation(program2d, "uMaskFeather")
+            val u2MaskPos =
+                GLES20.glGetUniformLocation(program2d, "uMaskPos")
+            val u2MaskInvert =
+                GLES20.glGetUniformLocation(program2d, "uMaskInvert")
+            val u2PaintTex =
+                GLES20.glGetUniformLocation(program2d, "uPaintTex")
+            val u2PaintEnabled =
+                GLES20.glGetUniformLocation(program2d, "uPaintEnabled")
             val aPPosition =
                 GLES20.glGetAttribLocation(programPoints, "aPosition")
             val uPColor = GLES20.glGetUniformLocation(programPoints, "uColor")
@@ -1720,14 +1824,48 @@ internal class NativeMediaEngine(
                 texRot: FloatArray,
                 opacity: Float = 1f,
                 keyArgb: Long? = null,
-                keyTolerance: Int = 50
+                keyTolerance: Int = 50,
+                blendMode: Int = 0,
+                blendStrength: Float = 1f,
+                blurTexels: Float = 0f,
+                texelX: Float = 0f,
+                texelY: Float = 0f,
+                maskKind: Int = 0,
+                maskAngle: Float = 0f,
+                maskFeather: Float = 0.15f,
+                maskPos: Float = 0.5f,
+                maskInvert: Boolean = false,
+                paintTex: Int = 0
             ) {
                 GLES20.glUseProgram(program)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, baseFboTex)
+                GLES20.glUniform1i(uBaseTex, 1)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, paintTex)
+                GLES20.glUniform1i(uPaintTex, 2)
+                GLES20.glUniform1f(
+                    uPaintEnabled, if (paintTex != 0) 1f else 0f
+                )
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(
                     GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId
                 )
                 GLES20.glUniform1i(uTexture, 0)
+                GLES20.glUniform2f(
+                    uFrameSize, outW.toFloat(), outH.toFloat()
+                )
+                GLES20.glUniform1f(uBlendMode, blendMode.toFloat())
+                GLES20.glUniform1f(uBlendStrength, blendStrength)
+                GLES20.glUniform1f(uBlurTexels, blurTexels)
+                GLES20.glUniform2f(uTexel, texelX, texelY)
+                GLES20.glUniform1f(uMaskKind, maskKind.toFloat())
+                GLES20.glUniform1f(uMaskAngle, maskAngle)
+                GLES20.glUniform1f(uMaskFeather, maskFeather)
+                GLES20.glUniform1f(uMaskPos, maskPos)
+                GLES20.glUniform1f(
+                    uMaskInvert, if (maskInvert) 1f else 0f
+                )
                 GLES20.glUniformMatrix4fv(uMVP, 1, false, mvp, 0)
                 GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, transform, 0)
                 GLES20.glUniformMatrix2fv(uTexRot, 1, false, texRot, 0)
@@ -1756,12 +1894,47 @@ internal class NativeMediaEngine(
                 mvp: FloatArray,
                 opacity: Float,
                 keyArgb: Long?,
-                keyTolerance: Int
+                keyTolerance: Int,
+                flip: Boolean = true,
+                blendMode: Int = 0,
+                blendStrength: Float = 1f,
+                blurTexels: Float = 0f,
+                texelX: Float = 0f,
+                texelY: Float = 0f,
+                maskKind: Int = 0,
+                maskAngle: Float = 0f,
+                maskFeather: Float = 0.15f,
+                maskPos: Float = 0.5f,
+                maskInvert: Boolean = false,
+                paintTex: Int = 0
             ) {
                 GLES20.glUseProgram(program2d)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, baseFboTex)
+                GLES20.glUniform1i(u2BaseTex, 1)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, paintTex)
+                GLES20.glUniform1i(u2PaintTex, 2)
+                GLES20.glUniform1f(
+                    u2PaintEnabled, if (paintTex != 0) 1f else 0f
+                )
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
                 GLES20.glUniform1i(u2Texture, 0)
+                GLES20.glUniform2f(
+                    u2FrameSize, outW.toFloat(), outH.toFloat()
+                )
+                GLES20.glUniform1f(u2BlendMode, blendMode.toFloat())
+                GLES20.glUniform1f(u2BlendStrength, blendStrength)
+                GLES20.glUniform1f(u2BlurTexels, blurTexels)
+                GLES20.glUniform2f(u2Texel, texelX, texelY)
+                GLES20.glUniform1f(u2MaskKind, maskKind.toFloat())
+                GLES20.glUniform1f(u2MaskAngle, maskAngle)
+                GLES20.glUniform1f(u2MaskFeather, maskFeather)
+                GLES20.glUniform1f(u2MaskPos, maskPos)
+                GLES20.glUniform1f(
+                    u2MaskInvert, if (maskInvert) 1f else 0f
+                )
                 GLES20.glUniformMatrix4fv(u2MVP, 1, false, mvp, 0)
                 GLES20.glUniform1f(u2Opacity, opacity)
                 setKeyUniforms(u2KeyColor, u2KeyEnabled, u2KeyTol, keyArgb)
@@ -1776,7 +1949,8 @@ internal class NativeMediaEngine(
                 )
                 GLES20.glEnableVertexAttribArray(a2TexCoord)
                 GLES20.glVertexAttribPointer(
-                    a2TexCoord, 2, GLES20.GL_FLOAT, false, 0, texBuffer2d
+                    a2TexCoord, 2, GLES20.GL_FLOAT, false, 0,
+                    if (flip) texBuffer2d else texBuffer
                 )
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
                 GLES20.glDisableVertexAttribArray(a2Position)
@@ -1819,6 +1993,83 @@ internal class NativeMediaEngine(
                 bitmap.recycle()
                 imageTextures[index] = entry
                 return entry
+            }
+
+            /** Decodes an overlay's brush-cutout mask PNG once
+             *  into a GL texture (Phase D): white = keep. 0 when
+             *  the file cannot be decoded (the overlay then
+             *  draws unmasked, never guessed). */
+            fun paintTexture(index: Int, path: String): Int {
+                paintTextures[index]?.let { return it }
+                val bitmap = try {
+                    BitmapFactory.decodeFile(path)
+                } catch (e: Exception) {
+                    null
+                } ?: return 0
+                val ids = IntArray(1)
+                GLES20.glGenTextures(1, ids, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
+                    GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER,
+                    GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
+                    GLES20.GL_CLAMP_TO_EDGE
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,
+                    GLES20.GL_CLAMP_TO_EDGE
+                )
+                android.opengl.GLUtils.texImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, bitmap, 0
+                )
+                bitmap.recycle()
+                paintTextures[index] = ids[0]
+                return ids[0]
+            }
+
+            /** A 1x1 black or white texture (the dip-to-colour
+             *  transitions draw it full-frame at a triangle
+             *  opacity). Created lazily, cached. */
+            fun solidTexture(black: Boolean): Int {
+                if (black && solidBlackTex != 0) return solidBlackTex
+                if (!black && solidWhiteTex != 0) return solidWhiteTex
+                val bitmap = android.graphics.Bitmap.createBitmap(
+                    1, 1, android.graphics.Bitmap.Config.ARGB_8888
+                )
+                bitmap.eraseColor(
+                    if (black) {
+                        android.graphics.Color.BLACK
+                    } else {
+                        android.graphics.Color.WHITE
+                    }
+                )
+                val ids = IntArray(1)
+                GLES20.glGenTextures(1, ids, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
+                    GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER,
+                    GLES20.GL_LINEAR
+                )
+                android.opengl.GLUtils.texImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, bitmap, 0
+                )
+                bitmap.recycle()
+                if (black) {
+                    solidBlackTex = ids[0]
+                } else {
+                    solidWhiteTex = ids[0]
+                }
+                return ids[0]
             }
 
             /** Renders a 'text' overlay's content to a bitmap
@@ -1997,6 +2248,24 @@ internal class NativeMediaEngine(
                 GLES20.glDisableVertexAttribArray(aPPosition)
             }
 
+            // Phase C FX code tables (the wire strings -> the
+            // shader's float codes).
+            fun blendCode(mode: String): Int = when (mode) {
+                "overlay" -> 1
+                "darken" -> 2
+                "lighten" -> 3
+                "screen" -> 4
+                "multiply" -> 5
+                else -> 0
+            }
+            fun maskCode(kind: String?): Int = when (kind) {
+                "linear" -> 1
+                "mirror" -> 2
+                "rect" -> 3
+                "oval" -> 4
+                else -> 0
+            }
+
             val identity = FloatArray(16)
             Matrix.setIdentityM(identity, 0)
             val baseTexRot = texRotationMatrix(baseRotation)
@@ -2006,6 +2275,48 @@ internal class NativeMediaEngine(
             GLES20.glBlendFunc(
                 GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA
             )
+            // The base FBO (Phase C): created once; every frame
+            // renders base + transitions into it, then blits it
+            // to the encoder surface before overlays draw.
+            run {
+                val texIds = IntArray(1)
+                GLES20.glGenTextures(1, texIds, 0)
+                baseFboTex = texIds[0]
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, baseFboTex)
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
+                    GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER,
+                    GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
+                    GLES20.GL_CLAMP_TO_EDGE
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,
+                    GLES20.GL_CLAMP_TO_EDGE
+                )
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                    outW, outH, 0, GLES20.GL_RGBA,
+                    GLES20.GL_UNSIGNED_BYTE, null
+                )
+                val fboIds = IntArray(1)
+                GLES20.glGenFramebuffers(1, fboIds, 0)
+                baseFbo = fboIds[0]
+                GLES20.glBindFramebuffer(
+                    GLES20.GL_FRAMEBUFFER, baseFbo
+                )
+                GLES20.glFramebufferTexture2D(
+                    GLES20.GL_FRAMEBUFFER,
+                    GLES20.GL_COLOR_ATTACHMENT0,
+                    GLES20.GL_TEXTURE_2D, baseFboTex, 0
+                )
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            }
             // The centre-crop texture matrices for split screen:
             // sampling the middle half of the frame along the
             // split axis (the other axis is untouched), composed
@@ -2043,6 +2354,13 @@ internal class NativeMediaEngine(
                 if (pts == lastPts) break
                 lastPts = pts
                 val ptsMs = pts / 1000
+                // Base phase (Phase C): base + split +
+                // transitions render into the base FBO; the
+                // blit to the encoder surface follows the base
+                // block, then overlays draw over the blit.
+                GLES20.glBindFramebuffer(
+                    GLES20.GL_FRAMEBUFFER, baseFbo
+                )
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 // Split screen: while the partner's window runs,
                 // base and partner each fill one half, centre-
@@ -2083,10 +2401,121 @@ internal class NativeMediaEngine(
                         )
                     }
                 } else {
-                    drawQuad(
-                        base.textureId, base.transformMatrix, identity,
-                        baseTexRot
-                    )
+                    // The active transition (Phase C) whose
+                    // window holds this frame, if any.
+                    val trans = transitions.firstOrNull {
+                        ptsMs >= it.atMs - it.durationMs / 2 &&
+                            ptsMs < it.atMs + it.durationMs / 2
+                    }
+                    val transP = if (trans != null) {
+                        (ptsMs - (trans.atMs - trans.durationMs / 2))
+                            .toDouble() / trans.durationMs
+                    } else {
+                        0.0
+                    }
+                    if (trans != null && trans.kind == "slide") {
+                        val aMvp = FloatArray(16)
+                        Matrix.setIdentityM(aMvp, 0)
+                        Matrix.translateM(
+                            aMvp, 0, (-transP * 2).toFloat(), 0f, 0f
+                        )
+                        drawQuad(
+                            base.textureId, base.transformMatrix, aMvp,
+                            baseTexRot
+                        )
+                    } else {
+                        drawQuad(
+                            base.textureId, base.transformMatrix,
+                            identity, baseTexRot
+                        )
+                    }
+                    if (trans != null) {
+                        when (trans.kind) {
+                            "dipBlack", "dipWhite" -> {
+                                val tri = if (transP < 0.5) {
+                                    transP * 2
+                                } else {
+                                    (1 - transP) * 2
+                                }
+                                drawQuad2d(
+                                    solidTexture(
+                                        trans.kind == "dipBlack"
+                                    ),
+                                    identity, tri.toFloat(), null, 50,
+                                    flip = false
+                                )
+                            }
+                            "crossfade", "wipe", "slide" -> {
+                                // The B side: the base file's
+                                // frame at the window's END, held
+                                // (advanceTo holds the frame once
+                                // reached) — the transition
+                                // converges exactly onto the frame
+                                // the clock reaches at the window
+                                // end, so nothing jumps or rewinds
+                                // when the window closes.
+                                val boundary = trans.atMs +
+                                    trans.durationMs / 2
+                                if (transSource == null ||
+                                    transBoundary != boundary
+                                ) {
+                                    transSource?.release()
+                                    transSource = FrameSource(
+                                        basePath, boundary * 1000
+                                    )
+                                    transBoundary = boundary
+                                }
+                                val bSrc = transSource!!
+                                if (bSrc.advanceTo(boundary * 1000)) {
+                                    when (trans.kind) {
+                                        "crossfade" -> drawQuad(
+                                            bSrc.textureId,
+                                            bSrc.transformMatrix,
+                                            identity, baseTexRot,
+                                            transP.toFloat()
+                                        )
+                                        "wipe" -> {
+                                            GLES20.glEnable(
+                                                GLES20.GL_SCISSOR_TEST
+                                            )
+                                            GLES20.glScissor(
+                                                0, 0,
+                                                (transP * outW).toInt(),
+                                                outH
+                                            )
+                                            drawQuad(
+                                                bSrc.textureId,
+                                                bSrc.transformMatrix,
+                                                identity, baseTexRot
+                                            )
+                                            GLES20.glDisable(
+                                                GLES20.GL_SCISSOR_TEST
+                                            )
+                                        }
+                                        else -> {
+                                            val bMvp = FloatArray(16)
+                                            Matrix.setIdentityM(bMvp, 0)
+                                            Matrix.translateM(
+                                                bMvp, 0,
+                                                ((1 - transP) * 2)
+                                                    .toFloat(),
+                                                0f, 0f
+                                            )
+                                            drawQuad(
+                                                bSrc.textureId,
+                                                bSrc.transformMatrix,
+                                                bMvp, baseTexRot
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (transSource != null) {
+                        transSource?.release()
+                        transSource = null
+                        transBoundary = -1L
+                    }
                     if (split != null && partnerSpec != null &&
                         ptsMs >= partnerSpec.startOffsetMs +
                             partnerSpec.durationMs
@@ -2095,6 +2524,13 @@ internal class NativeMediaEngine(
                         splitSource = null
                     }
                 }
+                // Blit the finished base (Phase C) to the
+                // encoder surface; overlays draw over it next.
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                drawQuad2d(
+                    baseFboTex, identity, 1f, null, 50, flip = false
+                )
                 // Overlays in list order (lowest track first —
                 // later draws paint over earlier ones, exactly
                 // the preview's stacking). The split partner is
@@ -2172,7 +2608,35 @@ internal class NativeMediaEngine(
                             tex.first, mvp,
                             ((kfOpacity ?: spec.opacity) * anim.opacityMul)
                                 .coerceIn(0.0, 1.0).toFloat(),
-                            spec.keyColorArgb, spec.keyTolerance
+                            spec.keyColorArgb, spec.keyTolerance,
+                            blendMode = blendCode(spec.blendMode),
+                            blendStrength = (kfValue(
+                                spec.kf, "blend", localMs
+                            ) ?: 1.0).coerceIn(0.0, 1.0).toFloat(),
+                            blurTexels = spec.blur / 100f * 12f,
+                            texelX = if (tex.second > 0) {
+                                1f / tex.second
+                            } else {
+                                0f
+                            },
+                            texelY = if (tex.third > 0) {
+                                1f / tex.third
+                            } else {
+                                0f
+                            },
+                            maskKind = maskCode(spec.maskKind),
+                            maskAngle = Math.toRadians(
+                                spec.maskAngleDeg
+                            ).toFloat(),
+                            maskFeather = spec.maskFeather.toFloat(),
+                            maskPos = (kfValue(
+                                spec.kf, "mask", localMs
+                            ) ?: spec.maskPos)
+                                .coerceIn(0.0, 1.0).toFloat(),
+                            maskInvert = spec.maskInvert,
+                            paintTex = spec.paintPath?.let {
+                                paintTexture(index, it)
+                            } ?: 0
                         )
                         continue
                     }
@@ -2192,8 +2656,8 @@ internal class NativeMediaEngine(
                     // The animation/track offsets shift the
                     // centre by frame fractions; spin/scale act
                     // on the quad.
-                    val fracGeom = kfX != null || kfY != null ||
-                        kfScale != null
+                    val fracGeom = spec.fracGeom || kfX != null ||
+                        kfY != null || kfScale != null
                     val effW: Double
                     val effH: Double
                     val cxPx: Double
@@ -2208,12 +2672,34 @@ internal class NativeMediaEngine(
                         } else {
                             16.0 / 9.0
                         }
-                        effW = (kfScale ?: (spec.width / outW)) * outW
+                        // Authored geometry (Phase C): x/y are
+                        // the centre fractions and width the
+                        // width fraction directly; a keyframe
+                        // channel still wins over the authored
+                        // base, and the legacy keyframe-only
+                        // path derives the base from the pixel
+                        // rect as before.
+                        val baseWFrac = when {
+                            kfScale != null -> kfScale
+                            spec.fracGeom -> spec.width
+                            else -> spec.width / outW
+                        }
+                        val baseCxFrac = when {
+                            kfX != null -> kfX
+                            spec.fracGeom -> spec.x
+                            else -> (spec.x + spec.width / 2) / outW
+                        }
+                        val baseCyFrac = when {
+                            kfY != null -> kfY
+                            spec.fracGeom -> spec.y
+                            else -> (spec.y + spec.height / 2) / outH
+                        }
+                        effW = baseWFrac * outW
                         effH = effW / aspect
-                        cxPx = (kfX ?: ((spec.x + spec.width / 2) / outW)) *
-                            outW + (anim.dx + trackDx) * outW
-                        cyPx = (kfY ?: ((spec.y + spec.height / 2) / outH)) *
-                            outH + (anim.dy + trackDy) * outH
+                        cxPx = baseCxFrac * outW +
+                            (anim.dx + trackDx) * outW
+                        cyPx = baseCyFrac * outH +
+                            (anim.dy + trackDy) * outH
                     } else {
                         effW = spec.width
                         effH = spec.height
@@ -2253,7 +2739,34 @@ internal class NativeMediaEngine(
                         texRotationMatrix(overlayRotations[index]),
                         ((kfOpacity ?: spec.opacity) * anim.opacityMul)
                             .coerceIn(0.0, 1.0).toFloat(),
-                        spec.keyColorArgb, spec.keyTolerance
+                        spec.keyColorArgb, spec.keyTolerance,
+                        blendMode = blendCode(spec.blendMode),
+                        blendStrength = (kfValue(
+                            spec.kf, "blend", localMs
+                        ) ?: 1.0).coerceIn(0.0, 1.0).toFloat(),
+                        blurTexels = spec.blur / 100f * 12f,
+                        texelX = if (overlayDims[index].first > 0) {
+                            1f / overlayDims[index].first
+                        } else {
+                            0f
+                        },
+                        texelY = if (overlayDims[index].second > 0) {
+                            1f / overlayDims[index].second
+                        } else {
+                            0f
+                        },
+                        maskKind = maskCode(spec.maskKind),
+                        maskAngle = Math.toRadians(
+                            spec.maskAngleDeg
+                        ).toFloat(),
+                        maskFeather = spec.maskFeather.toFloat(),
+                        maskPos = (kfValue(spec.kf, "mask", localMs)
+                            ?: spec.maskPos)
+                            .coerceIn(0.0, 1.0).toFloat(),
+                        maskInvert = spec.maskInvert,
+                        paintTex = spec.paintPath?.let {
+                            paintTexture(index, it)
+                        } ?: 0
                     )
                 }
                 // Particle layers over everything, in list order.
@@ -2293,6 +2806,24 @@ internal class NativeMediaEngine(
                 GLES20.glDeleteTextures(1, intArrayOf(tex.first), 0)
             }
             imageTextures.clear()
+            transSource?.release()
+            transSource = null
+            for ((_, texId) in paintTextures) {
+                GLES20.glDeleteTextures(1, intArrayOf(texId), 0)
+            }
+            paintTextures.clear()
+            if (solidBlackTex != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(solidBlackTex), 0)
+            }
+            if (solidWhiteTex != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(solidWhiteTex), 0)
+            }
+            if (baseFboTex != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(baseFboTex), 0)
+            }
+            if (baseFbo != 0) {
+                GLES20.glDeleteFramebuffers(1, intArrayOf(baseFbo), 0)
+            }
             if (program != 0) GLES20.glDeleteProgram(program)
             if (program2d != 0) GLES20.glDeleteProgram(program2d)
             if (programPoints != 0) GLES20.glDeleteProgram(programPoints)
@@ -6959,8 +7490,10 @@ internal class NativeMediaEngine(
             uniform mat4 uTexMatrix;
             uniform mat2 uTexRot;
             varying vec2 vTextureCoord;
+            varying vec2 vLocal;
             void main() {
                 gl_Position = uMVPMatrix * aPosition;
+                vLocal = aTextureCoord.xy;
                 vec2 rotated = uTexRot * (aTextureCoord.xy - 0.5) + 0.5;
                 vTextureCoord = (uTexMatrix * vec4(rotated, 0.0, 1.0)).xy;
             }
@@ -6969,24 +7502,116 @@ internal class NativeMediaEngine(
         // opacity and the chroma key (colour distance to alpha
         // with a soft edge — the same mapping the CPU keyed-still
         // preview uses: distance below 0.55*tol is fully keyed,
-        // above tol fully kept).
+        // above tol fully kept). Curves & Time Phase C adds the
+        // per-overlay FX block shared with the 2D program:
+        // texture blur, blend modes against the BASE frame
+        // (uBaseTex — the base FBO; a blend overlay blends with
+        // the base only, not with overlays drawn before it),
+        // geometric masks in quad-local space (vLocal), and a
+        // painted alpha mask (uPaintTex, white = keep).
         const val FRAGMENT_SHADER = """
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
             varying vec2 vTextureCoord;
+            varying vec2 vLocal;
             uniform samplerExternalOES uTexture;
             uniform float uOpacity;
             uniform vec3 uKeyColor;
             uniform float uKeyEnabled;
             uniform float uKeyTol;
+            uniform sampler2D uBaseTex;
+            uniform vec2 uFrameSize;
+            uniform float uBlendMode;
+            uniform float uBlendStrength;
+            uniform float uBlurTexels;
+            uniform vec2 uTexel;
+            uniform float uMaskKind;
+            uniform float uMaskAngle;
+            uniform float uMaskFeather;
+            uniform float uMaskPos;
+            uniform float uMaskInvert;
+            uniform sampler2D uPaintTex;
+            uniform float uPaintEnabled;
+            vec3 blendWith(float mode, vec3 base, vec3 over) {
+                if (mode < 1.5) {
+                    vec3 lo = 2.0 * base * over;
+                    vec3 hi = 1.0 - 2.0 * (1.0 - base) * (1.0 - over);
+                    return mix(lo, hi, step(0.5, base));
+                } else if (mode < 2.5) {
+                    return min(base, over);
+                } else if (mode < 3.5) {
+                    return max(base, over);
+                } else if (mode < 4.5) {
+                    return 1.0 - (1.0 - base) * (1.0 - over);
+                }
+                return base * over;
+            }
+            float maskFactor() {
+                if (uMaskKind < 0.5) return 1.0;
+                vec2 p = vLocal - 0.5;
+                float f = max(uMaskFeather, 0.002);
+                float keep;
+                if (uMaskKind < 1.5) {
+                    vec2 dir = vec2(cos(uMaskAngle), sin(uMaskAngle));
+                    float t = dot(p, dir) + 0.5;
+                    keep = 1.0 - smoothstep(uMaskPos - f, uMaskPos + f, t);
+                } else if (uMaskKind < 2.5) {
+                    vec2 dir = vec2(cos(uMaskAngle), sin(uMaskAngle));
+                    float d = abs(dot(p, dir));
+                    keep = 1.0 - smoothstep(
+                        uMaskPos * 0.5 - f, uMaskPos * 0.5 + f, d);
+                } else if (uMaskKind < 3.5) {
+                    float m = max(abs(p.x), abs(p.y));
+                    keep = 1.0 - smoothstep(
+                        uMaskPos - f * 0.5, uMaskPos + f * 0.5, m);
+                } else {
+                    float d = length(p) / max(uMaskPos, 0.002);
+                    keep = 1.0 - smoothstep(1.0 - f, 1.0 + f, d);
+                }
+                if (uMaskInvert > 0.5) keep = 1.0 - keep;
+                return keep;
+            }
             void main() {
                 vec4 c = texture2D(uTexture, vTextureCoord);
+                if (uBlurTexels > 0.01) {
+                    vec2 t = uTexel * uBlurTexels;
+                    vec4 acc = c * 4.0;
+                    acc += texture2D(uTexture,
+                        vTextureCoord + vec2(t.x, 0.0));
+                    acc += texture2D(uTexture,
+                        vTextureCoord - vec2(t.x, 0.0));
+                    acc += texture2D(uTexture,
+                        vTextureCoord + vec2(0.0, t.y));
+                    acc += texture2D(uTexture,
+                        vTextureCoord - vec2(0.0, t.y));
+                    acc += texture2D(uTexture,
+                        vTextureCoord + t * 0.7071);
+                    acc += texture2D(uTexture,
+                        vTextureCoord - t * 0.7071);
+                    acc += texture2D(uTexture, vTextureCoord +
+                        vec2(t.x * 0.7071, -t.y * 0.7071));
+                    acc += texture2D(uTexture, vTextureCoord -
+                        vec2(t.x * 0.7071, -t.y * 0.7071));
+                    c = acc / 12.0;
+                }
                 float a = uOpacity;
                 if (uKeyEnabled > 0.5) {
                     float d = distance(c.rgb, uKeyColor);
                     a *= smoothstep(uKeyTol * 0.55, uKeyTol, d);
                 }
-                gl_FragColor = vec4(c.rgb, a);
+                a *= maskFactor();
+                if (uPaintEnabled > 0.5) {
+                    a *= texture2D(uPaintTex, vTextureCoord).r;
+                }
+                vec3 rgb = c.rgb;
+                float outA = a;
+                if (uBlendMode > 0.5) {
+                    vec3 base = texture2D(uBaseTex,
+                        gl_FragCoord.xy / uFrameSize).rgb;
+                    rgb = blendWith(uBlendMode, base, rgb);
+                    outA = a * uBlendStrength;
+                }
+                gl_FragColor = vec4(rgb, outA);
             }
         """
         /** Maps a key tolerance 0..100 onto the shader's colour-
@@ -7002,27 +7627,115 @@ internal class NativeMediaEngine(
             attribute vec4 aTextureCoord;
             uniform mat4 uMVPMatrix;
             varying vec2 vTextureCoord;
+            varying vec2 vLocal;
             void main() {
                 gl_Position = uMVPMatrix * aPosition;
                 vTextureCoord = aTextureCoord.xy;
+                vLocal = aTextureCoord.xy;
             }
         """
         const val FRAGMENT_SHADER_2D = """
             precision mediump float;
             varying vec2 vTextureCoord;
+            varying vec2 vLocal;
             uniform sampler2D uTexture;
             uniform float uOpacity;
             uniform vec3 uKeyColor;
             uniform float uKeyEnabled;
             uniform float uKeyTol;
+            uniform sampler2D uBaseTex;
+            uniform vec2 uFrameSize;
+            uniform float uBlendMode;
+            uniform float uBlendStrength;
+            uniform float uBlurTexels;
+            uniform vec2 uTexel;
+            uniform float uMaskKind;
+            uniform float uMaskAngle;
+            uniform float uMaskFeather;
+            uniform float uMaskPos;
+            uniform float uMaskInvert;
+            uniform sampler2D uPaintTex;
+            uniform float uPaintEnabled;
+            vec3 blendWith(float mode, vec3 base, vec3 over) {
+                if (mode < 1.5) {
+                    vec3 lo = 2.0 * base * over;
+                    vec3 hi = 1.0 - 2.0 * (1.0 - base) * (1.0 - over);
+                    return mix(lo, hi, step(0.5, base));
+                } else if (mode < 2.5) {
+                    return min(base, over);
+                } else if (mode < 3.5) {
+                    return max(base, over);
+                } else if (mode < 4.5) {
+                    return 1.0 - (1.0 - base) * (1.0 - over);
+                }
+                return base * over;
+            }
+            float maskFactor() {
+                if (uMaskKind < 0.5) return 1.0;
+                vec2 p = vLocal - 0.5;
+                float f = max(uMaskFeather, 0.002);
+                float keep;
+                if (uMaskKind < 1.5) {
+                    vec2 dir = vec2(cos(uMaskAngle), sin(uMaskAngle));
+                    float t = dot(p, dir) + 0.5;
+                    keep = 1.0 - smoothstep(uMaskPos - f, uMaskPos + f, t);
+                } else if (uMaskKind < 2.5) {
+                    vec2 dir = vec2(cos(uMaskAngle), sin(uMaskAngle));
+                    float d = abs(dot(p, dir));
+                    keep = 1.0 - smoothstep(
+                        uMaskPos * 0.5 - f, uMaskPos * 0.5 + f, d);
+                } else if (uMaskKind < 3.5) {
+                    float m = max(abs(p.x), abs(p.y));
+                    keep = 1.0 - smoothstep(
+                        uMaskPos - f * 0.5, uMaskPos + f * 0.5, m);
+                } else {
+                    float d = length(p) / max(uMaskPos, 0.002);
+                    keep = 1.0 - smoothstep(1.0 - f, 1.0 + f, d);
+                }
+                if (uMaskInvert > 0.5) keep = 1.0 - keep;
+                return keep;
+            }
             void main() {
                 vec4 c = texture2D(uTexture, vTextureCoord);
+                if (uBlurTexels > 0.01) {
+                    vec2 t = uTexel * uBlurTexels;
+                    vec4 acc = c * 4.0;
+                    acc += texture2D(uTexture,
+                        vTextureCoord + vec2(t.x, 0.0));
+                    acc += texture2D(uTexture,
+                        vTextureCoord - vec2(t.x, 0.0));
+                    acc += texture2D(uTexture,
+                        vTextureCoord + vec2(0.0, t.y));
+                    acc += texture2D(uTexture,
+                        vTextureCoord - vec2(0.0, t.y));
+                    acc += texture2D(uTexture,
+                        vTextureCoord + t * 0.7071);
+                    acc += texture2D(uTexture,
+                        vTextureCoord - t * 0.7071);
+                    acc += texture2D(uTexture, vTextureCoord +
+                        vec2(t.x * 0.7071, -t.y * 0.7071));
+                    acc += texture2D(uTexture, vTextureCoord -
+                        vec2(t.x * 0.7071, -t.y * 0.7071));
+                    c = acc / 12.0;
+                }
                 float a = c.a * uOpacity;
                 if (uKeyEnabled > 0.5) {
                     float d = distance(c.rgb, uKeyColor);
                     a *= smoothstep(uKeyTol * 0.55, uKeyTol, d);
                 }
-                gl_FragColor = vec4(c.rgb, a);
+                a *= maskFactor();
+                if (uPaintEnabled > 0.5) {
+                    a *= texture2D(uPaintTex, vTextureCoord).r;
+                }
+                vec3 rgb = c.rgb;
+                float outA = a;
+                if (uBlendMode > 0.5) {
+                    vec3 base = texture2D(uBaseTex,
+                        gl_FragCoord.xy / uFrameSize).rgb;
+                    rgb = blendWith(uBlendMode, base, rgb);
+                    outA = a * uBlendStrength;
+                }
+                gl_FragColor = vec4(rgb, outA);
             }
         """
         // The particle program: GL_POINTS with per-point size
