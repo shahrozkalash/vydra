@@ -144,6 +144,17 @@ internal class NativeMediaEngine(
         val kind: String
     )
 
+    /** One per-clip video effect (Phase D): [kind] 'shake' |
+     *  'rgb' | 'ripple' at [intensity] 0..100 over the base
+     *  clock span [startMs, endMs). Shake jitters the base
+     *  FBO blit; rgb/ripple run in the base draw's shader. */
+    data class FxSpec(
+        val startMs: Long,
+        val endMs: Long,
+        val kind: String,
+        val intensity: Int
+    )
+
     /** One keyframe (the Kotlin mirror of project.dart's
      *  KfPoint): [tMs] on the item's own window clock,
      *  [easing] easing the segment INTO this point, [v] the
@@ -1294,14 +1305,15 @@ internal class NativeMediaEngine(
         operationId: String,
         particles: List<ParticleSpec> = emptyList(),
         split: SplitSpec? = null,
-        transitions: List<TransitionSpec> = emptyList()
+        transitions: List<TransitionSpec> = emptyList(),
+        fx: List<FxSpec> = emptyList()
     ) {
         val base = File(basePath)
         if (!base.exists()) {
             throw NativeException("input_missing", "Base file does not exist: $basePath")
         }
         if (overlays.isEmpty() && particles.isEmpty() && split == null &&
-            transitions.isEmpty()
+            transitions.isEmpty() && fx.isEmpty()
         ) {
             throw NativeException("invalid_arguments", "No overlays to composite.")
         }
@@ -1347,7 +1359,7 @@ internal class NativeMediaEngine(
         try {
             renderCompositeVideo(
                 basePath, overlays, videoTemp, outW, outH, baseRotation,
-                operationId, particles, split, transitions
+                operationId, particles, split, transitions, fx
             )
             progress(operationId, "composite", 0.92)
             mergeAv(
@@ -1528,7 +1540,8 @@ internal class NativeMediaEngine(
         operationId: String,
         particles: List<ParticleSpec> = emptyList(),
         split: SplitSpec? = null,
-        transitions: List<TransitionSpec> = emptyList()
+        transitions: List<TransitionSpec> = emptyList(),
+        fx: List<FxSpec> = emptyList()
     ) {
         // --- Encoder (surface input) + muxer for the temp file. ---
         val baseFps = try {
@@ -1739,6 +1752,12 @@ internal class NativeMediaEngine(
             val uPaintTex = GLES20.glGetUniformLocation(program, "uPaintTex")
             val uPaintEnabled =
                 GLES20.glGetUniformLocation(program, "uPaintEnabled")
+            val uFxKind =
+                GLES20.glGetUniformLocation(program, "uFxKind")
+            val uFxAmount =
+                GLES20.glGetUniformLocation(program, "uFxAmount")
+            val uFxTime =
+                GLES20.glGetUniformLocation(program, "uFxTime")
             val a2Position = GLES20.glGetAttribLocation(program2d, "aPosition")
             val a2TexCoord =
                 GLES20.glGetAttribLocation(program2d, "aTextureCoord")
@@ -1835,7 +1854,10 @@ internal class NativeMediaEngine(
                 maskFeather: Float = 0.15f,
                 maskPos: Float = 0.5f,
                 maskInvert: Boolean = false,
-                paintTex: Int = 0
+                paintTex: Int = 0,
+                fxKind: Int = 0,
+                fxAmount: Float = 0f,
+                fxTime: Float = 0f
             ) {
                 GLES20.glUseProgram(program)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
@@ -1866,6 +1888,9 @@ internal class NativeMediaEngine(
                 GLES20.glUniform1f(
                     uMaskInvert, if (maskInvert) 1f else 0f
                 )
+                GLES20.glUniform1f(uFxKind, fxKind.toFloat())
+                GLES20.glUniform1f(uFxAmount, fxAmount)
+                GLES20.glUniform1f(uFxTime, fxTime)
                 GLES20.glUniformMatrix4fv(uMVP, 1, false, mvp, 0)
                 GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, transform, 0)
                 GLES20.glUniformMatrix2fv(uTexRot, 1, false, texRot, 0)
@@ -2369,6 +2394,19 @@ internal class NativeMediaEngine(
                 // for a metadata-rotated source the crop axis is
                 // the rotated frame's — a documented corner.)
                 val partnerSpec = split?.let { overlays[it.partnerIndex] }
+                // The active per-clip effect (Phase D) on
+                // this frame: rgb/ripple ride the base draws
+                // below; shake jitters the blit.
+                val fxNow = fx.firstOrNull {
+                    ptsMs >= it.startMs && ptsMs < it.endMs
+                }
+                val fxKindCode = when (fxNow?.kind) {
+                    "rgb" -> 2
+                    "ripple" -> 3
+                    else -> 0
+                }
+                val fxAmt = (fxNow?.intensity ?: 0) / 100f
+                val fxTime = (ptsMs / 1000.0).toFloat()
                 val splitActive = split != null && partnerSpec != null &&
                     ptsMs >= partnerSpec.startOffsetMs &&
                     ptsMs < partnerSpec.startOffsetMs + partnerSpec.durationMs
@@ -2381,7 +2419,9 @@ internal class NativeMediaEngine(
                     )
                     drawQuad(
                         base.textureId, baseTransform,
-                        halfMvp(split.layout, true), baseTexRot
+                        halfMvp(split.layout, true), baseTexRot,
+                        fxKind = fxKindCode, fxAmount = fxAmt,
+                        fxTime = fxTime
                     )
                     val source = splitSource ?: FrameSource(
                         partnerSpec.sourcePath, partnerSpec.sourceInMs * 1000
@@ -2397,7 +2437,9 @@ internal class NativeMediaEngine(
                         drawQuad(
                             source.textureId, partnerTransform,
                             halfMvp(split.layout, false),
-                            texRotationMatrix(overlayRotations[split.partnerIndex])
+                            texRotationMatrix(overlayRotations[split.partnerIndex]),
+                            fxKind = fxKindCode, fxAmount = fxAmt,
+                            fxTime = fxTime
                         )
                     }
                 } else {
@@ -2421,12 +2463,16 @@ internal class NativeMediaEngine(
                         )
                         drawQuad(
                             base.textureId, base.transformMatrix, aMvp,
-                            baseTexRot
+                            baseTexRot,
+                            fxKind = fxKindCode, fxAmount = fxAmt,
+                            fxTime = fxTime
                         )
                     } else {
                         drawQuad(
                             base.textureId, base.transformMatrix,
-                            identity, baseTexRot
+                            identity, baseTexRot,
+                            fxKind = fxKindCode, fxAmount = fxAmt,
+                            fxTime = fxTime
                         )
                     }
                     if (trans != null) {
@@ -2472,7 +2518,10 @@ internal class NativeMediaEngine(
                                             bSrc.textureId,
                                             bSrc.transformMatrix,
                                             identity, baseTexRot,
-                                            transP.toFloat()
+                                            transP.toFloat(),
+                                            fxKind = fxKindCode,
+                                            fxAmount = fxAmt,
+                                            fxTime = fxTime
                                         )
                                         "wipe" -> {
                                             GLES20.glEnable(
@@ -2486,7 +2535,10 @@ internal class NativeMediaEngine(
                                             drawQuad(
                                                 bSrc.textureId,
                                                 bSrc.transformMatrix,
-                                                identity, baseTexRot
+                                                identity, baseTexRot,
+                                                fxKind = fxKindCode,
+                                                fxAmount = fxAmt,
+                                                fxTime = fxTime
                                             )
                                             GLES20.glDisable(
                                                 GLES20.GL_SCISSOR_TEST
@@ -2504,7 +2556,10 @@ internal class NativeMediaEngine(
                                             drawQuad(
                                                 bSrc.textureId,
                                                 bSrc.transformMatrix,
-                                                bMvp, baseTexRot
+                                                bMvp, baseTexRot,
+                                                fxKind = fxKindCode,
+                                                fxAmount = fxAmt,
+                                                fxTime = fxTime
                                             )
                                         }
                                     }
@@ -2526,10 +2581,31 @@ internal class NativeMediaEngine(
                 }
                 // Blit the finished base (Phase C) to the
                 // encoder surface; overlays draw over it next.
+                // Shake (Phase D) jitters THIS blit, so the
+                // whole finished base — transitions included —
+                // shakes as one picture.
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                val blitMvp = if (fxNow != null &&
+                    fxNow.kind == "shake"
+                ) {
+                    val amp = 0.07f * fxAmt
+                    val tSec = ptsMs / 1000.0
+                    val jx = (Math.sin(tSec * 91.7) * 0.6 +
+                        Math.sin(tSec * 47.3 + 1.7) * 0.4).toFloat() *
+                        amp
+                    val jy = (Math.cos(tSec * 83.1 + 0.6) * 0.6 +
+                        Math.sin(tSec * 59.9 + 2.9) * 0.4).toFloat() *
+                        amp
+                    val m = FloatArray(16)
+                    Matrix.setIdentityM(m, 0)
+                    Matrix.translateM(m, 0, jx, jy, 0f)
+                    m
+                } else {
+                    identity
+                }
                 drawQuad2d(
-                    baseFboTex, identity, 1f, null, 50, flip = false
+                    baseFboTex, blitMvp, 1f, null, 50, flip = false
                 )
                 // Overlays in list order (lowest track first —
                 // later draws paint over earlier ones, exactly
@@ -5023,6 +5099,119 @@ internal class NativeMediaEngine(
                 emit(out)
             }
         )
+    }
+
+    /** Runs the Finder model on ONE image file and writes a
+     *  grayscale subject-mask PNG (white = subject) at
+     *  [outputPath], at the image's own size (long side
+     *  capped at [MAX_LONG_SIDE]). Phase D: the seed for the
+     *  brush cutout and the Blur Face flow. The tensor is
+     *  the same one [cutoutMask] builds (RGB 0..1 plus an
+     *  all-zero hint channel — SUBJECT mode). Throws a typed
+     *  NativeException on any failure — callers fall back to
+     *  hand-painted strokes, never to a guessed mask. */
+    fun subjectMaskStill(
+        imagePath: String,
+        modelPath: String,
+        outputPath: String
+    ) {
+        if (!File(modelPath).exists()) {
+            throw NativeException(
+                "cutout_model_missing",
+                "The Finder model file is missing — the mask " +
+                    "cannot run."
+            )
+        }
+        val session = try {
+            cutoutSession(modelPath)
+        } catch (e: Exception) {
+            throw NativeException(
+                "cutout_failed",
+                "The Finder model could not be loaded: ${e.message}"
+            )
+        }
+        val bmp = BitmapFactory.decodeFile(imagePath)
+            ?: throw NativeException(
+                "input_missing",
+                "The frame image could not be read: $imagePath"
+            )
+        val longSide = max(bmp.width, bmp.height)
+        val scale = if (longSide > MAX_LONG_SIDE) {
+            MAX_LONG_SIDE.toDouble() / longSide
+        } else {
+            1.0
+        }
+        val w = (bmp.width * scale).roundToInt().coerceAtLeast(1)
+        val h = (bmp.height * scale).roundToInt().coerceAtLeast(1)
+        val scaled = if (scale != 1.0) {
+            Bitmap.createScaledBitmap(bmp, w, h, true)
+        } else {
+            bmp
+        }
+        val pixels = IntArray(w * h)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        val size = 512
+        val input = FloatArray(4 * size * size)
+        for (yy in 0 until size) {
+            val sy = (yy * h / size).coerceIn(0, h - 1)
+            for (xx in 0 until size) {
+                val sx = (xx * w / size).coerceIn(0, w - 1)
+                val px = pixels[sy * w + sx]
+                val o = yy * size + xx
+                input[o] = ((px shr 16) and 0xFF) / 255f
+                input[size * size + o] = ((px shr 8) and 0xFF) / 255f
+                input[2 * size * size + o] = (px and 0xFF) / 255f
+            }
+        }
+        val tensor = ai.onnxruntime.OnnxTensor.createTensor(
+            ortEnv ?: ai.onnxruntime.OrtEnvironment.getEnvironment(),
+            java.nio.FloatBuffer.wrap(input),
+            longArrayOf(1, 4, 512, 512)
+        )
+        val logits: Array<FloatArray> = try {
+            val result = session.run(
+                mapOf("frame_and_hint" to tensor)
+            )
+            try {
+                @Suppress("UNCHECKED_CAST")
+                val value =
+                    (result[0].value as Array<Array<Array<FloatArray>>>)
+                value[0][0]
+            } finally {
+                result.close()
+            }
+        } finally {
+            tensor.close()
+        }
+        val out = Bitmap.createBitmap(
+            w, h, Bitmap.Config.ARGB_8888
+        )
+        val outPx = IntArray(w * h)
+        for (yy in 0 until h) {
+            val sy = (yy * size / h).coerceIn(0, size - 1)
+            for (xx in 0 until w) {
+                val sx = (xx * size / w).coerceIn(0, size - 1)
+                val logit = logits[sy][sx]
+                val p = 1.0 / (1.0 + kotlin.math.exp(-logit.toDouble()))
+                val g = (p * 255.0).roundToInt().coerceIn(0, 255)
+                outPx[yy * w + xx] =
+                    (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+            }
+        }
+        out.setPixels(outPx, 0, w, 0, 0, w, h)
+        File(outputPath).parentFile?.mkdirs()
+        val ok = FileOutputStream(outputPath).use { fos ->
+            out.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        }
+        out.recycle()
+        if (scaled !== bmp) scaled.recycle()
+        bmp.recycle()
+        if (!ok) {
+            throw NativeException(
+                "mask_write_failed",
+                "The subject mask could not be written."
+            )
+        }
     }
 
     /** Bounded SAD translation search between two greyscale
@@ -7532,6 +7721,9 @@ internal class NativeMediaEngine(
             uniform float uMaskInvert;
             uniform sampler2D uPaintTex;
             uniform float uPaintEnabled;
+            uniform float uFxKind;
+            uniform float uFxAmount;
+            uniform float uFxTime;
             vec3 blendWith(float mode, vec3 base, vec3 over) {
                 if (mode < 1.5) {
                     vec3 lo = 2.0 * base * over;
@@ -7572,7 +7764,23 @@ internal class NativeMediaEngine(
                 return keep;
             }
             void main() {
-                vec4 c = texture2D(uTexture, vTextureCoord);
+                // Per-clip FX (Phase D), base draws only —
+                // overlay draws pass uFxKind 0. Ripple warps
+                // the sampling coordinate; RGB split fans the
+                // colour channels out horizontally.
+                vec2 coord = vTextureCoord;
+                if (uFxKind > 2.5) {
+                    coord += vec2(
+                        sin(vLocal.y * 28.0 + uFxTime * 7.0),
+                        cos(vLocal.x * 22.0 + uFxTime * 5.3)
+                    ) * (uFxAmount * 0.012);
+                }
+                vec4 c = texture2D(uTexture, coord);
+                if (uFxKind > 1.5 && uFxKind < 2.5) {
+                    vec2 off = vec2(uFxAmount * 0.025, 0.0);
+                    c.r = texture2D(uTexture, coord + off).r;
+                    c.b = texture2D(uTexture, coord - off).b;
+                }
                 if (uBlurTexels > 0.01) {
                     vec2 t = uTexel * uBlurTexels;
                     vec4 acc = c * 4.0;

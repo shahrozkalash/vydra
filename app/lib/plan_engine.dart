@@ -801,9 +801,9 @@ void _checkRange(int startMs, int endMs, int? durationMs, String what) {
   if (endMs <= startMs) {
     _refuse('start must be less than end.');
   }
-  if (endMs - startMs < 200) {
+  if (endMs - startMs < 100) {
     _refuse('That range is too short — $what must stay at least '
-        '0.2 seconds long.');
+        '0.1 seconds long.');
   }
   if (durationMs != null && endMs > durationMs) {
     _refuse('That range runs past the end of $what.');

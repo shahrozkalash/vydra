@@ -236,6 +236,7 @@ class MobileVideoNative {
     Map<String, Object?>? split,
     List<Map<String, Object?>> transitions =
         const <Map<String, Object?>>[],
+    List<Map<String, Object?>> fx = const <Map<String, Object?>>[],
   }) async {
     await _methods.invokeMethod<Object?>(
       'compositeOverlays',
@@ -249,6 +250,7 @@ class MobileVideoNative {
         if (particles.isNotEmpty) 'particles': particles,
         if (split != null) 'split': split,
         if (transitions.isNotEmpty) 'transitions': transitions,
+        if (fx.isNotEmpty) 'fx': fx,
       },
     );
   }
@@ -362,6 +364,28 @@ class MobileVideoNative {
       },
     );
     return PreRenderResult.fromRaw(raw, 'cutout');
+  }
+
+  /// Runs the Finder model on ONE image file and writes a
+  /// grayscale subject-mask PNG (white = subject) at
+  /// [outputPath], at the image's own size (long side capped
+  /// natively at 1080). Phase D: the seed for the brush
+  /// cutout and the Blur Face flow. Throws a
+  /// [PlatformException] on failure — callers fall back to
+  /// hand-painted strokes, never to a guessed mask.
+  static Future<void> subjectMaskStill({
+    required String imagePath,
+    required String modelPath,
+    required String outputPath,
+  }) async {
+    await _methods.invokeMethod<Object?>(
+      'subjectMaskStill',
+      <String, Object?>{
+        'imagePath': imagePath,
+        'modelPath': modelPath,
+        'outputPath': outputPath,
+      },
+    );
   }
 
   /// Renders ONE keyed still for the Chroma Key panel's

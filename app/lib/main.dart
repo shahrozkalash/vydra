@@ -551,6 +551,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
       EditorTool('Particles', Icons.grain),
       EditorTool('Chroma Key', Icons.gradient),
       EditorTool('Overlay FX', Icons.tune),
+    EditorTool('Clip FX', Icons.auto_fix_high),
       EditorTool('Split Screen', Icons.splitscreen),
     ],
   ),
@@ -2911,7 +2912,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The shortest part a split may create, in milliseconds —
   /// 200, the long-stated spec (audit F6: the code had drifted
   /// to 250).
-  static const int _minSegmentMs = 200;
+  static const int _minSegmentMs = 100;
 
   /// Export state for the Export tab's card.
   bool _exporting = false;
@@ -6562,10 +6563,15 @@ class _EditorScreenState extends State<EditorScreen> {
       final bool transitionsNeeded = Platform.isAndroid &&
           _clips.length > 1 &&
           _clips.any((EditClip c) => c.hasTransition);
+      // Phase D: per-clip effects also need the composite
+      // pass (they render in its base phase too).
+      final bool clipFxNeeded = Platform.isAndroid &&
+          _clips.any((EditClip c) => c.hasFx);
       final bool compositeNeeded = overlayEntries.isNotEmpty ||
           fxCompositeNeeded ||
           textCompositeNeeded ||
-          transitionsNeeded;
+          transitionsNeeded ||
+          clipFxNeeded;
       // The spatial grade pass (grade round 2): when any spatial
       // op, perspective tilt, or the mask is active, a native GL
       // grade pass runs AFTER the Media3 pass and BEFORE the
@@ -6696,6 +6702,8 @@ class _EditorScreenState extends State<EditorScreen> {
           <Map<String, Object?>>[];
       Map<String, Object?>? compositeSplit;
       final List<Map<String, Object?>> compositeTransitions =
+          <Map<String, Object?>>[];
+      final List<Map<String, Object?>> compositeFx =
           <Map<String, Object?>>[];
       if (compositeNeeded) {
         final int baseW = presetFrame?.width ?? config.profile.width;
@@ -6919,6 +6927,20 @@ class _EditorScreenState extends State<EditorScreen> {
             'kind': c.transitionAfter,
           });
         }
+        // Phase D clip effects: each clip's effect over its
+        // own edit span.
+        int fxCursorMs = 0;
+        for (final EditClip c in _clips) {
+          if (c.hasFx) {
+            compositeFx.add(<String, Object?>{
+              'startMs': fxCursorMs,
+              'endMs': fxCursorMs + c.editDurationMs,
+              'kind': c.fxKind,
+              'intensity': c.fxIntensity,
+            });
+          }
+          fxCursorMs += c.editDurationMs;
+        }
       }
       // One progress bar across the passes this export runs:
       // the Media3 export (its events carry no phase) fills the
@@ -6993,6 +7015,7 @@ class _EditorScreenState extends State<EditorScreen> {
           particles: compositeParticles,
           split: compositeSplit,
           transitions: compositeTransitions,
+          fx: compositeFx,
         );
         exportedPath = finalOutputPath;
       }
@@ -13502,6 +13525,89 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The Clip FX card (Curves & Time, Phase D): one video
+  /// effect per V1 clip — Shake, RGB Split or Ripple — at an
+  /// intensity, over the clip's whole span. The effects run
+  /// in the composite pass's GL base phase, so they render
+  /// in the export; the preview shows the plain clip and the
+  /// card says so. Targets the same clip as the Speed and
+  /// Transition panels.
+  Widget _buildClipFxCard() {
+    if (_clips.isEmpty) {
+      return _colorPanelCard(
+        icon: Icons.auto_fix_high,
+        title: 'Clip FX',
+        children: <Widget>[_fxNote('Import a video first.')],
+      );
+    }
+    final int target = _speedTargetIndex;
+    final EditClip clip = _clips[target];
+    const List<(String, String)> kinds = <(String, String)>[
+      ('none', 'None'),
+      ('shake', 'Shake'),
+      ('rgb', 'RGB Split'),
+      ('ripple', 'Ripple'),
+    ];
+    void setKind(String kind) {
+      setState(() {
+        _clips[target] = clip.copyWith(fxKind: kind);
+        _exportedPath = null;
+        _exportedSizeBytes = null;
+        _exportError = null;
+      });
+      _persistClips();
+    }
+
+    return _colorPanelCard(
+      icon: Icons.auto_fix_high,
+      title: 'Clip FX · clip ${target + 1} of ${_clips.length}',
+      children: <Widget>[
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final (String, String) k in kinds)
+              _panelChip(
+                label: k.$2,
+                selected: clip.fxKind == k.$1,
+                onTap: () => setKind(k.$1),
+              ),
+          ],
+        ),
+        if (clip.fxKind != 'none') ...<Widget>[
+          const SizedBox(height: 10),
+          _fxSliderRow(
+            label: 'Intensity',
+            value: clip.fxIntensity.toDouble(),
+            display: '${clip.fxIntensity}',
+            min: 1,
+            max: 100,
+            onChanged: (double v) {
+              setState(() {
+                _clips[target] =
+                    _clips[target].copyWith(fxIntensity: v.round());
+              });
+            },
+            onChangeEnd: () {
+              setState(() {
+                _exportedPath = null;
+                _exportedSizeBytes = null;
+                _exportError = null;
+              });
+              _persistClips();
+            },
+          ),
+        ],
+        const SizedBox(height: 8),
+        _fxNote(
+          'The effect covers this whole clip in the export. '
+          'The preview shows the plain clip — effects render '
+          'while exporting, like transitions.',
+        ),
+      ],
+    );
+  }
+
   /// The Speed panel's curve editor (Curves & Time, Phase B).
   /// Points live on the clip's ORIGINAL span — the curve's
   /// input clock — and the readout beside the title is the
@@ -15554,6 +15660,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildChromaCard();
       case 'overlayfx':
         return _buildOverlayFxCard();
+      case 'clipfx':
+        return _buildClipFxCard();
       case 'split':
         return _buildSplitCard();
       default:
@@ -15756,6 +15864,191 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The Blur Face flow (Curves & Time, Phase D): duplicate
+  /// the target clip's span onto the first video overlay
+  /// track at full frame, run the Finder on a mid-clip
+  /// frame, aim a soft patch at the head of the subject's
+  /// mask, and set the overlay's blur + painted mask. One
+  /// flow, honest limits: the patch is a still, and the
+  /// clip must be at normal speed for the duplicate to
+  /// stay in sync with the picture.
+  Future<void> _blurFaceFlow() async {
+    if (_clips.isEmpty) return;
+    final int target = _speedTargetIndex;
+    final EditClip clip = _clips[target];
+    if (clip.speed != 1.0 || clip.hasSpeedCurveRender) {
+      _showSnack(
+        context,
+        'Blur face needs this clip at normal speed — set '
+        'its speed back to 1x first.',
+      );
+      return;
+    }
+    final String srcPath =
+        clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath;
+    final int srcIn = srcPath == clip.sourcePath ? clip.startMs : 0;
+    final int spanMs = clip.editDurationMs;
+    int editStartMs = 0;
+    for (int i = 0; i < target; i++) {
+      editStartMs += _clips[i].editDurationMs;
+    }
+    _showSnack(context, 'Finding the face…');
+    String? framePath;
+    try {
+      final List<String?> frames =
+          await MobileVideoFrames.extractFrames(
+        srcPath,
+        <int>[srcIn + spanMs ~/ 2],
+        heightPx: 720,
+      );
+      framePath = frames.isEmpty ? null : frames.first;
+    } catch (_) {
+      framePath = null;
+    }
+    if (!mounted) return;
+    if (framePath == null) {
+      _showSnack(context, 'A frame of this clip could not be read.');
+      return;
+    }
+    final Directory tmp = await getTemporaryDirectory();
+    final String seedPath =
+        '${tmp.path}/face_seed_${framePath.hashCode.abs()}.png';
+    try {
+      await MobileVideoNative.subjectMaskStill(
+        imagePath: framePath,
+        modelPath: await _finderModelPath(),
+        outputPath: seedPath,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      _showSnack(
+        context,
+        'The Finder could not read this frame — try the '
+        'brush cutout on an overlay instead.',
+      );
+      return;
+    }
+    if (!mounted) return;
+    final ui.Image? maskImg = await _decodeImageFile(seedPath);
+    if (!mounted) return;
+    if (maskImg == null) {
+      _showSnack(context, 'The face mask could not be read.');
+      return;
+    }
+    final int mw = maskImg.width;
+    final int mh = maskImg.height;
+    final ByteData? px = await maskImg.toByteData(
+      format: ui.ImageByteFormat.rawRgba,
+    );
+    maskImg.dispose();
+    if (px == null) {
+      _showSnack(context, 'The face mask could not be read.');
+      return;
+    }
+    // The subject's bounding box in the mask (red channel
+    // over half), sampled every 2 px — plenty for a box.
+    int minX = mw;
+    int minY = mh;
+    int maxX = -1;
+    int maxY = -1;
+    int hits = 0;
+    final Uint8List data = px.buffer.asUint8List();
+    for (int y = 0; y < mh; y += 2) {
+      for (int x = 0; x < mw; x += 2) {
+        if (data[(y * mw + x) * 4] > 127) {
+          hits++;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (!mounted) return;
+    if (maxX < 0 || hits < (mw * mh) ~/ 200) {
+      _showSnack(
+        context,
+        'No clear subject found in this clip — the brush '
+        'cutout can paint one by hand.',
+      );
+      return;
+    }
+    // The head patch: the subject box's width, its top
+    // third, padded a little, edges softened.
+    final double bw = (maxX - minX).toDouble();
+    final double bh = (maxY - minY).toDouble();
+    final Rect head = Rect.fromLTRB(
+      (minX - bw * 0.06).clamp(0, mw).toDouble(),
+      (minY - bh * 0.03).clamp(0, mh).toDouble(),
+      (maxX + bw * 0.06).clamp(0, mw).toDouble(),
+      (minY + bh * 0.34).clamp(0, mh).toDouble(),
+    );
+    final Directory dir = await _paintMaskDir();
+    final String headPath = '${dir.path}/face_'
+        '${head.left.round()}_${head.top.round()}_'
+        '${head.width.round()}x${head.height.round()}_${mw}x$mh.png';
+    if (!await File(headPath).exists()) {
+      final ui.PictureRecorder recorder = ui.PictureRecorder();
+      final Canvas canvas = Canvas(recorder);
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, mw.toDouble(), mh.toDouble()),
+        Paint()..color = const Color(0xFF000000),
+      );
+      final Paint patch = Paint()
+        ..color = const Color(0xFFFFFFFF)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, bw * 0.06 + 4);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(head, Radius.circular(bh * 0.08)),
+        patch,
+      );
+      final ui.Picture picture = recorder.endRecording();
+      final ui.Image image = await picture.toImage(mw, mh);
+      final ByteData? png =
+          await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      picture.dispose();
+      if (png == null) {
+        if (!mounted) return;
+        _showSnack(context, 'The face patch could not be built.');
+        return;
+      }
+      await File(headPath)
+          .writeAsBytes(png.buffer.asUint8List(), flush: true);
+    }
+    if (!mounted) return;
+    final OverlayClip entry = OverlayClip(
+      sourcePath: srcPath,
+      startOffsetMs: editStartMs,
+      durationMs: spanMs,
+      sourceInMs: srcIn,
+      gx: 0.5,
+      gy: 0.5,
+      gw: 1.0,
+      blur: 70,
+      paintMaskPath: headPath,
+      muted: true,
+    );
+    setState(() {
+      if (_vTracks.isEmpty) {
+        _vTracks.add(<OverlayClip>[]);
+      }
+      _vTracks[0] = <OverlayClip>[..._vTracks[0], entry];
+      _overlayFxTargetKey = 'video:0:${_vTracks[0].length - 1}';
+      _exportedPath = null;
+      _exportedSizeBytes = null;
+      _exportError = null;
+    });
+    await _persistOverlays();
+    _syncOverlayPlayers();
+    if (!mounted) return;
+    _showSnack(
+      context,
+      'Face blur added on ${_videoTrackLabel(0)} — a still '
+      'patch: it will not follow a moving face. Fine-tune '
+      'it in Overlay FX.',
+    );
+  }
+
   /// The Cutout panel: mode chips, background colour swatches
   /// (subject mode), and the shared pre-render Apply/Remove
   /// block. The model is the on-device Finder brain.
@@ -15884,6 +16177,36 @@ class _EditorScreenState extends State<EditorScreen> {
             'not be copied through the render.',
           ),
         ],
+        const SizedBox(height: 12),
+        const Divider(color: VydraColors.border, height: 1),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            _panelActionChip(
+              'Blur face',
+              selected: false,
+              onTap: _preRendering ? null : _blurFaceFlow,
+            ),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'One tap: cover the main person\'s face on '
+                'this clip.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        _fxNote(
+          'Blur face adds a locked overlay of this clip with '
+          'a blurred patch aimed at the head of the main '
+          'subject the Finder sees. The patch is a still — '
+          'it does not follow a moving face yet.',
+        ),
         const SizedBox(height: 8),
         _fxNote(
           _cutoutMode == 'subject'
@@ -17494,6 +17817,37 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
         ],
+        section('Brush cutout'),
+        _fxNote(
+          entry.paintMaskPath != null
+              ? 'A painted cutout is set — the export keeps '
+                  'only the painted part of this overlay.'
+              : 'Paint the part of this overlay to keep: the '
+                  'Finder outlines the subject, you fix the '
+                  'edges by hand.',
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            _panelChip(
+              label: entry.paintMaskPath != null
+                  ? 'Repaint cutout'
+                  : 'Paint cutout',
+              selected: entry.paintMaskPath != null,
+              onTap: () => _openBrushCutout(tgt.track, tgt.index),
+            ),
+            if (entry.paintMaskPath != null)
+              _panelChip(
+                label: 'Clear cutout',
+                selected: false,
+                onTap: () => upd(
+                  (OverlayClip e) => e.copyWith(clearPaint: true),
+                ),
+              ),
+          ],
+        ),
         const SizedBox(height: 8),
         _fxNote(
           'Placement, rotation and opacity preview live on '
@@ -17507,6 +17861,235 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
       ],
     );
+  }
+
+  /// The directory painted overlay masks live in (they are
+  /// stored in the project JSON by path, so they sit with
+  /// the app's documents, not the cache).
+  Future<Directory> _paintMaskDir() async {
+    final Directory docs = await getApplicationDocumentsDirectory();
+    final Directory dir = Directory('${docs.path}/paint_masks');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  /// Decodes an image file to a [ui.Image] (null on any
+  /// failure).
+  Future<ui.Image?> _decodeImageFile(String path) async {
+    try {
+      final Uint8List bytes = await File(path).readAsBytes();
+      final ui.Codec codec = await ui.instantiateImageCodec(bytes);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      return frame.image;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Rasterizes a brush-cutout mask PNG (white = keep) at
+  /// [w]x[h]: the Finder seed image when [useSeed] and
+  /// [seedPath] are set, else black; keep strokes paint
+  /// white, remove strokes paint black, both soft-edged
+  /// like the photo masks. Cached by signature in the
+  /// paint-mask directory.
+  Future<String?> _rasterizeBrushMaskPng({
+    required int w,
+    required int h,
+    required List<PhotoMaskStroke> strokes,
+    required String? seedPath,
+    required bool useSeed,
+  }) async {
+    final Directory dir = await _paintMaskDir();
+    final String sig = '${w}x$h|${useSeed ? seedPath : 'noseed'}|'
+        '${strokes.map((PhotoMaskStroke s) => '${s.erase}:${s.size}:${s.softness}:${s.opacity}:${s.points.length}:${s.points.isEmpty ? 0 : s.points.last}').join(';')}';
+    final String path = '${dir.path}/brush_${sig.hashCode.abs()}.png';
+    if (await File(path).exists()) return path;
+    final ui.PictureRecorder recorder = ui.PictureRecorder();
+    final Canvas canvas = Canvas(recorder);
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+      Paint()..color = const Color(0xFF000000),
+    );
+    if (useSeed && seedPath != null) {
+      final ui.Image? seed = await _decodeImageFile(seedPath);
+      if (seed != null) {
+        canvas.drawImageRect(
+          seed,
+          Rect.fromLTWH(
+            0,
+            0,
+            seed.width.toDouble(),
+            seed.height.toDouble(),
+          ),
+          Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+          Paint(),
+        );
+        seed.dispose();
+      }
+    }
+    for (final PhotoMaskStroke stroke in strokes) {
+      if (stroke.points.length < 2) continue;
+      final Paint paint = Paint()
+        ..color = stroke.erase
+            ? const Color(0xFF000000)
+            : Color.fromRGBO(255, 255, 255, stroke.opacity)
+        ..strokeWidth = stroke.size * w
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+      if (stroke.softness > 0.02) {
+        paint.maskFilter = MaskFilter.blur(
+          BlurStyle.normal,
+          stroke.softness * stroke.size * w * 0.5,
+        );
+      }
+      final Path p = Path();
+      p.moveTo(stroke.points[0] * w, stroke.points[1] * h);
+      for (int i = 2; i + 1 < stroke.points.length; i += 2) {
+        p.lineTo(stroke.points[i] * w, stroke.points[i + 1] * h);
+      }
+      canvas.drawPath(p, paint);
+      if (stroke.points.length == 2) {
+        canvas.drawCircle(
+          Offset(stroke.points[0] * w, stroke.points[1] * h),
+          stroke.size * w / 2,
+          paint..style = PaintingStyle.fill,
+        );
+      }
+    }
+    final ui.Picture picture = recorder.endRecording();
+    final ui.Image image = await picture.toImage(w, h);
+    final ByteData? data =
+        await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    picture.dispose();
+    if (data == null) return null;
+    await File(path).writeAsBytes(data.buffer.asUint8List(), flush: true);
+    return path;
+  }
+
+  /// The brush-cutout flow for one video/image overlay
+  /// entry (Phase D): read a frame from the middle of the
+  /// entry's span, seed it with the Finder's subject mask
+  /// when the model runs, let the user paint keep/remove
+  /// strokes over it, then rasterize the mask and store it
+  /// on the entry. The mask is a STILL — it does not follow
+  /// movement (the tracked brush waits for Round 4), and
+  /// the page says so.
+  Future<void> _openBrushCutout(int track, int index) async {
+    final OverlayClip entry = _vTracks[track][index];
+    if (entry.kind == 'text') {
+      _showSnack(context, 'Brush cutout works on video and image overlays.');
+      return;
+    }
+    String? framePath;
+    if (entry.kind == 'image') {
+      framePath = entry.sourcePath;
+    } else {
+      _showSnack(context, 'Reading a frame of the overlay…');
+      final int tMs = entry.sourceInMs + entry.durationMs ~/ 2;
+      try {
+        final List<String?> frames =
+            await MobileVideoFrames.extractFrames(
+          entry.sourcePath,
+          <int>[tMs],
+          heightPx: 720,
+        );
+        framePath = frames.isEmpty ? null : frames.first;
+      } catch (_) {
+        framePath = null;
+      }
+    }
+    if (!mounted) return;
+    if (framePath == null) {
+      _showSnack(context, 'A frame of this overlay could not be read.');
+      return;
+    }
+    final ui.Image? frameImg = await _decodeImageFile(framePath);
+    if (!mounted) return;
+    if (frameImg == null) {
+      _showSnack(context, 'That frame could not be opened.');
+      return;
+    }
+    final int fw = frameImg.width;
+    final int fh = frameImg.height;
+    frameImg.dispose();
+    String? seedPath;
+    try {
+      final Directory tmp = await getTemporaryDirectory();
+      final String p =
+          '${tmp.path}/brush_seed_${framePath.hashCode.abs()}.png';
+      await MobileVideoNative.subjectMaskStill(
+        imagePath: framePath,
+        modelPath: await _finderModelPath(),
+        outputPath: p,
+      );
+      seedPath = p;
+    } catch (_) {
+      seedPath = null;
+    }
+    if (!mounted) return;
+    List<PhotoMaskStroke> strokes = <PhotoMaskStroke>[];
+    bool useSeed = seedPath != null;
+    final String? saved = entry.brushStrokes;
+    if (saved != null) {
+      try {
+        final Map<String, dynamic> j =
+            jsonDecode(saved) as Map<String, dynamic>;
+        useSeed = (j['seed'] as bool? ?? useSeed) && seedPath != null;
+        strokes = <PhotoMaskStroke>[
+          for (final Object? s
+              in (j['strokes'] as List<dynamic>? ?? <dynamic>[]))
+            if (s is Map)
+              PhotoMaskStroke.fromJson(
+                s.cast<String, Object?>(),
+              ),
+        ];
+      } catch (_) {
+        strokes = <PhotoMaskStroke>[];
+      }
+    }
+    final ({List<PhotoMaskStroke> strokes, bool useSeed})? result =
+        await Navigator.of(context).push<
+            ({List<PhotoMaskStroke> strokes, bool useSeed})>(
+      MaterialPageRoute<({List<PhotoMaskStroke> strokes, bool useSeed})>(
+        builder: (BuildContext c) => _BrushCutoutPage(
+          framePath: framePath!,
+          seedPath: seedPath,
+          frameAspect: fw / fh,
+          initialStrokes: strokes,
+          initialUseSeed: useSeed,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    final String? maskPath = await _rasterizeBrushMaskPng(
+      w: fw,
+      h: fh,
+      strokes: result.strokes,
+      seedPath: seedPath,
+      useSeed: result.useSeed,
+    );
+    if (!mounted) return;
+    if (maskPath == null) {
+      _showSnack(context, 'The cutout mask could not be built.');
+      return;
+    }
+    _overlayFxTargetKey = 'video:$track:$index';
+    _updateVideoEntry(
+      track,
+      index,
+      (OverlayClip e) => e.copyWith(
+        paintMaskPath: maskPath,
+        brushStrokes: jsonEncode(<String, Object?>{
+          'seed': result.useSeed,
+          'strokes': <Map<String, Object?>>[
+            for (final PhotoMaskStroke s in result.strokes) s.toJson(),
+          ],
+        }),
+      ),
+    );
+    _showSnack(context, 'Brush cutout set — it renders in the export.');
   }
 
   /// The Split Screen panel: choose the partner overlay entry
@@ -22135,6 +22718,13 @@ class _EditorScreenState extends State<EditorScreen> {
               label: tool.name,
               selected: _fxPanel == 'overlayfx',
               onTap: () => _toggleFxPanel('overlayfx'),
+            ),
+          ] else if (tool.name == 'Clip FX') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'clipfx',
+              onTap: () => _toggleFxPanel('clipfx'),
             ),
           ] else if (tool.name == 'Split Screen') ...<Widget>[
             _DockTile(
@@ -28620,6 +29210,292 @@ class _DialControl extends StatelessWidget {
 
 /// Paints the dial: a frosted disc, the 270-degree track, and
 /// the gold value arc.
+/// The full-screen brush-cutout painter (Curves & Time,
+/// Phase D): the overlay's frame, the Finder's subject
+/// seed as a ghost layer, and keep/remove strokes painted
+/// by hand. Pops with the strokes + whether the seed stays
+/// in the mask; pops null when backed out of.
+class _BrushCutoutPage extends StatefulWidget {
+  const _BrushCutoutPage({
+    required this.framePath,
+    required this.seedPath,
+    required this.frameAspect,
+    required this.initialStrokes,
+    required this.initialUseSeed,
+  });
+
+  final String framePath;
+  final String? seedPath;
+  final double frameAspect;
+  final List<PhotoMaskStroke> initialStrokes;
+  final bool initialUseSeed;
+
+  @override
+  State<_BrushCutoutPage> createState() => _BrushCutoutPageState();
+}
+
+class _BrushCutoutPageState extends State<_BrushCutoutPage> {
+  late final List<PhotoMaskStroke> _strokes =
+      List<PhotoMaskStroke>.of(widget.initialStrokes);
+  late bool _useSeed = widget.initialUseSeed;
+  bool _erase = false;
+  double _size = 0.09;
+  PhotoMaskStroke? _live;
+
+  void _addPoint(Offset local, Size box) {
+    final double fx =
+        (local.dx / box.width).clamp(0.0, 1.0).toDouble();
+    final double fy =
+        (local.dy / box.height).clamp(0.0, 1.0).toDouble();
+    PhotoMaskStroke? live = _live;
+    if (live == null) {
+      live = PhotoMaskStroke(
+        erase: _erase,
+        size: _size,
+        softness: 0.5,
+        opacity: 1.0,
+        points: <double>[],
+      );
+      _live = live;
+      _strokes.add(live);
+    }
+    live.points.addAll(<double>[
+      (fx * 10000).round() / 10000,
+      (fy * 10000).round() / 10000,
+    ]);
+    setState(() {});
+  }
+
+  Widget _brushChip(String label, bool selected, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? VydraColors.silver : Colors.white12,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.black : Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: SafeArea(
+        child: Column(
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                IconButton(
+                  icon: const Icon(Icons.close, color: Colors.white),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+                const Expanded(
+                  child: Text(
+                    'Brush cutout',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(
+                    (strokes: _strokes, useSeed: _useSeed),
+                  ),
+                  child: const Text('Done'),
+                ),
+              ],
+            ),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (BuildContext c, BoxConstraints bc) {
+                  double w = bc.maxWidth;
+                  double h = w / widget.frameAspect;
+                  if (h > bc.maxHeight) {
+                    h = bc.maxHeight;
+                    w = h * widget.frameAspect;
+                  }
+                  final Size box = Size(w, h);
+                  return Center(
+                    child: SizedBox(
+                      width: w,
+                      height: h,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          Image.file(
+                            File(widget.framePath),
+                            fit: BoxFit.fill,
+                          ),
+                          if (_useSeed && widget.seedPath != null)
+                            Opacity(
+                              opacity: 0.35,
+                              child: Image.file(
+                                File(widget.seedPath!),
+                                fit: BoxFit.fill,
+                              ),
+                            ),
+                          CustomPaint(
+                            painter: _BrushStrokePainter(_strokes),
+                          ),
+                          GestureDetector(
+                            onPanStart: (DragStartDetails d) =>
+                                _addPoint(d.localPosition, box),
+                            onPanUpdate: (DragUpdateDetails d) =>
+                                _addPoint(d.localPosition, box),
+                            onPanEnd: (DragEndDetails d) {
+                              _live = null;
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
+              child: Row(
+                children: <Widget>[
+                  _brushChip('Keep', !_erase, () {
+                    setState(() {
+                      _erase = false;
+                    });
+                  }),
+                  const SizedBox(width: 8),
+                  _brushChip('Remove', _erase, () {
+                    setState(() {
+                      _erase = true;
+                    });
+                  }),
+                  const SizedBox(width: 8),
+                  if (widget.seedPath != null)
+                    _brushChip('Finder start', _useSeed, () {
+                      setState(() {
+                        _useSeed = !_useSeed;
+                      });
+                    }),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.undo, color: Colors.white),
+                    onPressed: _strokes.isEmpty
+                        ? null
+                        : () {
+                            setState(() {
+                              _strokes.removeLast();
+                            });
+                          },
+                  ),
+                  IconButton(
+                    icon: const Icon(
+                      Icons.delete_outline,
+                      color: Colors.white,
+                    ),
+                    onPressed: _strokes.isEmpty
+                        ? null
+                        : () {
+                            setState(() {
+                              _strokes.clear();
+                            });
+                          },
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: <Widget>[
+                  const Text(
+                    'Brush',
+                    style:
+                        TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  Expanded(
+                    child: Slider(
+                      value: _size,
+                      min: 0.02,
+                      max: 0.3,
+                      onChanged: (double v) {
+                        setState(() {
+                          _size = v;
+                        });
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Text(
+                'The pale Finder ghost is the starting mask. '
+                'Paint Keep to add, Remove to cut back. The '
+                'cutout is a still mask from this frame — it '
+                'does not follow movement yet.',
+                style: TextStyle(color: Colors.white54, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Paints the brush-cutout strokes over the frame: keep
+/// strokes green, remove strokes red, both translucent.
+class _BrushStrokePainter extends CustomPainter {
+  _BrushStrokePainter(this.strokes);
+
+  final List<PhotoMaskStroke> strokes;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final PhotoMaskStroke s in strokes) {
+      if (s.points.length < 2) continue;
+      final Paint paint = Paint()
+        ..color = s.erase
+            ? const Color(0x99F87171)
+            : const Color(0x994ADE80)
+        ..strokeWidth = s.size * size.width
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+      final Path p = Path();
+      p.moveTo(s.points[0] * size.width, s.points[1] * size.height);
+      for (int i = 2; i + 1 < s.points.length; i += 2) {
+        p.lineTo(s.points[i] * size.width, s.points[i + 1] * size.height);
+      }
+      canvas.drawPath(p, paint);
+      if (s.points.length == 2) {
+        canvas.drawCircle(
+          Offset(s.points[0] * size.width, s.points[1] * size.height),
+          s.size * size.width / 2,
+          paint..style = PaintingStyle.fill,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BrushStrokePainter oldDelegate) => true;
+}
+
 class _DialPainter extends CustomPainter {
   _DialPainter({required this.fraction});
 

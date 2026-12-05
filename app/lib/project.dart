@@ -495,6 +495,8 @@ class EditClip {
     this.speedCurveSignature,
     this.transitionAfter = 'none',
     this.transitionMs = 500,
+    this.fxKind = 'none',
+    this.fxIntensity = 50,
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -557,6 +559,8 @@ class EditClip {
       // 'transitionAfter' key: a straight cut follows the clip.
       transitionAfter: json['transitionAfter'] as String? ?? 'none',
       transitionMs: (json['transitionMs'] as num?)?.toInt() ?? 500,
+      fxKind: json['fxKind'] as String? ?? 'none',
+      fxIntensity: (json['fxIntensity'] as num?)?.toInt() ?? 50,
     );
   }
 
@@ -773,6 +777,17 @@ class EditClip {
 
   bool get hasTransition => transitionAfter != 'none' && transitionMs > 0;
 
+  /// The per-clip video effect (Curves & Time, Phase D):
+  /// 'none', 'shake', 'rgb' (RGB split) or 'ripple', at
+  /// [fxIntensity] 0..100, applied over the clip's whole
+  /// edit span by the composite pass's base phase (GL).
+  /// The preview shows the plain clip; the panel says the
+  /// effect renders in the export.
+  final String fxKind;
+  final int fxIntensity;
+
+  bool get hasFx => fxKind != 'none' && fxIntensity > 0;
+
   bool get hasSpeedCurve => speedCurve.isNotEmpty;
   bool get hasSpeedCurveRender => speedCurvePath != null;
 
@@ -868,6 +883,8 @@ class EditClip {
     String? speedCurveSignature,
     String? transitionAfter,
     int? transitionMs,
+    String? fxKind,
+    int? fxIntensity,
     bool clearReversedPath = false,
     bool clearPreRender = false,
     bool clearGrade = false,
@@ -925,6 +942,8 @@ class EditClip {
           : (speedCurveSignature ?? this.speedCurveSignature),
       transitionAfter: transitionAfter ?? this.transitionAfter,
       transitionMs: transitionMs ?? this.transitionMs,
+      fxKind: fxKind ?? this.fxKind,
+      fxIntensity: fxIntensity ?? this.fxIntensity,
     );
   }
 
@@ -974,6 +993,9 @@ class EditClip {
       if (transitionAfter != 'none') 'transitionAfter': transitionAfter,
       if (transitionAfter != 'none' && transitionMs != 500)
         'transitionMs': transitionMs,
+      if (fxKind != 'none') 'fxKind': fxKind,
+      if (fxKind != 'none' && fxIntensity != 50)
+        'fxIntensity': fxIntensity,
     }..addAll(audioJsonExtras());
   }
 

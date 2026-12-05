@@ -436,6 +436,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "followClip" -> followClip(call, result)
             "trackPoint" -> trackPoint(call, result)
             "cutoutClip" -> cutoutClip(call, result)
+            "subjectMaskStill" -> subjectMaskStill(call, result)
             "keyedStillPreview" -> keyedStillPreview(call, result)
             "analyzeScopes" -> analyzeScopes(call, result)
             "publishToGallery" -> publishToGallery(call.argument<String>("path"), result)
@@ -2121,11 +2122,35 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 NativeMediaEngine.TransitionSpec(atMs, durationMs, kind)
             )
         }
+        // Per-clip video effects (Phase D): {startMs, endMs,
+        // kind, intensity} maps on the base clock.
+        val fxSpecs = mutableListOf<NativeMediaEngine.FxSpec>()
+        for (entry in call.argument<List<*>>("fx") ?: emptyList<Any>()) {
+            val map = entry as? Map<*, *>
+            val startMs = (map?.get("startMs") as? Number)?.toLong()
+            val endMs = (map?.get("endMs") as? Number)?.toLong()
+            val kind = map?.get("kind") as? String
+            val intensity = (map?.get("intensity") as? Number)?.toInt()
+            if (startMs == null || endMs == null || kind == null ||
+                intensity == null
+            ) {
+                result.error(
+                    "invalid_arguments",
+                    "Every clip effect needs startMs, endMs, kind " +
+                        "and intensity.",
+                    null
+                )
+                return
+            }
+            fxSpecs.add(
+                NativeMediaEngine.FxSpec(startMs, endMs, kind, intensity)
+            )
+        }
         Thread {
             try {
                 nativeEngine.compositeOverlays(
                     basePath, specs, outputPath, operationId,
-                    particleSpecs, splitSpec, transitionSpecs
+                    particleSpecs, splitSpec, transitionSpecs, fxSpecs
                 )
                 mainHandler.post {
                     result.success(
@@ -2890,6 +2915,39 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     result.error(
                         "track_failed",
                         e.message ?: "The point track failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun subjectMaskStill(call: MethodCall, result: MethodChannel.Result) {
+        val imagePath = call.argument<String>("imagePath")
+        val modelPath = call.argument<String>("modelPath")
+        val outputPath = call.argument<String>("outputPath")
+        if (imagePath.isNullOrBlank() || modelPath.isNullOrBlank() ||
+            outputPath.isNullOrBlank()
+        ) {
+            result.error(
+                "invalid_arguments",
+                "subjectMaskStill needs imagePath, modelPath and " +
+                    "outputPath.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                nativeEngine.subjectMaskStill(imagePath, modelPath, outputPath)
+                mainHandler.post { result.success(true) }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "mask_failed",
+                        e.message ?: "The subject mask failed.",
                         null
                     )
                 }
