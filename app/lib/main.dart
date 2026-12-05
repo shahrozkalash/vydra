@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import 'grade_lut.dart';
+import 'photo_layers.dart';
 import 'project.dart';
 import 'plan_engine.dart';
 import 'jobs.dart';
@@ -176,6 +177,74 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
       EditorTool('GIF Export', Icons.gif),
       EditorTool('Thumbnail', Icons.image),
       EditorTool('Platform Presets', Icons.devices),
+    ],
+  ),
+];
+
+/// The six tabs of the PHOTO workspace (Phase 6). A photo
+/// project with a layer document shows THESE tabs instead of
+/// the video ones — same six slots in the glass bar, photo
+/// tools only; nothing video-shaped is shown, not even greyed.
+/// The tools lists name what each tab carries; the strip and
+/// panels are built per tab in the editor state.
+const List<EditorTab> kPhotoTabs = <EditorTab>[
+  EditorTab(
+    label: 'Layers',
+    icon: Icons.layers,
+    tagline: 'The layer stack — add, stack, blend.',
+    tools: <EditorTool>[
+      EditorTool('Layers', Icons.layers),
+      EditorTool('Add Photo', Icons.add_photo_alternate_outlined),
+      EditorTool('Add Text', Icons.text_fields),
+      EditorTool('Add Shape', Icons.shape_line_outlined),
+      EditorTool('Add Solid', Icons.format_color_fill),
+      EditorTool('Double Exposure', Icons.exposure_outlined),
+    ],
+  ),
+  EditorTab(
+    label: 'Adjust',
+    icon: Icons.tune,
+    tagline: 'Adjustment layers and per-layer blending.',
+    tools: <EditorTool>[
+      EditorTool('Add Adjustment', Icons.tune),
+      EditorTool('Layer Blend', Icons.opacity),
+    ],
+  ),
+  EditorTab(
+    label: 'Mask',
+    icon: Icons.brush,
+    tagline: 'Paint where a layer shows and hides.',
+    tools: <EditorTool>[
+      EditorTool('Mask Brush', Icons.brush),
+    ],
+  ),
+  EditorTab(
+    label: 'Text',
+    icon: Icons.text_fields,
+    tagline: 'Text layers — content, size, colour.',
+    tools: <EditorTool>[
+      EditorTool('Add Text', Icons.text_fields),
+      EditorTool('Edit Text', Icons.edit),
+    ],
+  ),
+  EditorTab(
+    label: 'Canvas',
+    icon: Icons.crop,
+    tagline: 'Canvas size, background, crop and straighten.',
+    tools: <EditorTool>[
+      EditorTool('Canvas Size', Icons.aspect_ratio),
+      EditorTool('Background', Icons.format_color_fill),
+      EditorTool('Crop', Icons.crop),
+      EditorTool('Rotate', Icons.rotate_right),
+      EditorTool('Straighten', Icons.straighten),
+    ],
+  ),
+  EditorTab(
+    label: 'Export',
+    icon: Icons.ios_share,
+    tagline: 'Render the stack at full resolution.',
+    tools: <EditorTool>[
+      EditorTool('Export Photo', Icons.ios_share),
     ],
   ),
 ];
@@ -1327,6 +1396,7 @@ class _EditorScreenState extends State<EditorScreen> {
   void initState() {
     super.initState();
     _timelinePps = widget.project.timelineZoom;
+    _photoDoc = widget.project.photoDoc;
     _prepareAndLoad();
     _loadJobs();
   }
@@ -1394,6 +1464,25 @@ class _EditorScreenState extends State<EditorScreen> {
       // saved grade instead of neutral sliders.
       _grade = widget.project.grade;
       _maskBlur = widget.project.maskBlur;
+      // Re-sync after healing (layer paths may have moved into
+      // the media directory), then migrate: a photo project
+      // saved before the layer editor has a source photo but no
+      // document — it becomes a one-layer stack (the photo,
+      // fitted to its own canvas), with the project's saved
+      // grade riding as an adjustment layer when one is set.
+      // The migration lives in memory until the first edit
+      // persists it.
+      _photoDoc = widget.project.photoDoc;
+      if (_photoDoc == null &&
+          widget.project.sourceVideoPath != null) {
+        await _migratePhotoDoc();
+      }
+      if (_photoDoc != null) {
+        _selectedLayerId ??= _photoDoc!.layers.isEmpty
+            ? null
+            : _photoDoc!.layers.last.id;
+        _schedulePhotoPreview();
+      }
     }
     final String? path = widget.project.sourceVideoPath;
     if (path == null) return;
@@ -1477,6 +1566,25 @@ class _EditorScreenState extends State<EditorScreen> {
     if (project.a2Clips != null) {
       project.a2Clips = await healEntries(project.a2Clips!);
     }
+    // Photo layer images get the same hardening: a layer whose
+    // file still lives in a picker cache is copied into the
+    // media directory on load.
+    final PhotoDoc? doc = project.photoDoc;
+    if (doc != null) {
+      final List<PhotoLayer> healedLayers = <PhotoLayer>[];
+      for (final PhotoLayer layer in doc.layers) {
+        final String? src = layer.sourcePath;
+        if (src != null) {
+          final String healed = await heal(src);
+          healedLayers.add(healed == src
+              ? layer
+              : layer.copyWith(sourcePath: healed));
+        } else {
+          healedLayers.add(layer);
+        }
+      }
+      project.photoDoc = doc.copyWith(layers: healedLayers);
+    }
     if (changed) {
       await widget.store.update(project);
     }
@@ -1501,6 +1609,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _planTextController.dispose();
     _timelineScroll.dispose();
     _gradeStillTimer?.cancel();
+    _photoPreviewTimer?.cancel();
     _scopesTimer?.cancel();
     _controller?.dispose();
     for (final _TrackPlayer player in <_TrackPlayer>[
@@ -2460,6 +2569,25 @@ class _EditorScreenState extends State<EditorScreen> {
       widget.project.trimEndMs = null;
       widget.project.segments = null;
       widget.project.clips = null;
+      // A fresh import starts a fresh one-layer document at
+      // the photo's own size.
+      final Size? size =
+          await _probeImageSize(widget.project.sourceVideoPath!);
+      final PhotoLayer base = PhotoLayer(
+        id: _newPhotoLayerId(),
+        name: 'Photo',
+        type: 'image',
+        sourcePath: widget.project.sourceVideoPath,
+        sizeA: 1.0,
+      );
+      _photoDoc = PhotoDoc(
+        canvasWidth: (size?.width ?? 1024).round(),
+        canvasHeight: (size?.height ?? 1024).round(),
+        layers: <PhotoLayer>[base],
+      );
+      widget.project.photoDoc = _photoDoc;
+      _selectedLayerId = base.id;
+      _photoPreviewKey = null;
       setState(() {
         _clips = <EditClip>[];
         _selectedClip = null;
@@ -2470,6 +2598,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _exportError = null;
       });
       await widget.store.update(widget.project);
+      _schedulePhotoPreview();
     } finally {
       if (mounted) {
         setState(() {
@@ -3487,6 +3616,7 @@ class _EditorScreenState extends State<EditorScreen> {
       p.name = restored.name;
       p.sourceVideoPath = restored.sourceVideoPath;
       p.thumbnailPath = restored.thumbnailPath;
+      p.photoDoc = restored.photoDoc;
       p.trimStartMs = restored.trimStartMs;
       p.trimEndMs = restored.trimEndMs;
       p.segments = restored.segments;
@@ -3518,6 +3648,19 @@ class _EditorScreenState extends State<EditorScreen> {
         _maskBlur = restored.maskBlur;
         _gradedStillPath = null;
         _gradedStillKey = null;
+        // The layer document rides the same snapshot: re-sync
+        // the mirror, keep the selection if the layer still
+        // exists, and re-render the composite.
+        _photoDoc = restored.photoDoc;
+        if (_photoDoc != null &&
+            !_photoDoc!.layers
+                .any((PhotoLayer l) => l.id == _selectedLayerId)) {
+          _selectedLayerId = _photoDoc!.layers.isEmpty
+              ? null
+              : _photoDoc!.layers.last.id;
+        }
+        _photoPreviewKey = null;
+        _schedulePhotoPreview();
       } else if (p.sourceVideoPath == null) {
         // The edit itself is gone (undoing the first import):
         // unload the player and reset the edit state to empty.
@@ -5164,6 +5307,11 @@ class _EditorScreenState extends State<EditorScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: _buildAiPanel(),
             ),
+          if (_photoMode && _photoPanel != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _buildPhotoPanel(),
+            ),
           if (_showTimeline) _buildTimeline(),
         ],
       ),
@@ -5226,6 +5374,21 @@ class _EditorScreenState extends State<EditorScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                   child: _buildFxPanel(),
                 ),
+              if (_tab == 3 && _audioPanel != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: _buildAudioPanel(),
+                ),
+              if (_tab == 4 && _aiPanel != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: _buildAiPanel(),
+                ),
+              if (_photoMode && _photoPanel != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: _buildPhotoPanel(),
+                ),
               if (_showTimeline) _buildTimeline(),
             ],
           ),
@@ -5237,6 +5400,17 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The Export & License tab's scrolling card area under the
   /// preview.
   Widget _buildExportStage() {
+    if (_photoMode) {
+      // Photo workspace: the composite export card is the whole
+      // surface (the video export card and the background-jobs
+      // card are video machinery).
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        children: <Widget>[
+          _buildPhotoExportCard(),
+        ],
+      );
+    }
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       children: <Widget>[
@@ -5275,7 +5449,7 @@ class _EditorScreenState extends State<EditorScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
             child: Row(
               children: <Widget>[
-                for (int i = 0; i < kEditorTabs.length; i++) ...<Widget>[
+                for (int i = 0; i < _activeTabs.length; i++) ...<Widget>[
                   if (i > 0)
                     Container(
                       width: 1,
@@ -5295,7 +5469,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// One tab in the glass bar: icon over label (always visible,
   /// up to two lines), the selected one on a light pill.
   Widget _buildTabItem(int index) {
-    final EditorTab tab = kEditorTabs[index];
+    final EditorTab tab = _activeTabs[index];
     final bool selected = index == _tab;
     final Color foreground =
         selected ? VydraColors.accent : VydraColors.textSecondary;
@@ -5473,6 +5647,60 @@ class _EditorScreenState extends State<EditorScreen> {
   PlanEnvironment? _planEnv;
   bool _planBusy = false;
   String? _planNote;
+
+  // ------------------------------------------------------------------
+  // Photo Editor (Phase 6): the layer document mirror, the
+  // selected layer, the open photo panel, and the composite
+  // preview state. The preview is rendered by the SAME native
+  // compositor as the full-res export, at a small canvas size.
+  // ------------------------------------------------------------------
+
+  /// The live photo document (photo projects with a stack).
+  PhotoDoc? _photoDoc;
+
+  /// The selected layer's id (Layers panel + stage gestures).
+  String? _selectedLayerId;
+
+  /// Which photo panel is open: 'layers' | 'adjust' | 'mask' |
+  /// 'text' | 'canvas' | 'double' — the panels render under the
+  /// stage on the tab that owns them.
+  String? _photoPanel;
+
+  /// The last rendered composite preview file + its signature
+  /// (a render only re-runs when the signature changes).
+  String? _photoPreviewPath;
+  String? _photoPreviewKey;
+  bool _photoPreviewBusy = false;
+  Timer? _photoPreviewTimer;
+  int _photoRenderSeq = 0;
+
+  /// Photo export state (Export tab).
+  bool _photoExporting = false;
+  String _photoExportFormat = 'jpg';
+  int _photoExportQuality = 92;
+  String? _photoExportedPath;
+  String? _photoExportError;
+
+  /// Mask painting (Phase 6b): the brush settings and the
+  /// stroke currently being painted on the stage.
+  double _maskBrushSize = 0.15;
+  double _maskBrushSoftness = 0.5;
+  double _maskBrushOpacity = 1.0;
+  bool _maskErase = false;
+  bool _showMask = false;
+  List<double>? _maskStrokePoints;
+
+  /// Double Exposure (Phase 6c): the layer the guided flow is
+  /// blending in.
+  String? _doubleExposureLayerId;
+
+  /// Hold-to-compare (Phase 6f): while true the stage shows
+  /// the bottom image layer's raw photo instead of the stack.
+  bool _photoComparing = false;
+
+  /// Canvas crop (Phase 6d): true while the crop rectangle is
+  /// armed on the stage from the Canvas panel.
+  bool _photoCropArmed = false;
 
   /// Match This Edit (M4 Phase 2): the picked reference, its
   /// measured pattern, and its fitted tempo when one was found.
@@ -11330,6 +11558,17 @@ class _EditorScreenState extends State<EditorScreen> {
       _controller != null &&
       _durationMs > 0;
 
+  /// The tab set the glass bar shows: the photo workspace's
+  /// six tabs for a photo project with a layer document, the
+  /// video editor's six otherwise (Phase 6a).
+  List<EditorTab> get _activeTabs =>
+      (widget.project.isPhoto && _photoDoc != null)
+          ? kPhotoTabs
+          : kEditorTabs;
+
+  /// True while the photo workspace (layer document) is live.
+  bool get _photoMode => widget.project.isPhoto && _photoDoc != null;
+
   /// Seeks the preview to an EDIT-clock position: the position
   /// maps to (clip, source position) — inside the current clip it
   /// is a plain seek; in another clip it swaps the controller to
@@ -13435,6 +13674,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// exists) — then the tab's tools; every other tab is just its
   /// tools.
   List<Widget> _stripTiles() {
+    if (_photoMode) return _photoStripTiles();
     if (_tab == 0) {
       return <Widget>[
         if (!widget.project.isPhoto)
@@ -13769,6 +14009,2029 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  // ------------------------------------------------------------------
+  // Photo Editor (Phase 6): the layer workspace. The document
+  // lives in _photoDoc (mirrored to widget.project.photoDoc on
+  // every commit); the stage preview and the export are the
+  // SAME native composite at different canvas sizes.
+  // ------------------------------------------------------------------
+
+  String _newPhotoLayerId() =>
+      'pl${DateTime.now().microsecondsSinceEpoch}';
+
+  /// The pixel size of an image file, decoded through the
+  /// Flutter image codec (no native probe needed for stills).
+  Future<Size?> _probeImageSize(String path) async {
+    try {
+      final Uint8List bytes = await File(path).readAsBytes();
+      final ui.Codec codec = await ui.instantiateImageCodec(bytes);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      final Size size = Size(
+        frame.image.width.toDouble(),
+        frame.image.height.toDouble(),
+      );
+      frame.image.dispose();
+      codec.dispose();
+      return size;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Builds the one-layer document for a photo project saved
+  /// before the layer editor (see _prepareAndLoad).
+  Future<void> _migratePhotoDoc() async {
+    final String? path = widget.project.sourceVideoPath;
+    if (path == null) return;
+    final Size? size = await _probeImageSize(path);
+    if (!mounted) return;
+    final List<PhotoLayer> layers = <PhotoLayer>[
+      PhotoLayer(
+        id: _newPhotoLayerId(),
+        name: 'Photo',
+        type: 'image',
+        sourcePath: path,
+        sizeA: 1.0,
+      ),
+    ];
+    if (!_grade.isNeutral) {
+      layers.add(PhotoLayer(
+        id: _newPhotoLayerId(),
+        name: 'Adjustment',
+        type: 'adjustment',
+        grade: _grade,
+      ));
+    }
+    setState(() {
+      _photoDoc = PhotoDoc(
+        canvasWidth: (size?.width ?? 1024).round(),
+        canvasHeight: (size?.height ?? 1024).round(),
+        layers: layers,
+      );
+    });
+  }
+
+  PhotoLayer? get _selectedPhotoLayer {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return null;
+    for (final PhotoLayer layer in doc.layers) {
+      if (layer.id == _selectedLayerId) return layer;
+    }
+    return null;
+  }
+
+  int _photoLayerIndex(String id) {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return -1;
+    for (int i = 0; i < doc.layers.length; i++) {
+      if (doc.layers[i].id == id) return i;
+    }
+    return -1;
+  }
+
+  /// Commits the live document: the CURRENT project state is
+  /// pushed as the undo point first (the project still holds
+  /// the pre-edit document at that moment), then the new
+  /// document is mirrored, persisted and re-rendered. Every
+  /// discrete photo edit funnels through here, so one Undo
+  /// reverses one photo edit.
+  void _commitPhotoDoc() {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    _pushHistory();
+    widget.project.photoDoc = doc;
+    widget.store.update(widget.project);
+    _schedulePhotoPreview();
+    if (mounted) setState(() {});
+  }
+
+  /// Replaces one layer (by id) with [next] in the live
+  /// document WITHOUT committing — callers commit (discrete
+  /// edits) or keep mutating (drags, which commit on release).
+  void _setPhotoLayer(PhotoLayer next) {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    final int index = _photoLayerIndex(next.id);
+    if (index < 0) return;
+    final List<PhotoLayer> layers = List<PhotoLayer>.of(doc.layers);
+    layers[index] = next;
+    _photoDoc = doc.copyWith(layers: layers);
+  }
+
+  void _schedulePhotoPreview() {
+    _photoPreviewTimer?.cancel();
+    _photoPreviewTimer = Timer(const Duration(milliseconds: 120), () {
+      _photoPreviewTimer = null;
+      _renderPhotoPreview();
+    });
+  }
+
+  /// Renders the composite preview at <=1024 px on the long
+  /// edge. A signature of the document gates re-renders, and a
+  /// sequence number drops stale results.
+  Future<void> _renderPhotoPreview() async {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null || !mounted) return;
+    final String key = jsonEncode(doc.toJson());
+    if (key == _photoPreviewKey && _photoPreviewPath != null) return;
+    final int seq = ++_photoRenderSeq;
+    final double scale = math.min(
+      1.0,
+      1024.0 / math.max(doc.canvasWidth, doc.canvasHeight),
+    );
+    final int w = math.max(2, (doc.canvasWidth * scale).round());
+    final int h = math.max(2, (doc.canvasHeight * scale).round());
+    setState(() {
+      _photoPreviewBusy = true;
+    });
+    try {
+      final List<PhotoCompositeLayer> spec =
+          await _photoSpecLayers(doc, w, h);
+      final Directory tmp = await getTemporaryDirectory();
+      final String out = '${tmp.path}/vydra_photo_preview_'
+          '${widget.project.id}.png';
+      await compositePhotoNative(
+        canvasWidth: w,
+        canvasHeight: h,
+        backgroundArgb: doc.backgroundArgb,
+        layers: spec,
+        outputPath: out,
+        format: 'png',
+      );
+      if (!mounted || seq != _photoRenderSeq) return;
+      setState(() {
+        _photoPreviewPath = out;
+        _photoPreviewKey = key;
+        _photoPreviewBusy = false;
+      });
+    } catch (_) {
+      if (!mounted || seq != _photoRenderSeq) return;
+      setState(() {
+        _photoPreviewBusy = false;
+      });
+    }
+  }
+
+  /// The compositor spec for [doc] at a [w] x [h] render:
+  /// visible layers bottom-to-top; text and shape layers are
+  /// rasterized to full-canvas PNGs by Dart (fonts live in
+  /// Flutter) with their transform baked in; adjustment layers
+  /// carry their grade LUT; masks ride as rasterized PNGs.
+  Future<List<PhotoCompositeLayer>> _photoSpecLayers(
+    PhotoDoc doc,
+    int w,
+    int h,
+  ) async {
+    final List<PhotoCompositeLayer> spec = <PhotoCompositeLayer>[];
+    for (final PhotoLayer layer in doc.layers) {
+      if (!layer.visible) continue;
+      String? maskPath;
+      if (layer.hasMask) {
+        maskPath = await _rasterizeMaskPng(layer, w, h);
+      }
+      switch (layer.type) {
+        case 'image':
+          if (layer.sourcePath == null) continue;
+          spec.add(PhotoCompositeLayer(
+            kind: 'image',
+            path: layer.sourcePath,
+            opacity: layer.opacity,
+            blendMode: layer.blendMode,
+            maskPath: maskPath,
+            maskInverted: layer.maskInverted,
+            cx: layer.cx,
+            cy: layer.cy,
+            widthFrac: layer.sizeA,
+            rotationDeg: layer.rotationDeg,
+            flipH: layer.flipH,
+            flipV: layer.flipV,
+          ));
+        case 'solid':
+          spec.add(PhotoCompositeLayer(
+            kind: 'solid',
+            colorArgb: layer.colorArgb ?? 0xFF000000,
+            opacity: layer.opacity,
+            blendMode: layer.blendMode,
+            maskPath: maskPath,
+            maskInverted: layer.maskInverted,
+          ));
+        case 'adjustment':
+          final GradeSettings grade = layer.grade ?? const GradeSettings();
+          if (grade.isNeutral) continue;
+          spec.add(PhotoCompositeLayer(
+            kind: 'adjustment',
+            lutCube: buildGradeLut(grade),
+            lutSize: kGradeLutSize,
+          ));
+        case 'text':
+        case 'shape':
+          final String? png = await _rasterizeLayerPng(layer, w, h);
+          if (png == null) continue;
+          spec.add(PhotoCompositeLayer(
+            kind: 'image',
+            path: png,
+            opacity: layer.opacity,
+            blendMode: layer.blendMode,
+            maskPath: maskPath,
+            maskInverted: layer.maskInverted,
+          ));
+      }
+    }
+    return spec;
+  }
+
+  /// Rasterizes a text or shape layer to a full-canvas
+  /// transparent PNG at [w] x [h], transform baked in. Cached
+  /// in the temp dir by a signature of the layer + size.
+  Future<String?> _rasterizeLayerPng(PhotoLayer layer, int w, int h) async {
+    final String sig = '${layer.id}|${layer.type}|${layer.text}|'
+        '${layer.colorArgb}|${layer.bold}|${layer.shapeKind}|'
+        '${layer.sizeA}|${layer.sizeB}|${layer.cx}|${layer.cy}|'
+        '${layer.rotationDeg}|${layer.flipH}|${layer.flipV}|${w}x$h';
+    final Directory tmp = await getTemporaryDirectory();
+    final String path =
+        '${tmp.path}/vydra_layer_${sig.hashCode.abs()}.png';
+    if (await File(path).exists()) return path;
+    final ui.PictureRecorder recorder = ui.PictureRecorder();
+    final Canvas canvas = Canvas(recorder);
+    final double cxPx = layer.cx * w;
+    final double cyPx = layer.cy * h;
+    canvas.translate(cxPx, cyPx);
+    canvas.rotate(layer.rotationDeg * math.pi / 180.0);
+    canvas.scale(layer.flipH ? -1.0 : 1.0, layer.flipV ? -1.0 : 1.0);
+    if (layer.type == 'shape') {
+      final Paint paint = Paint()
+        ..color = Color(layer.colorArgb ?? 0xFFFFFFFF)
+        ..style = PaintingStyle.fill;
+      final Rect rect = Rect.fromCenter(
+        center: Offset.zero,
+        width: layer.sizeA * w,
+        height: layer.sizeB * h,
+      );
+      if (layer.shapeKind == 'ellipse') {
+        canvas.drawOval(rect, paint);
+      } else {
+        canvas.drawRect(rect, paint);
+      }
+    } else {
+      final double fontSize = layer.sizeA * h;
+      final TextPainter painter = TextPainter(
+        text: TextSpan(
+          text: layer.text ?? '',
+          style: TextStyle(
+            color: Color(layer.colorArgb ?? 0xFFFFFFFF),
+            fontSize: fontSize,
+            fontWeight: layer.bold ? FontWeight.bold : FontWeight.normal,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        textAlign: TextAlign.center,
+      )..layout();
+      painter.paint(
+        canvas,
+        Offset(-painter.width / 2, -painter.height / 2),
+      );
+    }
+    final ui.Picture picture = recorder.endRecording();
+    final ui.Image image = await picture.toImage(w, h);
+    final ByteData? data =
+        await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    picture.dispose();
+    if (data == null) return null;
+    await File(path).writeAsBytes(data.buffer.asUint8List(), flush: true);
+    return path;
+  }
+
+  /// Rasterizes a layer's mask strokes to a canvas-sized PNG
+  /// (white paint on transparency; the compositor reads the
+  /// ALPHA as the reveal amount). Erase strokes cut back with
+  /// BlendMode.clear inside a saveLayer. Cached by signature.
+  Future<String?> _rasterizeMaskPng(PhotoLayer layer, int w, int h) async {
+    final String sig = '${layer.id}|mask|'
+        '${layer.maskStrokes.map((PhotoMaskStroke s) => '${s.erase}:${s.size}:${s.softness}:${s.opacity}:${s.points.length}:${s.points.isEmpty ? 0 : s.points.last}').join(';')}'
+        '|${w}x$h';
+    final Directory tmp = await getTemporaryDirectory();
+    final String path =
+        '${tmp.path}/vydra_mask_${sig.hashCode.abs()}.png';
+    if (await File(path).exists()) return path;
+    final ui.PictureRecorder recorder = ui.PictureRecorder();
+    final Canvas canvas = Canvas(recorder);
+    canvas.saveLayer(
+      Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+      Paint(),
+    );
+    for (final PhotoMaskStroke stroke in layer.maskStrokes) {
+      if (stroke.points.length < 2) continue;
+      final Paint paint = Paint()
+        ..color = stroke.erase
+            ? const Color(0xFF000000)
+            : Color.fromRGBO(255, 255, 255, stroke.opacity)
+        ..blendMode = stroke.erase ? BlendMode.clear : BlendMode.srcOver
+        ..strokeWidth = stroke.size * w
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+      if (stroke.softness > 0.02) {
+        paint.maskFilter = MaskFilter.blur(
+          BlurStyle.normal,
+          stroke.softness * stroke.size * w * 0.5,
+        );
+      }
+      final Path path2 = Path();
+      path2.moveTo(stroke.points[0] * w, stroke.points[1] * h);
+      for (int i = 2; i + 1 < stroke.points.length; i += 2) {
+        path2.lineTo(stroke.points[i] * w, stroke.points[i + 1] * h);
+      }
+      canvas.drawPath(path2, paint);
+      if (stroke.points.length == 2) {
+        // A lone tap paints a dot.
+        canvas.drawCircle(
+          Offset(stroke.points[0] * w, stroke.points[1] * h),
+          stroke.size * w / 2,
+          paint..style = PaintingStyle.fill,
+        );
+      }
+    }
+    canvas.restore();
+    final ui.Picture picture = recorder.endRecording();
+    final ui.Image image = await picture.toImage(w, h);
+    final ByteData? data =
+        await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    picture.dispose();
+    if (data == null) return null;
+    await File(path).writeAsBytes(data.buffer.asUint8List(), flush: true);
+    return path;
+  }
+
+  // ---------------------------------------------------------------
+  // Photo stage: the composite, the selected layer's frame, and
+  // the transform gestures (drag moves, pinch scales + rotates).
+  // ---------------------------------------------------------------
+
+  /// The displayed canvas rectangle inside a stage box of
+  /// [box] size: the canvas aspect, contain-fitted and centred.
+  Rect _photoCanvasRect(Size box) {
+    final PhotoDoc doc = _photoDoc!;
+    final double aspect = doc.aspect;
+    double cw = box.width;
+    double ch = cw / aspect;
+    if (ch > box.height) {
+      ch = box.height;
+      cw = ch * aspect;
+    }
+    return Rect.fromLTWH(
+      (box.width - cw) / 2,
+      (box.height - ch) / 2,
+      cw,
+      ch,
+    );
+  }
+
+  /// The selected layer's on-canvas bounds (canvas fractions):
+  /// centre + size per type, as an axis-aligned rect — the
+  /// frame the stage draws (rotation shows in the composite).
+  Rect _photoLayerBounds(PhotoLayer layer, PhotoDoc doc) {
+    double lw;
+    double lh;
+    switch (layer.type) {
+      case 'image':
+        lw = layer.sizeA;
+        lh = lw;
+        final String? src = layer.sourcePath;
+        if (src != null) {
+          final Size? size = _photoImageSizes[src];
+          if (size != null && size.width > 0) {
+            lh = lw * (size.height / size.width) / doc.aspect;
+          }
+        }
+      case 'text':
+        lw = layer.sizeA * 3.0;
+        lh = layer.sizeA;
+      case 'shape':
+        lw = layer.sizeA;
+        lh = layer.sizeB;
+      default:
+        lw = 1.0;
+        lh = 1.0;
+    }
+    return Rect.fromCenter(
+      center: Offset(layer.cx, layer.cy),
+      width: lw,
+      height: lh,
+    );
+  }
+
+  /// Decoded sizes of layer images, learned as layers are added
+  /// (the stage frame's aspect for image layers).
+  final Map<String, Size> _photoImageSizes = <String, Size>{};
+
+  Future<void> _learnPhotoImageSize(String path) async {
+    if (_photoImageSizes.containsKey(path)) return;
+    final Size? size = await _probeImageSize(path);
+    if (size != null && mounted) {
+      setState(() {
+        _photoImageSizes[path] = size;
+      });
+    }
+  }
+
+  Widget _buildPhotoDocStage() {
+    final PhotoDoc doc = _photoDoc!;
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    final bool transformable = selected != null &&
+        !selected.locked &&
+        selected.visible &&
+        (selected.type == 'image' ||
+            selected.type == 'text' ||
+            selected.type == 'shape');
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final Size box = Size(constraints.maxWidth, constraints.maxHeight);
+        final Rect rect = _photoCanvasRect(box);
+        return Stack(
+          children: <Widget>[
+            Positioned.fromRect(
+              rect: rect,
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  // Checkerboard behind transparency.
+                  const CustomPaint(painter: _CheckerboardPainter()),
+                  if (_photoPreviewPath != null)
+                    Image.file(
+                      File(_photoPreviewPath!),
+                      fit: BoxFit.fill,
+                      gaplessPlayback: true,
+                      errorBuilder: (BuildContext context, Object error,
+                          StackTrace? stackTrace) {
+                        return const SizedBox.shrink();
+                      },
+                    ),
+                  if (_photoPreviewBusy && _photoPreviewPath == null)
+                    const Center(
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ),
+                  if (selected != null && selected.visible)
+                    Positioned.fill(
+                      child: CustomPaint(
+                        painter: _LayerFramePainter(
+                          bounds: _photoLayerBounds(selected, doc),
+                          rotationDeg: selected.rotationDeg,
+                        ),
+                      ),
+                    ),
+                  if (transformable)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onScaleStart: _photoScaleStart,
+                        onScaleUpdate: (ScaleUpdateDetails details) =>
+                            _photoScaleUpdate(details, rect.size),
+                        onScaleEnd: _photoScaleEnd,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (_photoPreviewBusy && _photoPreviewPath != null)
+              const Positioned(
+                right: 10,
+                top: 10,
+                child: SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  // The transform gesture session: the layer's transform when
+  // the gesture began; updates rewrite the live document (the
+  // frame follows at once, the composite re-renders throttled),
+  // and the release commits ONE history entry.
+  PhotoLayer? _photoDragBase;
+  Offset _photoDragStartFocal = Offset.zero;
+
+  void _photoScaleStart(ScaleStartDetails details) {
+    _photoDragBase = _selectedPhotoLayer;
+    _photoDragStartFocal = details.localFocalPoint;
+  }
+
+  void _photoScaleUpdate(ScaleUpdateDetails details, Size canvasPx) {
+    final PhotoLayer? base = _photoDragBase;
+    if (base == null || canvasPx.width <= 0) return;
+    final Offset delta = details.localFocalPoint - _photoDragStartFocal;
+    PhotoLayer next = base.copyWith(
+      cx: (base.cx + delta.dx / canvasPx.width).clamp(0.0, 1.0).toDouble(),
+      cy: (base.cy + delta.dy / canvasPx.height).clamp(0.0, 1.0).toDouble(),
+    );
+    if (details.scale != 1.0) {
+      if (base.type == 'shape') {
+        next = next.copyWith(
+          sizeA: (base.sizeA * details.scale).clamp(0.02, 2.0).toDouble(),
+          sizeB: (base.sizeB * details.scale).clamp(0.02, 2.0).toDouble(),
+        );
+      } else {
+        next = next.copyWith(
+          sizeA: (base.sizeA * details.scale).clamp(0.02, 2.0).toDouble(),
+        );
+      }
+    }
+    if (details.rotation != 0.0) {
+      next = next.copyWith(
+        rotationDeg: base.rotationDeg + details.rotation * 180.0 / math.pi,
+      );
+    }
+    setState(() {
+      _setPhotoLayer(next);
+    });
+    _schedulePhotoPreview();
+  }
+
+  void _photoScaleEnd(ScaleEndDetails details) {
+    if (_photoDragBase == null) return;
+    _photoDragBase = null;
+    _commitPhotoDoc();
+  }
+
+  // ---------------------------------------------------------------
+  // Photo strip + panels.
+  // ---------------------------------------------------------------
+
+  void _togglePhotoPanel(String panel) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _photoPanel = _photoPanel == panel ? null : panel;
+    });
+  }
+
+  List<Widget> _photoStripTiles() {
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    switch (_tab) {
+      case 0:
+        return <Widget>[
+          _DockTile(
+            icon: Icons.layers,
+            label: 'Layers',
+            selected: _photoPanel == 'layers',
+            onTap: () => _togglePhotoPanel('layers'),
+          ),
+          _DockTile(
+            icon: Icons.add_photo_alternate_outlined,
+            label: 'Add Photo',
+            onTap: _photoAddPhotoLayer,
+          ),
+          _DockTile(
+            icon: Icons.text_fields,
+            label: 'Add Text',
+            onTap: _photoAddTextLayer,
+          ),
+          _DockTile(
+            icon: Icons.shape_line_outlined,
+            label: 'Add Shape',
+            onTap: _photoAddShapeLayer,
+          ),
+          _DockTile(
+            icon: Icons.format_color_fill,
+            label: 'Add Solid',
+            onTap: _photoAddSolidLayer,
+          ),
+        ];
+      case 1:
+        return <Widget>[
+          _DockTile(
+            icon: Icons.tune,
+            label: 'Add Adjustment',
+            onTap: _photoAddAdjustmentLayer,
+          ),
+          _DockTile(
+            icon: Icons.opacity,
+            label: 'Layer Blend',
+            selected: _photoPanel == 'adjust',
+            onTap: selected == null
+                ? null
+                : () => _togglePhotoPanel('adjust'),
+          ),
+        ];
+      case 2:
+        // The mask brush lands in Phase 6b, the next sub-push;
+        // until then this tab's strip is empty rather than
+        // carrying a tile that cannot work yet.
+        return const <Widget>[];
+      case 3:
+        return <Widget>[
+          _DockTile(
+            icon: Icons.text_fields,
+            label: 'Add Text',
+            onTap: _photoAddTextLayer,
+          ),
+          _DockTile(
+            icon: Icons.edit,
+            label: 'Edit Text',
+            selected: _photoPanel == 'text',
+            onTap: selected?.type == 'text'
+                ? () => _togglePhotoPanel('text')
+                : null,
+          ),
+        ];
+      case 4:
+        return <Widget>[
+          _DockTile(
+            icon: Icons.aspect_ratio,
+            label: 'Canvas',
+            selected: _photoPanel == 'canvas',
+            onTap: () => _togglePhotoPanel('canvas'),
+          ),
+        ];
+      default:
+        return const <Widget>[];
+    }
+  }
+
+  Widget _buildPhotoPanel() {
+    switch (_photoPanel) {
+      case 'layers':
+        return _buildLayersPanel();
+      case 'adjust':
+        return _buildPhotoAdjustPanel();
+      case 'text':
+        return _buildPhotoTextPanel();
+      case 'canvas':
+        return _buildPhotoCanvasPanel();
+      default:
+        return const SizedBox.shrink();
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // Layer creation.
+  // ---------------------------------------------------------------
+
+  void _insertPhotoLayer(PhotoLayer layer, {bool select = true}) {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    setState(() {
+      _photoDoc = doc.copyWith(
+        layers: <PhotoLayer>[...doc.layers, layer],
+      );
+      if (select) _selectedLayerId = layer.id;
+    });
+    _commitPhotoDoc();
+  }
+
+  Future<void> _photoAddPhotoLayer() async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+    });
+    try {
+      final XFile? picked = await _picker.pickImage(
+        source: ImageSource.gallery,
+      );
+      if (picked == null) return;
+      final String path = await _copyIntoMediaDir(picked.path);
+      final Size? size = await _probeImageSize(path);
+      if (size != null) _photoImageSizes[path] = size;
+      final PhotoDoc? doc = _photoDoc;
+      if (doc == null) return;
+      // Fit inside the canvas: the width that makes the photo
+      // cover the smaller dimension, capped at full width.
+      double widthFrac = 1.0;
+      if (size != null && size.width > 0) {
+        final double imgAspect = size.width / size.height;
+        if (imgAspect < doc.aspect) {
+          widthFrac = (doc.aspect / imgAspect).clamp(0.1, 1.0).toDouble();
+        }
+      }
+      _insertPhotoLayer(PhotoLayer(
+        id: _newPhotoLayerId(),
+        name: 'Photo ${doc.layers.where((PhotoLayer l) => l.type == 'image').length + 1}',
+        type: 'image',
+        sourcePath: path,
+        sizeA: widthFrac,
+      ));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _photoAddTextLayer() async {
+    final String? content = await _photoTextDialog(
+      title: 'Add text layer',
+      initial: '',
+    );
+    if (content == null || content.trim().isEmpty) return;
+    _insertPhotoLayer(PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: content.trim().length > 14
+          ? '${content.trim().substring(0, 14)}…'
+          : content.trim(),
+      type: 'text',
+      text: content.trim(),
+      colorArgb: 0xFFFFFFFF,
+      sizeA: 0.09,
+    ));
+    setState(() {
+      _tab = 3;
+      _photoPanel = 'text';
+    });
+  }
+
+  Future<void> _photoAddShapeLayer() async {
+    final String? kind = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) {
+        return SimpleDialog(
+          title: const Text('Add shape'),
+          children: <Widget>[
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop('rect'),
+              child: const Row(
+                children: <Widget>[
+                  Icon(Icons.rectangle_outlined, size: 20),
+                  SizedBox(width: 10),
+                  Text('Rectangle'),
+                ],
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop('ellipse'),
+              child: const Row(
+                children: <Widget>[
+                  Icon(Icons.circle_outlined, size: 20),
+                  SizedBox(width: 10),
+                  Text('Ellipse'),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    if (kind == null) return;
+    _insertPhotoLayer(PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: kind == 'ellipse' ? 'Ellipse' : 'Rectangle',
+      type: 'shape',
+      shapeKind: kind,
+      colorArgb: 0xFFFFFFFF,
+      sizeA: 0.4,
+      sizeB: 0.3,
+    ));
+  }
+
+  Future<void> _photoAddSolidLayer() async {
+    final int? color = await _photoColorDialog(
+      title: 'Solid colour',
+      initial: 0xFF3366CC,
+    );
+    if (color == null) return;
+    _insertPhotoLayer(PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: 'Solid',
+      type: 'solid',
+      colorArgb: color,
+    ));
+  }
+
+  void _photoAddAdjustmentLayer() {
+    _insertPhotoLayer(PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: 'Adjustment',
+      type: 'adjustment',
+      grade: const GradeSettings(),
+    ));
+    setState(() {
+      _tab = 1;
+      _photoPanel = 'adjust';
+    });
+  }
+
+  /// A text prompt dialog in the app's dialog style.
+  Future<String?> _photoTextDialog({
+    required String title,
+    required String initial,
+  }) {
+    final TextEditingController controller =
+        TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            maxLines: 2,
+            decoration: const InputDecoration(
+              hintText: 'Type the text',
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () =>
+                  Navigator.of(context).pop(controller.text),
+              child: const Text('Done'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// A small colour picker: a swatch grid plus the layer's
+  /// current colour. Returns the ARGB int or null.
+  Future<int?> _photoColorDialog({
+    required String title,
+    required int initial,
+  }) {
+    const List<int> palette = <int>[
+      0xFFFFFFFF, 0xFF000000, 0xFFF44336, 0xFFFF9800, 0xFFFFEB3B,
+      0xFF4CAF50, 0xFF2196F3, 0xFF9C27B0, 0xFFFF4081, 0xFF795548,
+      0xFF607D8B, 0xFF3366CC, 0xFF00BCD4, 0xFF8BC34A, 0xFFFFC107,
+      0xFF9E9E9E,
+    ];
+    return showDialog<int>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: Text(title),
+          content: Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: <Widget>[
+              for (final int color in palette)
+                GestureDetector(
+                  onTap: () => Navigator.of(context).pop(color),
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: Color(color),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: color == initial
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                        width: color == initial ? 2 : 1,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // Layers panel.
+  // ---------------------------------------------------------------
+
+  Widget _buildLayersPanel() {
+    final PhotoDoc doc = _photoDoc!;
+    final List<PhotoLayer> topFirst =
+        doc.layers.reversed.toList();
+    return _aiCardShell(
+      title: 'Layers',
+      icon: Icons.layers,
+      children: <Widget>[
+        const Text(
+          'Top of the list paints in front. Drag to reorder; '
+          'tap a layer to select it, then drag it on the canvas '
+          'or pinch to size it.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (topFirst.isEmpty)
+          const Text(
+            'No layers yet — add a photo to start.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          )
+        else
+          ReorderableListView(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            buildDefaultDragHandles: false,
+            onReorder: (int oldIndex, int newIndex) {
+              // Indices are in top-first space; convert to the
+              // stored bottom-first order.
+              final List<PhotoLayer> list =
+                  List<PhotoLayer>.of(topFirst);
+              final PhotoLayer moved = list.removeAt(oldIndex);
+              if (newIndex > oldIndex) newIndex -= 1;
+              list.insert(newIndex, moved);
+              setState(() {
+                _photoDoc = doc.copyWith(layers: list.reversed.toList());
+              });
+              _commitPhotoDoc();
+            },
+            children: <Widget>[
+              for (int i = 0; i < topFirst.length; i++)
+                _buildLayerRow(topFirst[i], i),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _buildLayerRow(PhotoLayer layer, int topIndex) {
+    final bool selected = layer.id == _selectedLayerId;
+    return Container(
+      key: ValueKey<String>(layer.id),
+      margin: const EdgeInsets.only(bottom: 6),
+      decoration: BoxDecoration(
+        color: selected
+            ? VydraColors.glassSelected
+            : VydraColors.surfaceFrosted,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: selected ? VydraColors.silver : VydraColors.border,
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          ReorderableDragStartListener(
+            index: topIndex,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+              child: Icon(
+                Icons.drag_handle,
+                size: 18,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+          ),
+          _layerThumb(layer),
+          const SizedBox(width: 8),
+          Expanded(
+            child: GestureDetector(
+              onTap: () {
+                setState(() {
+                  _selectedLayerId = layer.id;
+                });
+                if (layer.type == 'image' && layer.sourcePath != null) {
+                  _learnPhotoImageSize(layer.sourcePath!);
+                }
+              },
+              onDoubleTap: () => _renamePhotoLayer(layer),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    layer.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight:
+                          selected ? FontWeight.w600 : FontWeight.w500,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    '${_photoLayerTypeLabel(layer)} · '
+                    '${(layer.opacity * 100).round()}%'
+                    '${layer.blendMode != 'normal' ? ' · ${photoBlendLabel(layer.blendMode)}' : ''}'
+                    '${layer.hasMask ? ' · mask' : ''}',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: VydraColors.textTertiary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          IconButton(
+            icon: Icon(
+              layer.visible
+                  ? Icons.visibility_outlined
+                  : Icons.visibility_off_outlined,
+              size: 19,
+            ),
+            color: VydraColors.textSecondary,
+            tooltip: layer.visible ? 'Hide layer' : 'Show layer',
+            onPressed: () {
+              setState(() {
+                _setPhotoLayer(layer.copyWith(visible: !layer.visible));
+              });
+              _commitPhotoDoc();
+            },
+          ),
+          IconButton(
+            icon: Icon(
+              layer.locked ? Icons.lock_outline : Icons.lock_open_outlined,
+              size: 18,
+            ),
+            color: layer.locked
+                ? VydraColors.silver
+                : VydraColors.textSecondary,
+            tooltip: layer.locked ? 'Unlock layer' : 'Lock layer',
+            onPressed: () {
+              setState(() {
+                _setPhotoLayer(layer.copyWith(locked: !layer.locked));
+              });
+              _commitPhotoDoc();
+            },
+          ),
+          PopupMenuButton<String>(
+            icon: const Icon(
+              Icons.more_vert,
+              size: 19,
+              color: VydraColors.textSecondary,
+            ),
+            onSelected: (String action) =>
+                _photoLayerAction(layer, action),
+            itemBuilder: (BuildContext context) =>
+                <PopupMenuEntry<String>>[
+              const PopupMenuItem<String>(
+                value: 'rename',
+                child: Text('Rename'),
+              ),
+              if (layer.type == 'image')
+                const PopupMenuItem<String>(
+                  value: 'replace',
+                  child: Text('Replace image…'),
+                ),
+              const PopupMenuItem<String>(
+                value: 'duplicate',
+                child: Text('Duplicate'),
+              ),
+              const PopupMenuItem<String>(
+                value: 'flipH',
+                child: Text('Flip horizontal'),
+              ),
+              const PopupMenuItem<String>(
+                value: 'flipV',
+                child: Text('Flip vertical'),
+              ),
+              const PopupMenuItem<String>(
+                value: 'delete',
+                child: Text('Delete layer'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _photoLayerTypeLabel(PhotoLayer layer) {
+    switch (layer.type) {
+      case 'image':
+        return 'Photo';
+      case 'text':
+        return 'Text';
+      case 'shape':
+        return layer.shapeKind == 'ellipse' ? 'Ellipse' : 'Rectangle';
+      case 'solid':
+        return 'Solid';
+      case 'adjustment':
+        return 'Adjustment';
+      default:
+        return layer.type;
+    }
+  }
+
+  Widget _layerThumb(PhotoLayer layer) {
+    const double size = 40;
+    Widget inner;
+    switch (layer.type) {
+      case 'image':
+        inner = layer.sourcePath == null
+            ? const Icon(Icons.image_outlined, size: 20)
+            : Image.file(
+                File(layer.sourcePath!),
+                fit: BoxFit.cover,
+                errorBuilder: (BuildContext context, Object error,
+                    StackTrace? stackTrace) {
+                  return const Icon(Icons.broken_image_outlined, size: 20);
+                },
+              );
+      case 'text':
+        inner = Center(
+          child: Text(
+            'T',
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight:
+                  layer.bold ? FontWeight.bold : FontWeight.normal,
+              color: Color(layer.colorArgb ?? 0xFFFFFFFF),
+            ),
+          ),
+        );
+      case 'shape':
+        inner = Center(
+          child: Container(
+            width: 22,
+            height: 16,
+            decoration: BoxDecoration(
+              color: Color(layer.colorArgb ?? 0xFFFFFFFF),
+              borderRadius: layer.shapeKind == 'ellipse'
+                  ? BorderRadius.circular(10)
+                  : BorderRadius.circular(2),
+            ),
+          ),
+        );
+      case 'solid':
+        inner = Container(color: Color(layer.colorArgb ?? 0xFF000000));
+      case 'adjustment':
+        inner = const Center(
+          child: Icon(Icons.tune, size: 20, color: VydraColors.silver),
+        );
+      default:
+        inner = const Icon(Icons.layers, size: 20);
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: SizedBox(width: size, height: size, child: inner),
+    );
+  }
+
+  Future<void> _renamePhotoLayer(PhotoLayer layer) async {
+    final String? name = await _photoTextDialog(
+      title: 'Rename layer',
+      initial: layer.name,
+    );
+    if (name == null || name.trim().isEmpty) return;
+    setState(() {
+      _setPhotoLayer(layer.copyWith(name: name.trim()));
+    });
+    _commitPhotoDoc();
+  }
+
+  Future<void> _photoLayerAction(PhotoLayer layer, String action) async {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    switch (action) {
+      case 'rename':
+        await _renamePhotoLayer(layer);
+      case 'replace':
+        await _replacePhotoLayerImage(layer);
+      case 'duplicate':
+        final PhotoLayer copy = PhotoLayer(
+          id: _newPhotoLayerId(),
+          name: '${layer.name} copy',
+          type: layer.type,
+          visible: layer.visible,
+          locked: false,
+          opacity: layer.opacity,
+          blendMode: layer.blendMode,
+          cx: (layer.cx + 0.03).clamp(0.0, 1.0).toDouble(),
+          cy: (layer.cy + 0.03).clamp(0.0, 1.0).toDouble(),
+          rotationDeg: layer.rotationDeg,
+          flipH: layer.flipH,
+          flipV: layer.flipV,
+          sizeA: layer.sizeA,
+          sizeB: layer.sizeB,
+          sourcePath: layer.sourcePath,
+          text: layer.text,
+          colorArgb: layer.colorArgb,
+          bold: layer.bold,
+          shapeKind: layer.shapeKind,
+          grade: layer.grade,
+          maskStrokes: layer.maskStrokes,
+          maskInverted: layer.maskInverted,
+        );
+        final int index = _photoLayerIndex(layer.id);
+        setState(() {
+          final List<PhotoLayer> layers = List<PhotoLayer>.of(doc.layers);
+          layers.insert(index + 1, copy);
+          _photoDoc = doc.copyWith(layers: layers);
+          _selectedLayerId = copy.id;
+        });
+        _commitPhotoDoc();
+      case 'flipH':
+        setState(() {
+          _setPhotoLayer(layer.copyWith(flipH: !layer.flipH));
+        });
+        _commitPhotoDoc();
+      case 'flipV':
+        setState(() {
+          _setPhotoLayer(layer.copyWith(flipV: !layer.flipV));
+        });
+        _commitPhotoDoc();
+      case 'delete':
+        setState(() {
+          final List<PhotoLayer> layers = List<PhotoLayer>.of(doc.layers)
+            ..removeWhere((PhotoLayer l) => l.id == layer.id);
+          _photoDoc = doc.copyWith(layers: layers);
+          if (_selectedLayerId == layer.id) {
+            _selectedLayerId =
+                layers.isEmpty ? null : layers.last.id;
+          }
+        });
+        _commitPhotoDoc();
+    }
+  }
+
+  /// Replace-image (Phase 6f extra, shipped with the layer
+  /// system): swap an image layer's photo, keeping its
+  /// transform, blend and mask.
+  Future<void> _replacePhotoLayerImage(PhotoLayer layer) async {
+    final XFile? picked = await _picker.pickImage(
+      source: ImageSource.gallery,
+    );
+    if (picked == null) return;
+    final String path = await _copyIntoMediaDir(picked.path);
+    final Size? size = await _probeImageSize(path);
+    if (size != null) _photoImageSizes[path] = size;
+    setState(() {
+      _setPhotoLayer(layer.copyWith(sourcePath: path));
+    });
+    _commitPhotoDoc();
+  }
+
+  // ---------------------------------------------------------------
+  // Adjust panel: per-layer opacity + blend, and the selected
+  // adjustment layer's grade sliders.
+  // ---------------------------------------------------------------
+
+  Widget _photoSliderRow(
+    String label,
+    double value,
+    double min,
+    double max,
+    String valueText,
+    ValueChanged<double> onChanged, {
+    ValueChanged<double>? onChangeEnd,
+  }) {
+    return Row(
+      children: <Widget>[
+        SizedBox(
+          width: 92,
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max).toDouble(),
+            min: min,
+            max: max,
+            onChanged: onChanged,
+            onChangeEnd: onChangeEnd,
+          ),
+        ),
+        SizedBox(
+          width: 52,
+          child: Text(
+            valueText,
+            textAlign: TextAlign.right,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textPrimary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPhotoAdjustPanel() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (layer == null) {
+      return _aiCardShell(
+        title: 'Adjust',
+        icon: Icons.tune,
+        children: const <Widget>[
+          Text(
+            'Select a layer first (Layers tab).',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+    return _aiCardShell(
+      title: 'Adjust — ${layer.name}',
+      icon: Icons.tune,
+      children: <Widget>[
+        if (layer.type == 'adjustment') ...<Widget>[
+          const Text(
+            'An adjustment layer grades everything BELOW it in '
+            'the stack, at its position — layers above it are '
+            'not affected.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          ..._adjustmentSliders(layer),
+        ] else ...<Widget>[
+          _photoSliderRow(
+            'Opacity',
+            layer.opacity * 100,
+            0,
+            100,
+            '${(layer.opacity * 100).round()}%',
+            (double v) {
+              setState(() {
+                _setPhotoLayer(layer.copyWith(opacity: v / 100));
+              });
+              _schedulePhotoPreview();
+            },
+            onChangeEnd: (_) => _commitPhotoDoc(),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Blend mode',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              for (final String mode in kPhotoBlendModes)
+                GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      _setPhotoLayer(layer.copyWith(blendMode: mode));
+                    });
+                    _commitPhotoDoc();
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: layer.blendMode == mode
+                          ? VydraColors.glassSelected
+                          : VydraColors.surfaceFrosted,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: layer.blendMode == mode
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                      ),
+                    ),
+                    child: Text(
+                      photoBlendLabel(mode),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: layer.blendMode == mode
+                            ? VydraColors.silver
+                            : VydraColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Blend modes mix this layer with everything below '
+            'it. Add an adjustment layer to grade the stack.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// The 12 LUT-backed grade sliders of an adjustment layer —
+  /// the same controls the video Color Studio exposes, scoped
+  /// to the layer's stack position.
+  List<Widget> _adjustmentSliders(PhotoLayer layer) {
+    final GradeSettings grade = layer.grade ?? const GradeSettings();
+    Widget slider(
+      String label,
+      int value,
+      GradeSettings Function(GradeSettings g, int v) apply,
+    ) {
+      return _photoSliderRow(
+        label,
+        value.toDouble(),
+        -100,
+        100,
+        '$value',
+        (double v) {
+          setState(() {
+            _setPhotoLayer(
+              layer.copyWith(grade: apply(grade, v.round())),
+            );
+          });
+          _schedulePhotoPreview();
+        },
+        onChangeEnd: (_) => _commitPhotoDoc(),
+      );
+    }
+
+    return <Widget>[
+      slider('Exposure', grade.exposure,
+          (GradeSettings g, int v) => g.copyWith(exposure: v)),
+      slider('Contrast', grade.contrast,
+          (GradeSettings g, int v) => g.copyWith(contrast: v)),
+      slider('Saturation', grade.saturation,
+          (GradeSettings g, int v) => g.copyWith(saturation: v)),
+      slider('Temperature', grade.temperature,
+          (GradeSettings g, int v) => g.copyWith(temperature: v)),
+      slider('Tint', grade.tint,
+          (GradeSettings g, int v) => g.copyWith(tint: v)),
+      slider('Highlights', grade.highlights,
+          (GradeSettings g, int v) => g.copyWith(highlights: v)),
+      slider('Shadows', grade.shadows,
+          (GradeSettings g, int v) => g.copyWith(shadows: v)),
+      slider('Whites', grade.whites,
+          (GradeSettings g, int v) => g.copyWith(whites: v)),
+      slider('Blacks', grade.blacks,
+          (GradeSettings g, int v) => g.copyWith(blacks: v)),
+      slider('Vibrance', grade.vibrance,
+          (GradeSettings g, int v) => g.copyWith(vibrance: v)),
+      slider('Brilliance', grade.brilliance,
+          (GradeSettings g, int v) => g.copyWith(brilliance: v)),
+      slider('Fade', grade.fade,
+          (GradeSettings g, int v) => g.copyWith(fade: v)),
+    ];
+  }
+
+  // ---------------------------------------------------------------
+  // Text panel: edit the selected text layer.
+  // ---------------------------------------------------------------
+
+  Widget _buildPhotoTextPanel() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (layer == null || layer.type != 'text') {
+      return _aiCardShell(
+        title: 'Text',
+        icon: Icons.text_fields,
+        children: const <Widget>[
+          Text(
+            'Select a text layer to edit it, or use Add Text.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+    return _aiCardShell(
+      title: 'Text — ${layer.name}',
+      icon: Icons.text_fields,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                layer.text ?? '',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 14,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () async {
+                final String? content = await _photoTextDialog(
+                  title: 'Edit text',
+                  initial: layer.text ?? '',
+                );
+                if (content == null || content.trim().isEmpty) return;
+                setState(() {
+                  _setPhotoLayer(layer.copyWith(text: content.trim()));
+                });
+                _commitPhotoDoc();
+              },
+              child: const Text('Edit'),
+            ),
+          ],
+        ),
+        _photoSliderRow(
+          'Size',
+          layer.sizeA * 100,
+          3,
+          40,
+          '${(layer.sizeA * 100).round()}%',
+          (double v) {
+            setState(() {
+              _setPhotoLayer(layer.copyWith(sizeA: v / 100));
+            });
+            _schedulePhotoPreview();
+          },
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        Row(
+          children: <Widget>[
+            const Text(
+              'Colour',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            const SizedBox(width: 12),
+            GestureDetector(
+              onTap: () async {
+                final int? color = await _photoColorDialog(
+                  title: 'Text colour',
+                  initial: layer.colorArgb ?? 0xFFFFFFFF,
+                );
+                if (color == null) return;
+                setState(() {
+                  _setPhotoLayer(layer.copyWith(colorArgb: color));
+                });
+                _commitPhotoDoc();
+              },
+              child: Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: Color(layer.colorArgb ?? 0xFFFFFFFF),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: VydraColors.border),
+                ),
+              ),
+            ),
+            const Spacer(),
+            const Text(
+              'Bold',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            Switch(
+              value: layer.bold,
+              onChanged: (bool v) {
+                setState(() {
+                  _setPhotoLayer(layer.copyWith(bold: v));
+                });
+                _commitPhotoDoc();
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // Photo export (the composite at full canvas resolution).
+  // ---------------------------------------------------------------
+
+  Widget _buildPhotoExportCard() {
+    final PhotoDoc doc = _photoDoc!;
+    return _aiCardShell(
+      title: 'Export photo',
+      icon: Icons.ios_share,
+      children: <Widget>[
+        Text(
+          'Renders the layer stack at the full canvas size '
+          '(${doc.canvasWidth} × ${doc.canvasHeight}). The '
+          'preview you see is this same render, smaller.',
+          style: const TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            const Text(
+              'Format',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            const SizedBox(width: 12),
+            for (final String format in <String>['jpg', 'png'])
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      _photoExportFormat = format;
+                    });
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _photoExportFormat == format
+                          ? VydraColors.glassSelected
+                          : VydraColors.surfaceFrosted,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: _photoExportFormat == format
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                      ),
+                    ),
+                    child: Text(
+                      format.toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: _photoExportFormat == format
+                            ? VydraColors.silver
+                            : VydraColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (_photoExportFormat == 'png')
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              'PNG keeps a transparent canvas where no layer '
+              'covers it. JPG flattens transparency onto white.',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+          ),
+        if (_photoExportFormat == 'jpg')
+          _photoSliderRow(
+            'Quality',
+            _photoExportQuality.toDouble(),
+            50,
+            100,
+            '$_photoExportQuality',
+            (double v) {
+              setState(() {
+                _photoExportQuality = v.round();
+              });
+            },
+          ),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: SilverFilledButton.icon(
+            onPressed: _photoExporting ? null : _exportPhotoComposite,
+            icon: _photoExporting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.ios_share, size: 18),
+            label: Text(_photoExporting ? 'Rendering…' : 'Export photo'),
+          ),
+        ),
+        if (_photoExportError != null) ...<Widget>[
+          const SizedBox(height: 8),
+          Text(
+            _photoExportError!,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.error,
+            ),
+          ),
+        ],
+        if (_photoExportedPath != null) ...<Widget>[
+          const SizedBox(height: 10),
+          Text(
+            'Saved to ${_photoExportedPath!}',
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: GlassButton.icon(
+                  onPressed: () async {
+                    try {
+                      await MobileVideoPublisher()
+                          .publishToGallery(_photoExportedPath!);
+                      if (mounted) {
+                        _showSnack(context, 'Saved to your gallery');
+                      }
+                    } catch (e) {
+                      if (mounted) {
+                        _showSnack(context, 'Gallery save failed: $e');
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.photo_library_outlined, size: 16),
+                  label: const Text('Save to gallery'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: GlassButton.icon(
+                  onPressed: () async {
+                    try {
+                      await MobileVideoPublisher()
+                          .shareFile(_photoExportedPath!);
+                    } catch (e) {
+                      if (mounted) {
+                        _showSnack(context, 'Share failed: $e');
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.share_outlined, size: 16),
+                  label: const Text('Share'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _exportPhotoComposite() async {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null || _photoExporting) return;
+    setState(() {
+      _photoExporting = true;
+      _photoExportError = null;
+    });
+    try {
+      final List<PhotoCompositeLayer> spec =
+          await _photoSpecLayers(doc, doc.canvasWidth, doc.canvasHeight);
+      final Directory docs = await getApplicationDocumentsDirectory();
+      final Directory exportsDir = Directory('${docs.path}/exports');
+      await exportsDir.create(recursive: true);
+      final String out = '${exportsDir.path}/${widget.project.id}_'
+          '${DateTime.now().millisecondsSinceEpoch}.${_photoExportFormat}';
+      await compositePhotoNative(
+        canvasWidth: doc.canvasWidth,
+        canvasHeight: doc.canvasHeight,
+        backgroundArgb: doc.backgroundArgb,
+        layers: spec,
+        outputPath: out,
+        format: _photoExportFormat,
+        quality: _photoExportQuality,
+      );
+      if (!mounted) return;
+      setState(() {
+        _photoExportedPath = out;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _photoExportError = 'Export failed: $e';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _photoExporting = false;
+        });
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // Canvas panel (Phase 6a scope: size + background; crop,
+  // rotate and straighten join in 6d). Layer transforms are
+  // canvas fractions, so resizing keeps every layer's relative
+  // position and size.
+  // ---------------------------------------------------------------
+
+  Widget _buildPhotoCanvasPanel() {
+    final PhotoDoc doc = _photoDoc!;
+    const List<({String label, double ratio})> presets =
+        <({String label, double ratio})>[
+      (label: '1:1', ratio: 1.0),
+      (label: '4:5', ratio: 4 / 5),
+      (label: '3:2', ratio: 3 / 2),
+      (label: '16:9', ratio: 16 / 9),
+      (label: '9:16', ratio: 9 / 16),
+    ];
+    const List<({String label, int? argb})> backgrounds =
+        <({String label, int? argb})>[
+      (label: 'Transparent', argb: null),
+      (label: 'White', argb: 0xFFFFFFFF),
+      (label: 'Black', argb: 0xFF000000),
+    ];
+    return _aiCardShell(
+      title: 'Canvas',
+      icon: Icons.aspect_ratio,
+      children: <Widget>[
+        Text(
+          'Canvas ${doc.canvasWidth} × ${doc.canvasHeight}. '
+          'Layers keep their relative positions when the canvas '
+          'changes — every position is a fraction of the canvas.',
+          style: const TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Size',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            for (final preset in presets)
+              GestureDetector(
+                onTap: () => _setPhotoCanvasRatio(preset.ratio),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: VydraColors.surfaceFrosted,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: VydraColors.border),
+                  ),
+                  child: Text(
+                    preset.label,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        const Text(
+          'Background',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            for (final bg in backgrounds)
+              GestureDetector(
+                onTap: () {
+                  setState(() {
+                    _photoDoc = bg.argb == null
+                        ? doc.copyWith(clearBackground: true)
+                        : doc.copyWith(backgroundArgb: bg.argb);
+                  });
+                  _commitPhotoDoc();
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: doc.backgroundArgb == bg.argb
+                        ? VydraColors.glassSelected
+                        : VydraColors.surfaceFrosted,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: doc.backgroundArgb == bg.argb
+                          ? VydraColors.silver
+                          : VydraColors.border,
+                    ),
+                  ),
+                  child: Text(
+                    bg.label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: doc.backgroundArgb == bg.argb
+                          ? VydraColors.silver
+                          : VydraColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            GestureDetector(
+              onTap: () async {
+                final int? color = await _photoColorDialog(
+                  title: 'Background colour',
+                  initial: doc.backgroundArgb ?? 0xFFFFFFFF,
+                );
+                if (color == null) return;
+                setState(() {
+                  _photoDoc = doc.copyWith(backgroundArgb: color);
+                });
+                _commitPhotoDoc();
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: VydraColors.surfaceFrosted,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: VydraColors.border),
+                ),
+                child: const Text(
+                  'Custom…',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'A transparent background stays transparent in PNG '
+          'exports; JPG flattens it onto white.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Resizes the canvas to [ratio] (width/height), keeping the
+  /// current long edge as the new long edge.
+  void _setPhotoCanvasRatio(double ratio) {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    final int longEdge = math.max(doc.canvasWidth, doc.canvasHeight);
+    final int w;
+    final int h;
+    if (ratio >= 1) {
+      w = longEdge;
+      h = (longEdge / ratio).round();
+    } else {
+      h = longEdge;
+      w = (longEdge * ratio).round();
+    }
+    if (w == doc.canvasWidth && h == doc.canvasHeight) return;
+    setState(() {
+      _photoDoc = doc.copyWith(canvasWidth: w, canvasHeight: h);
+    });
+    _commitPhotoDoc();
+  }
+
   Widget _buildExportCard() {
     final String rangeLabel;
     if (_clips.length > 1) {
@@ -14038,7 +16301,10 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final VideoPlayerController? controller = _controller;
     double aspectRatio = 16 / 9;
-    if (controller != null &&
+    if (_photoMode) {
+      // The stage takes the canvas's own shape.
+      aspectRatio = _photoDoc!.aspect;
+    } else if (controller != null &&
         controller.value.isInitialized &&
         controller.value.aspectRatio > 0) {
       aspectRatio = controller.value.aspectRatio;
@@ -14159,6 +16425,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// framed stage — no transport bar, no player. The import and
   /// missing states mirror the video ones.
   Widget _buildPhotoPreviewContent() {
+    // The layer workspace (Phase 6): the stage is the canvas —
+    // the native composite of the stack, with the selected
+    // layer's frame and transform gestures over it.
+    if (_photoMode) return _buildPhotoDocStage();
     final String? path = widget.project.sourceVideoPath;
     // On the Color tab with a grade set, the photo itself is
     // the graded still: show its natively graded copy (the same
@@ -16091,4 +18361,87 @@ class _EnvelopePainter extends CustomPainter {
       oldDelegate.points != points ||
       oldDelegate.durationMs != durationMs ||
       oldDelegate.selected != selected;
+}
+
+/// The transparency checkerboard behind the photo canvas.
+class _CheckerboardPainter extends CustomPainter {
+  const _CheckerboardPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const double cell = 14;
+    final Paint light = Paint()..color = const Color(0xFF2A2A2E);
+    final Paint dark = Paint()..color = const Color(0xFF1C1C1F);
+    canvas.drawRect(Offset.zero & size, light);
+    for (double y = 0; y < size.height; y += cell) {
+      for (double x = 0; x < size.width; x += cell) {
+        if (((x / cell).floor() + (y / cell).floor()) % 2 == 0) {
+          canvas.drawRect(
+            Rect.fromLTWH(
+              x,
+              y,
+              math.min(cell, size.width - x),
+              math.min(cell, size.height - y),
+            ),
+            dark,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CheckerboardPainter oldDelegate) => false;
+}
+
+/// The selected photo layer's frame on the stage: its bounds
+/// (canvas fractions) rotated by the layer's rotation, drawn
+/// as a silver outline with corner marks. The composite shows
+/// the layer itself; this is only the selection affordance.
+class _LayerFramePainter extends CustomPainter {
+  const _LayerFramePainter({required this.bounds, required this.rotationDeg});
+
+  final Rect bounds;
+  final double rotationDeg;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Rect rect = Rect.fromLTRB(
+      bounds.left * size.width,
+      bounds.top * size.height,
+      bounds.right * size.width,
+      bounds.bottom * size.height,
+    );
+    canvas.save();
+    canvas.translate(rect.center.dx, rect.center.dy);
+    canvas.rotate(rotationDeg * math.pi / 180.0);
+    canvas.translate(-rect.center.dx, -rect.center.dy);
+    final Paint border = Paint()
+      ..color = VydraColors.silver
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    canvas.drawRect(rect, border);
+    final Paint corner = Paint()
+      ..color = VydraColors.silver
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
+    const double arm = 10;
+    for (final Offset c in <Offset>[
+      rect.topLeft,
+      rect.topRight,
+      rect.bottomLeft,
+      rect.bottomRight,
+    ]) {
+      final double sx = c.dx == rect.left ? 1 : -1;
+      final double sy = c.dy == rect.top ? 1 : -1;
+      canvas.drawLine(c, c + Offset(arm * sx, 0), corner);
+      canvas.drawLine(c, c + Offset(0, arm * sy), corner);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_LayerFramePainter oldDelegate) =>
+      oldDelegate.bounds != bounds ||
+      oldDelegate.rotationDeg != rotationDeg;
 }

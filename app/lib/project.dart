@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'photo_layers.dart';
+
 /// One kept part of a project's source clip: the half-open range
 /// [startMs, endMs) as millisecond offsets into the source. The
 /// editor's cut model is a list of these, in order — what is NOT in
@@ -1888,6 +1890,7 @@ class Project {
     this.sourceVideoPath,
     this.thumbnailPath,
     this.timelineZoom,
+    this.photoDoc,
     this.trimStartMs,
     this.trimEndMs,
     this.segments,
@@ -1963,6 +1966,11 @@ class Project {
       sourceVideoPath: json['sourceVideoPath'] as String?,
       thumbnailPath: json['thumbnailPath'] as String?,
       timelineZoom: (json['timelineZoom'] as num?)?.toDouble(),
+      photoDoc: json['photoDoc'] is Map
+          ? PhotoDoc.fromJson(Map<String, Object?>.from(
+              (json['photoDoc'] as Map).map(
+                  (k, v) => MapEntry(k.toString(), v))))
+          : null,
       trimStartMs: (json['trimStartMs'] as num?)?.toInt(),
       trimEndMs: (json['trimEndMs'] as num?)?.toInt(),
       // Projects saved before parts existed have no 'segments' key:
@@ -2115,6 +2123,13 @@ class Project {
   /// with the project but is not part of undo history.
   double? timelineZoom;
 
+  /// The photo document (Phase 6, Photo Editor): canvas +
+  /// layer stack for photo projects. Null for video projects
+  /// and for photo projects saved before the layer editor —
+  /// those migrate to a one-layer stack on first open. Written
+  /// only while set, so older projects load unchanged.
+  PhotoDoc? photoDoc;
+
   /// The persisted trim range (M2 slice 2), as millisecond offsets into
   /// the source video. Both null means "no trim" (the full clip); the
   /// editor only stores a range once the user actually narrows it.
@@ -2255,6 +2270,7 @@ class Project {
       'sourceVideoPath': sourceVideoPath,
       if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
       if (timelineZoom != null) 'timelineZoom': timelineZoom,
+      if (photoDoc != null) 'photoDoc': photoDoc!.toJson(),
       'trimStartMs': trimStartMs,
       'trimEndMs': trimEndMs,
       'segments': segments?.map((ClipSegment s) => s.toJson()).toList(),

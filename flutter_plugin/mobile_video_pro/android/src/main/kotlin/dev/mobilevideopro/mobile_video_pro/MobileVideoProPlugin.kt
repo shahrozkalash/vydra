@@ -50,6 +50,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -362,6 +364,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "extractFrames" -> extractFrames(call, result)
             "scoreFrames" -> scoreFrames(call, result)
             "applyLutToImages" -> applyLutToImages(call, result)
+            "compositePhoto" -> compositePhoto(call, result)
             "analyzeImage" -> analyzeImage(call, result)
             "reverseClip" -> reverseClip(call, result)
             "compositeOverlays" -> compositeOverlays(call, result)
@@ -2893,6 +2896,484 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         return (0xFF shl 24) or (blend(16) shl 16) or (blend(8) shl 8) or blend(0)
     }
 
+    // ------------------------------------------------------------------
+    // Photo compositor (Phase 6, Photo Editor): renders a layer
+    // stack to a still at the requested canvas size — the SAME
+    // code path for the screen preview (small canvas) and the
+    // full-resolution export, so the preview is the export.
+    //
+    // Layer kinds:
+    //  - "image": a bitmap file (photo layers, and the PNGs the
+    //    app rasterizes text/shape layers into), placed by its
+    //    transform: centre (cx, cy as canvas fractions), width
+    //    (widthFrac of the canvas width, aspect preserved),
+    //    rotationDeg, flipH/flipV. Bilinear sampling.
+    //  - "solid": a flat colour over the whole canvas.
+    //  - "adjustment": a grade LUT (the buildGradeLut cube,
+    //    sampled with this class's lutSample) applied to
+    //    everything below it; alpha is preserved.
+    // Every bitmap layer carries opacity, one of the ten blend
+    // modes (the W3C separable formulas + addition, per-pixel),
+    // and an optional mask: a grayscale PNG whose ALPHA is the
+    // reveal amount (white strokes on transparency, rasterized
+    // by the app from the persisted brush strokes), optionally
+    // inverted. Compositing is the W3C blend + source-over
+    // formula on straight-alpha colours.
+    // ------------------------------------------------------------------
+
+    private fun compositePhoto(call: MethodCall, result: MethodChannel.Result) {
+        val canvasW = call.argument<Number>("canvasWidth")?.toInt() ?: 0
+        val canvasH = call.argument<Number>("canvasHeight")?.toInt() ?: 0
+        val outputPath = call.argument<String>("outputPath")
+        val format = call.argument<String>("format") ?: "png"
+        val quality = call.argument<Number>("quality")?.toInt() ?: 92
+        @Suppress("UNCHECKED_CAST")
+        val layers = call.argument<List<Map<String, Any?>>>("layers")
+        if (canvasW < 1 || canvasH < 1 || canvasW > 8192 ||
+            canvasH > 8192 || outputPath.isNullOrBlank() ||
+            layers == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "compositePhoto needs canvasWidth/canvasHeight, layers and outputPath.",
+                null
+            )
+            return
+        }
+        val background = call.argument<Number>("backgroundArgb")?.toLong()
+        Thread {
+            try {
+                compositePhotoBlocking(
+                    canvasW, canvasH, background, layers,
+                    outputPath, format, quality
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outputPath,
+                            "width" to canvasW,
+                            "height" to canvasH
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "photo_composite_failed",
+                        e.message ?: "Photo composite failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun compositePhotoBlocking(
+        w: Int,
+        h: Int,
+        backgroundArgb: Long?,
+        layers: List<Map<String, Any?>>,
+        outputPath: String,
+        format: String,
+        quality: Int
+    ) {
+        val acc = IntArray(w * h)
+        if (backgroundArgb != null) {
+            acc.fill(backgroundArgb.toInt())
+        }
+        for (layer in layers) {
+            val kind = layer["kind"] as? String ?: continue
+            when (kind) {
+                "adjustment" -> applyAdjustmentLayer(acc, layer)
+                "solid" -> {
+                    val color = (layer["colorArgb"] as? Number)
+                        ?.toLong()?.toInt() ?: continue
+                    applyBitmapLayer(
+                        acc, w, h,
+                        IntArray(1) { color }, 1, 1,
+                        layer, isSolid = true
+                    )
+                }
+                "image" -> {
+                    val path = layer["path"] as? String ?: continue
+                    val decoded = decodeLayerBitmap(path, w, h)
+                        ?: continue
+                    val (bmp, bw, bh) = decoded
+                    val pixels = IntArray(bw * bh)
+                    bmp.getPixels(pixels, 0, bw, 0, 0, bw, bh)
+                    bmp.recycle()
+                    applyBitmapLayer(acc, w, h, pixels, bw, bh, layer,
+                        isSolid = false)
+                }
+            }
+        }
+        // JPEG has no alpha: flatten transparency onto white.
+        if (format == "jpg") {
+            for (i in acc.indices) {
+                val a = (acc[i] ushr 24) and 0xFF
+                if (a < 255) {
+                    val f = a / 255.0
+                    val r = (((acc[i] shr 16) and 0xFF) * f +
+                        255 * (1 - f)).roundToInt()
+                    val g = (((acc[i] shr 8) and 0xFF) * f +
+                        255 * (1 - f)).roundToInt()
+                    val b = ((acc[i] and 0xFF) * f +
+                        255 * (1 - f)).roundToInt()
+                    acc[i] = (0xFF shl 24) or (r shl 16) or
+                        (g shl 8) or b
+                }
+            }
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(acc, 0, w, 0, 0, w, h)
+        val file = File(outputPath)
+        file.parentFile?.mkdirs()
+        val written = try {
+            FileOutputStream(file).use { stream ->
+                out.compress(
+                    if (format == "jpg") {
+                        Bitmap.CompressFormat.JPEG
+                    } else {
+                        Bitmap.CompressFormat.PNG
+                    },
+                    quality, stream
+                )
+            }
+        } catch (e: Exception) {
+            false
+        }
+        out.recycle()
+        if (!written || !file.exists() || file.length() == 0L) {
+            throw IllegalStateException(
+                "The composite could not be written.")
+        }
+    }
+
+    /** Decodes a layer bitmap, sampled down toward the canvas
+     *  size (never up): a layer never needs more than ~2x the
+     *  canvas in either dimension. */
+    private fun decodeLayerBitmap(
+        path: String,
+        canvasW: Int,
+        canvasH: Int
+    ): Triple<Bitmap, Int, Int>? {
+        val file = File(path)
+        if (!file.exists()) return null
+        val bounds = BitmapFactory.Options()
+        bounds.inJustDecodeBounds = true
+        try {
+            BitmapFactory.decodeFile(path, bounds)
+        } catch (e: Exception) {
+            return null
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= canvasW * 2 &&
+            bounds.outHeight / (sample * 2) >= canvasH * 2
+        ) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options()
+        opts.inSampleSize = sample
+        val bmp = try {
+            BitmapFactory.decodeFile(path, opts)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        return Triple(bmp, bmp.width, bmp.height)
+    }
+
+    /** An adjustment layer: the grade LUT over the accumulated
+     *  stack. Transparent pixels keep their (invisible) colour —
+     *  the LUT would force them opaque via lutSample's alpha,
+     *  so only pixels with alpha > 0 are graded, and their alpha
+     *  is restored afterwards. */
+    private fun applyAdjustmentLayer(
+        acc: IntArray,
+        layer: Map<String, Any?>
+    ) {
+        @Suppress("UNCHECKED_CAST")
+        val cubeList = layer["lutCube"] as? List<Number> ?: return
+        val size = (layer["lutSize"] as? Number)?.toInt() ?: return
+        if (size < 2 || cubeList.size < size * size * size) return
+        val cube = IntArray(cubeList.size) { cubeList[it].toInt() }
+        val span = (size - 1).toDouble()
+        for (i in acc.indices) {
+            val px = acc[i]
+            val a = (px ushr 24) and 0xFF
+            if (a == 0) continue
+            val graded = lutSample(
+                cube, size,
+                ((px shr 16) and 0xFF) / 255.0 * span,
+                ((px shr 8) and 0xFF) / 255.0 * span,
+                (px and 0xFF) / 255.0 * span
+            )
+            acc[i] = (a shl 24) or (graded and 0x00FFFFFF)
+        }
+    }
+
+    /** Draws one bitmap (or 1x1 solid) layer over [acc] with
+     *  its transform, opacity, blend mode and mask. */
+    private fun applyBitmapLayer(
+        acc: IntArray,
+        w: Int,
+        h: Int,
+        src: IntArray,
+        srcW: Int,
+        srcH: Int,
+        layer: Map<String, Any?>,
+        isSolid: Boolean
+    ) {
+        val opacity = ((layer["opacity"] as? Number)?.toDouble()
+            ?: 1.0).coerceIn(0.0, 1.0)
+        if (opacity <= 0.0) return
+        val blend = layer["blendMode"] as? String ?: "normal"
+        // The mask: grayscale PNG, alpha = reveal; scaled to
+        // the canvas once per layer.
+        var mask: FloatArray? = null
+        val maskPath = layer["maskPath"] as? String
+        if (maskPath != null) {
+            mask = loadMask(maskPath, w, h)
+        }
+        val maskInverted = layer["maskInverted"] as? Boolean ?: false
+        if (isSolid) {
+            compositeRect(
+                acc, w, h, src, srcW, srcH,
+                0, 0, w - 1, h - 1,
+                identity = true,
+                opacity = opacity, blend = blend,
+                mask = mask, maskInverted = maskInverted
+            )
+            return
+        }
+        val cx = (layer["cx"] as? Number)?.toDouble() ?: 0.5
+        val cy = (layer["cy"] as? Number)?.toDouble() ?: 0.5
+        val widthFrac = (layer["widthFrac"] as? Number)?.toDouble()
+            ?: 1.0
+        val rotationDeg = (layer["rotationDeg"] as? Number)
+            ?.toDouble() ?: 0.0
+        val flipH = layer["flipH"] as? Boolean ?: false
+        val flipV = layer["flipV"] as? Boolean ?: false
+        val drawW = widthFrac * w
+        val drawH = drawW * srcH / srcW
+        if (drawW < 1 || drawH < 1) return
+        val centerX = cx * w
+        val centerY = cy * h
+        val rad = Math.toRadians(rotationDeg)
+        val cos = kotlin.math.cos(rad)
+        val sin = kotlin.math.sin(rad)
+        // The rotated rect's AABB, clipped to the canvas.
+        val hw = drawW / 2
+        val hh = drawH / 2
+        var minX = Double.MAX_VALUE
+        var minY = Double.MAX_VALUE
+        var maxX = -Double.MAX_VALUE
+        var maxY = -Double.MAX_VALUE
+        for (sx in doubleArrayOf(-hw, hw)) {
+            for (sy in doubleArrayOf(-hh, hh)) {
+                val rx = centerX + sx * cos - sy * sin
+                val ry = centerY + sx * sin + sy * cos
+                if (rx < minX) minX = rx
+                if (ry < minY) minY = ry
+                if (rx > maxX) maxX = rx
+                if (ry > maxY) maxY = ry
+            }
+        }
+        val x0 = max(0, kotlin.math.floor(minX).toInt())
+        val y0 = max(0, kotlin.math.floor(minY).toInt())
+        val x1 = min(w - 1, kotlin.math.ceil(maxX).toInt())
+        val y1 = min(h - 1, kotlin.math.ceil(maxY).toInt())
+        if (x1 < x0 || y1 < y0) return
+        compositeRect(
+            acc, w, h, src, srcW, srcH,
+            x0, y0, x1, y1,
+            identity = false,
+            centerX = centerX, centerY = centerY,
+            cos = cos, sin = sin,
+            drawW = drawW, drawH = drawH,
+            flipH = flipH, flipV = flipV,
+            opacity = opacity, blend = blend,
+            mask = mask, maskInverted = maskInverted
+        )
+    }
+
+    private fun loadMask(
+        path: String,
+        w: Int,
+        h: Int
+    ): FloatArray? {
+        val bmp = try {
+            BitmapFactory.decodeFile(path)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        val scaled = if (bmp.width == w && bmp.height == h) {
+            bmp
+        } else {
+            Bitmap.createScaledBitmap(bmp, w, h, true)
+        }
+        val pixels = IntArray(w * h)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (scaled !== bmp) scaled.recycle()
+        bmp.recycle()
+        return FloatArray(w * h) { i ->
+            ((pixels[i] ushr 24) and 0xFF) / 255f
+        }
+    }
+
+    /** The per-pixel heart: for each canvas pixel in the rect,
+     *  inverse-map into the source, bilinear-sample it, and
+     *  blend + source-over it onto the accumulator. */
+    @Suppress("LongParameterList")
+    private fun compositeRect(
+        acc: IntArray,
+        w: Int,
+        h: Int,
+        src: IntArray,
+        srcW: Int,
+        srcH: Int,
+        x0: Int,
+        y0: Int,
+        x1: Int,
+        y1: Int,
+        identity: Boolean,
+        centerX: Double = 0.0,
+        centerY: Double = 0.0,
+        cos: Double = 1.0,
+        sin: Double = 0.0,
+        drawW: Double = 1.0,
+        drawH: Double = 1.0,
+        flipH: Boolean = false,
+        flipV: Boolean = false,
+        opacity: Double,
+        blend: String,
+        mask: FloatArray?,
+        maskInverted: Boolean
+    ) {
+        for (y in y0..y1) {
+            val rowAcc = y * w
+            for (x in x0..x1) {
+                val sample: Int = if (identity) {
+                    src[0]
+                } else {
+                    // Canvas -> layer-local (unrotate) -> source.
+                    val dx = x + 0.5 - centerX
+                    val dy = y + 0.5 - centerY
+                    val lx = dx * cos + dy * sin
+                    val ly = -dx * sin + dy * cos
+                    var u = lx / drawW + 0.5
+                    var v = ly / drawH + 0.5
+                    if (flipH) u = 1.0 - u
+                    if (flipV) v = 1.0 - v
+                    if (u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0) {
+                        continue
+                    }
+                    bilinear(src, srcW, srcH,
+                        u * srcW - 0.5, v * srcH - 0.5)
+                }
+                var srcA = ((sample ushr 24) and 0xFF) / 255.0
+                if (srcA <= 0.0) continue
+                srcA *= opacity
+                if (mask != null) {
+                    var m = mask[rowAcc + x].toDouble()
+                    if (maskInverted) m = 1.0 - m
+                    srcA *= m
+                    if (srcA <= 0.0) continue
+                }
+                val idx = rowAcc + x
+                acc[idx] = blendOver(acc[idx], sample, srcA, blend)
+            }
+        }
+    }
+
+    /** Bilinear sample of a packed-ARGB pixel array at the
+     *  fractional position (fx, fy), in pixel-centre coords. */
+    private fun bilinear(
+        src: IntArray,
+        srcW: Int,
+        srcH: Int,
+        fx: Double,
+        fy: Double
+    ): Int {
+        val x0 = kotlin.math.floor(fx).toInt().coerceIn(0, srcW - 1)
+        val y0 = kotlin.math.floor(fy).toInt().coerceIn(0, srcH - 1)
+        val x1 = min(srcW - 1, x0 + 1)
+        val y1 = min(srcH - 1, y0 + 1)
+        val tx = (fx - kotlin.math.floor(fx)).coerceIn(0.0, 1.0)
+        val ty = (fy - kotlin.math.floor(fy)).coerceIn(0.0, 1.0)
+        fun ch(px: Int, shift: Int) = ((px shr shift) and 0xFF).toDouble()
+        fun mix(shift: Int): Int {
+            val c00 = ch(src[y0 * srcW + x0], shift)
+            val c10 = ch(src[y0 * srcW + x1], shift)
+            val c01 = ch(src[y1 * srcW + x0], shift)
+            val c11 = ch(src[y1 * srcW + x1], shift)
+            val top = c00 * (1 - tx) + c10 * tx
+            val bot = c01 * (1 - tx) + c11 * tx
+            return (top * (1 - ty) + bot * ty).roundToInt()
+                .coerceIn(0, 255)
+        }
+        return (mix(24) shl 24) or (mix(16) shl 16) or
+            (mix(8) shl 8) or mix(0)
+    }
+
+    /** W3C blend + source-over of [srcPx] at effective alpha
+     *  [srcA] over the backdrop pixel [dstPx]. */
+    private fun blendOver(
+        dstPx: Int,
+        srcPx: Int,
+        srcA: Double,
+        blend: String
+    ): Int {
+        val dstA = ((dstPx ushr 24) and 0xFF) / 255.0
+        val outA = srcA + dstA * (1 - srcA)
+        if (outA <= 0.0) return 0
+        fun blendChannel(cb: Double, cs: Double): Double {
+            return when (blend) {
+                "multiply" -> cb * cs
+                "screen" -> 1 - (1 - cb) * (1 - cs)
+                "overlay" -> if (cb <= 0.5) {
+                    2 * cb * cs
+                } else {
+                    1 - 2 * (1 - cb) * (1 - cs)
+                }
+                "soft-light" -> {
+                    // W3C soft-light: D(cb) is the curve below.
+                    val d = if (cb <= 0.25) {
+                        ((16 * cb - 12) * cb + 4) * cb
+                    } else {
+                        kotlin.math.sqrt(cb)
+                    }
+                    if (cs <= 0.5) {
+                        cb - (1 - 2 * cs) * cb * (1 - cb)
+                    } else {
+                        cb + (2 * cs - 1) * d
+                    }
+                }
+                "hard-light" -> if (cs <= 0.5) {
+                    2 * cb * cs
+                } else {
+                    1 - 2 * (1 - cb) * (1 - cs)
+                }
+                "darken" -> min(cb, cs)
+                "lighten" -> max(cb, cs)
+                "difference" -> kotlin.math.abs(cb - cs)
+                "addition" -> min(1.0, cb + cs)
+                else -> cs // "normal"
+            }
+        }
+        fun outChannel(shift: Int): Int {
+            val cb = ((dstPx shr shift) and 0xFF) / 255.0
+            val cs = ((srcPx shr shift) and 0xFF) / 255.0
+            val b = blendChannel(cb, cs)
+            val co = srcA * (1 - dstA) * cs +
+                srcA * dstA * b +
+                (1 - srcA) * dstA * cb
+            return (co / outA * 255).roundToInt().coerceIn(0, 255)
+        }
+        val a = (outA * 255).roundToInt().coerceIn(0, 255)
+        return (a shl 24) or (outChannel(16) shl 16) or
+            (outChannel(8) shl 8) or outChannel(0)
+    }
 
     // ------------------------------------------------------------------
     // CPU spatial still pass — the preview twin of the GL grade
@@ -3275,12 +3756,113 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         else -> "video/mp4"
     }
 
+    /** The image MIME for still files (Phase 6 photo exports),
+     *  or null when the file is not a still we publish. */
+    private fun imageMimeFor(file: File): String? =
+        when (file.extension.lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            else -> null
+        }
+
+    /** Publishes a still into the gallery's Pictures/Vydra
+     *  album — the image twin of the video path below. */
+    private fun publishImageToGallery(
+        file: File,
+        mime: String,
+        result: MethodChannel.Result
+    ) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = appContext.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
+                    put(
+                        MediaStore.Images.Media.RELATIVE_PATH,
+                        "Pictures/Vydra"
+                    )
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+                )
+                if (uri == null) {
+                    result.error(
+                        "publish_failed",
+                        "MediaStore insert returned no URI.", null
+                    )
+                    return
+                }
+                val copied = resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out) }
+                }
+                if (copied == null) {
+                    resolver.delete(uri, null, null)
+                    result.error(
+                        "publish_failed",
+                        "Could not open a MediaStore output stream.",
+                        null
+                    )
+                    return
+                }
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                result.success(
+                    mapOf(
+                        "path" to file.absolutePath,
+                        "status" to "published",
+                        "location" to uri.toString()
+                    )
+                )
+            } else {
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES
+                    ),
+                    "Vydra"
+                )
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, file.name)
+                file.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(
+                    appContext, arrayOf(dest.absolutePath),
+                    arrayOf(mime)
+                ) { _, scannedUri ->
+                    mainHandler.post {
+                        result.success(
+                            mapOf(
+                                "path" to file.absolutePath,
+                                "status" to "published",
+                                "location" to (scannedUri?.toString()
+                                    ?: dest.absolutePath)
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: SecurityException) {
+            result.error("publish_permission_denied", e.message, null)
+        } catch (e: IOException) {
+            result.error("publish_failed", e.message, null)
+        } catch (e: Exception) {
+            result.error("publish_failed", e.message, null)
+        }
+    }
+
     private fun publishToGallery(path: String?, result: MethodChannel.Result) {
         if (path.isNullOrBlank() || !File(path).exists()) {
             result.error("input_missing", "No file exists at path: $path", null)
             return
         }
         val file = File(path)
+        val imageMime = imageMimeFor(file)
+        if (imageMime != null) {
+            publishImageToGallery(file, imageMime, result)
+            return
+        }
         val mime = videoMimeFor(file)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -3360,7 +3942,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             val authority = appContext.packageName + ".mobile_video_pro.fileprovider"
             val uri = FileProvider.getUriForFile(appContext, authority, file)
             val send = Intent(Intent.ACTION_SEND).apply {
-                type = videoMimeFor(file)
+                type = imageMimeFor(file) ?: videoMimeFor(file)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

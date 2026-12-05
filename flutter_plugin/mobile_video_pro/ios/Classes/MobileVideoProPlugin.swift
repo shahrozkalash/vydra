@@ -152,6 +152,12 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 message: "Background jobs are not available in the iOS build.",
                 details: nil
             ))
+        case "compositePhoto":
+            result(FlutterError(
+                code: "photo_composite_not_supported",
+                message: "Photo compositing is not available in the iOS build.",
+                details: nil
+            ))
         case "blendAudio":
             result(FlutterError(
                 code: "blend_not_supported",
