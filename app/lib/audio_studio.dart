@@ -70,6 +70,10 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   String? _mediaDirPath;
   String? _fxError;
 
+  /// Variations (7d): the pitch steps picked for the next
+  /// "create variations" action on the selected clip.
+  final Set<double> _variationSteps = <double>{-7, -5, 5, 7};
+
   @override
   void initState() {
     super.initState();
@@ -2088,7 +2092,130 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               apply: (double v) => fx.copyWith(noiseGateDb: v),
             ),
         ],
+        const SizedBox(height: 12),
+        const Divider(color: VydraColors.border, height: 1),
+        const SizedBox(height: 10),
+        const Text(
+          'Variations — many sounds from one sound',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: VydraColors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'One action lays a pitched copy of this clip on its '
+          'own new track for each picked step. The copies keep '
+          'this clip\u2019s other effects; the step adds to any '
+          'pitch already set (clamped to \u00b112 semitones).',
+          style: TextStyle(
+            fontSize: 10,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            for (final double step in <double>[-12, -7, -5, 5, 7, 12])
+              GestureDetector(
+                onTap: () => setState(() {
+                  if (_variationSteps.contains(step)) {
+                    _variationSteps.remove(step);
+                  } else {
+                    _variationSteps.add(step);
+                  }
+                }),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: _variationSteps.contains(step)
+                        ? VydraColors.glassSelected
+                        : VydraColors.surfaceFrosted,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: _variationSteps.contains(step)
+                          ? VydraColors.silver
+                          : VydraColors.border,
+                    ),
+                  ),
+                  child: Text(
+                    '${step > 0 ? '+' : ''}${step.round()} st',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: _variationSteps.contains(step)
+                          ? VydraColors.silver
+                          : VydraColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _StudioButton(
+          icon: Icons.library_add,
+          label: 'Create variations',
+          onTap: () => _createVariations(track, clip),
+        ),
       ],
+    );
+  }
+
+  /// Variations (7d): one action → for each picked pitch
+  /// step, a copy of [clip] on its OWN new track, same source
+  /// span and timeline position, with the step added to the
+  /// clip's pitch (clamped to the chain's ±12 range). The
+  /// whole fan-out is ONE history entry; each copy renders
+  /// through the normal FX render path.
+  void _createVariations(AudioTrackItem track, AudioClipItem clip) {
+    final List<double> steps = _variationSteps.toList()..sort();
+    if (steps.isEmpty) {
+      _showNote('Pick at least one pitch step first.');
+      return;
+    }
+    String stepLabel(double step) =>
+        '${step > 0 ? '+' : ''}${step.round()}st';
+    final List<AudioTrackItem> tracks =
+        List<AudioTrackItem>.of(_doc.tracks);
+    final List<AudioClipItem> made = <AudioClipItem>[];
+    for (final double step in steps) {
+      final double pitch =
+          (clip.fx.pitch + step).clamp(-12.0, 12.0).toDouble();
+      final AudioClipItem copy = AudioClipItem(
+        id: _newId('c'),
+        name: '${clip.name} ${stepLabel(step)}',
+        sourcePath: clip.sourcePath,
+        startMs: clip.startMs,
+        sourceStartMs: clip.sourceStartMs,
+        sourceEndMs: clip.sourceEndMs,
+        volume: clip.volume,
+        fadeInMs: clip.fadeInMs,
+        fadeOutMs: clip.fadeOutMs,
+        fx: clip.fx.copyWith(pitch: pitch),
+      );
+      made.add(copy);
+      tracks.add(AudioTrackItem(
+        id: _newId('t'),
+        name: '${clip.name} ${stepLabel(step)}',
+        clips: <AudioClipItem>[copy],
+      ));
+    }
+    _applyDoc(_doc.copyWith(tracks: tracks));
+    for (final AudioTrackItem t in _doc.tracks) {
+      for (final AudioClipItem c in t.clips) {
+        if (made.any((AudioClipItem m) => m.id == c.id)) {
+          unawaited(_renderFx(t, c));
+        }
+      }
+    }
+    _showNote(
+      '${made.length} variation${made.length == 1 ? '' : 's'} '
+      'created on new tracks.',
     );
   }
 
