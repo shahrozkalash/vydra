@@ -12,9 +12,11 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import 'ai_connect.dart';
+import 'app_settings.dart';
 import 'audio_studio.dart';
 import 'premium.dart';
 import 'premium_screen.dart';
+import 'serif_font.dart';
 import 'grade_lut.dart';
 import 'photo_layers.dart';
 import 'project.dart';
@@ -22,7 +24,11 @@ import 'plan_engine.dart';
 import 'jobs.dart';
 import 'theme.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Register the bundled serif display face (wordmark +
+  // headers) before the first frame.
+  await loadPlayfairDisplay();
   runApp(const VydraApp());
 }
 
@@ -63,6 +69,272 @@ class VydraApp extends StatelessWidget {
       darkTheme: theme,
       themeMode: ThemeMode.dark, // Dark-only in v1, per the design system.
       home: const ProjectListScreen(),
+    );
+  }
+}
+
+/// The Vydra wordmark in chrome-silver gradient (the metal
+/// logo treatment from the install screen and Sheroz's Home
+/// reference).
+class VydraWordmark extends StatelessWidget {
+  const VydraWordmark({super.key, this.fontSize = 26});
+
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      shaderCallback: (Rect bounds) =>
+          VydraColors.silverGradient.createShader(bounds),
+      child: Text(
+        'Vydra',
+        style: TextStyle(
+          fontFamily: 'Playfair Display',
+          fontSize: fontSize,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.2,
+          color: Colors.white,
+        ),
+      ),
+    );
+  }
+}
+
+/// Crafted chrome emblem art (Premium Feel round): the play
+/// logo, clapperboard, photo frame and audio wave drawn as
+/// vector chrome — silver gradients, dark glass bodies, a
+/// gloss highlight — instead of emoji or stock imagery. One
+/// painter, four kinds: 'logo', 'clapper', 'photo', 'audio'.
+class ChromeEmblem extends StatelessWidget {
+  const ChromeEmblem({super.key, required this.kind, this.size = 64});
+
+  final String kind;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: _ChromeEmblemPainter(kind)),
+    );
+  }
+}
+
+class _ChromeEmblemPainter extends CustomPainter {
+  _ChromeEmblemPainter(this.kind);
+
+  final String kind;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double s = size.width;
+    final Rect full = Offset.zero & size;
+    final Shader silver = const LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: <Color>[
+        Color(0xFFEACC9C),
+        Color(0xFFD9BB8E),
+        Color(0xFFC8AA7F),
+        Color(0xFFA68B63),
+        Color(0xFF8E7553),
+      ],
+      stops: <double>[0.0, 0.35, 0.55, 0.8, 1.0],
+    ).createShader(full);
+    final Paint silverFill = Paint()..shader = silver;
+    final Paint silverStroke = Paint()
+      ..shader = silver
+      ..style = PaintingStyle.stroke
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+    final Paint body = Paint()..color = const Color(0xFF17171C);
+    final Paint gloss = Paint()
+      ..color = Colors.white.withValues(alpha: 0.10);
+
+    Offset p(double x, double y) => Offset(x * s, y * s);
+
+    void glossSweep() {
+      final Path g = Path()
+        ..moveTo(0, 0.30 * s)
+        ..quadraticBezierTo(0.5 * s, 0.02 * s, s, 0.22 * s)
+        ..lineTo(s, 0)
+        ..lineTo(0, 0)
+        ..close();
+      canvas.drawPath(g, gloss);
+    }
+
+    switch (kind) {
+      case 'logo':
+        final Path outer = Path()
+          ..moveTo(0.30 * s, 0.18 * s)
+          ..lineTo(0.82 * s, 0.50 * s)
+          ..lineTo(0.30 * s, 0.82 * s)
+          ..close();
+        canvas.drawPath(outer, body);
+        silverStroke.strokeWidth = 0.075 * s;
+        canvas.drawPath(outer, silverStroke);
+        final Path inner = Path()
+          ..moveTo(0.42 * s, 0.35 * s)
+          ..lineTo(0.68 * s, 0.50 * s)
+          ..lineTo(0.42 * s, 0.65 * s)
+          ..close();
+        canvas.drawPath(inner, silverFill);
+      case 'photo':
+        final RRect frame = RRect.fromRectAndRadius(
+          Rect.fromLTWH(0.13 * s, 0.17 * s, 0.74 * s, 0.66 * s),
+          Radius.circular(0.09 * s),
+        );
+        canvas.drawRRect(frame, body);
+        silverStroke.strokeWidth = 0.035 * s;
+        canvas.drawRRect(frame, silverStroke);
+        canvas.drawCircle(p(0.33, 0.37), 0.055 * s, silverFill);
+        final Path mountains = Path()
+          ..moveTo(0.19 * s, 0.79 * s)
+          ..lineTo(0.40 * s, 0.53 * s)
+          ..lineTo(0.52 * s, 0.67 * s)
+          ..lineTo(0.63 * s, 0.55 * s)
+          ..lineTo(0.81 * s, 0.79 * s)
+          ..close();
+        canvas.drawPath(mountains, silverFill);
+        glossSweep();
+      case 'audio':
+        canvas.drawCircle(
+          p(0.5, 0.5),
+          0.40 * s,
+          Paint()
+            ..color = Colors.white.withValues(alpha: 0.16)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 0.018 * s,
+        );
+        const List<double> heights = <double>[
+          0.16, 0.32, 0.50, 0.64, 0.50, 0.32, 0.16,
+        ];
+        for (int i = 0; i < heights.length; i++) {
+          final double x = (0.20 + i * 0.10) * s;
+          final double h = heights[i] * s;
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromLTWH(x, (s - h) / 2, 0.055 * s, h),
+              Radius.circular(0.03 * s),
+            ),
+            silverFill,
+          );
+        }
+      default: // 'clapper'
+        // Orbit ring behind the board.
+        canvas.save();
+        canvas.translate(0.5 * s, 0.60 * s);
+        canvas.rotate(-0.18);
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset.zero,
+            width: 0.94 * s,
+            height: 0.34 * s,
+          ),
+          Paint()
+            ..color = Colors.white.withValues(alpha: 0.28)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 0.014 * s,
+        );
+        canvas.restore();
+        // Board.
+        final RRect board = RRect.fromRectAndRadius(
+          Rect.fromLTWH(0.17 * s, 0.40 * s, 0.66 * s, 0.44 * s),
+          Radius.circular(0.06 * s),
+        );
+        canvas.drawRRect(board, body);
+        silverStroke.strokeWidth = 0.028 * s;
+        canvas.drawRRect(board, silverStroke);
+        // Slats: a tilted striped bar over the board's top.
+        canvas.save();
+        canvas.translate(0.5 * s, 0.33 * s);
+        canvas.rotate(-0.13);
+        final Rect slatRect = Rect.fromCenter(
+          center: Offset.zero,
+          width: 0.74 * s,
+          height: 0.15 * s,
+        );
+        canvas.clipRRect(
+          RRect.fromRectAndRadius(slatRect, Radius.circular(0.03 * s)),
+        );
+        canvas.drawRect(slatRect, body);
+        final Paint stripe = Paint()..color = const Color(0xFFEACC9C);
+        for (int i = -1; i < 5; i++) {
+          final Path band = Path()
+            ..moveTo((i * 0.19 - 0.37) * s, 0.09 * s)
+            ..lineTo((i * 0.19 - 0.28) * s, -0.09 * s)
+            ..lineTo((i * 0.19 - 0.19) * s, -0.09 * s)
+            ..lineTo((i * 0.19 - 0.28) * s, 0.09 * s)
+            ..close();
+          canvas.drawPath(band, stripe);
+        }
+        canvas.restore();
+        silverStroke.strokeWidth = 0.024 * s;
+        canvas.save();
+        canvas.translate(0.5 * s, 0.33 * s);
+        canvas.rotate(-0.13);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset.zero,
+              width: 0.74 * s,
+              height: 0.15 * s,
+            ),
+            Radius.circular(0.03 * s),
+          ),
+          silverStroke,
+        );
+        canvas.restore();
+        // Play triangle on the board.
+        final Path tri = Path()
+          ..moveTo(0.43 * s, 0.52 * s)
+          ..lineTo(0.61 * s, 0.62 * s)
+          ..lineTo(0.43 * s, 0.72 * s)
+          ..close();
+        canvas.drawPath(tri, silverFill);
+        glossSweep();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ChromeEmblemPainter oldDelegate) =>
+      oldDelegate.kind != kind;
+}
+
+/// Press feedback (Premium Feel round): scales its child down
+/// a touch while a pointer is held on it. Built on a Listener,
+/// so it never competes with the child's own tap handling —
+/// InkWell ripples and gestures inside keep working.
+class _Pressable extends StatefulWidget {
+  const _Pressable({required this.child, this.scale = 0.97});
+
+  final Widget child;
+  final double scale;
+
+  @override
+  State<_Pressable> createState() => _PressableState();
+}
+
+class _PressableState extends State<_Pressable> {
+  bool _down = false;
+
+  void _set(bool value) {
+    if (_down != value && mounted) setState(() => _down = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerDown: (_) => _set(true),
+      onPointerUp: (_) => _set(false),
+      onPointerCancel: (_) => _set(false),
+      child: AnimatedScale(
+        scale: _down ? widget.scale : 1.0,
+        duration: const Duration(milliseconds: 110),
+        curve: Curves.easeOut,
+        child: widget.child,
+      ),
     );
   }
 }
@@ -494,13 +766,33 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   List<Project> _projects = <Project>[];
   bool _loading = true;
 
+  /// The shell's selected tab (Premium Feel round):
+  /// 0 Home, 1 Projects, 2 Premium, 3 Profile.
+  int _shellTab = 0;
+
+  /// Branded splash (Premium Feel round): shown over the shell
+  /// at cold start, fading out after ~1s. Pure presentation —
+  /// the shell loads underneath it in parallel.
+  bool _splashVisible = true;
+  bool _splashFading = false;
+
+  /// Lazily extracted thumbnails for project rows, by project
+  /// id (video projects that never got a Best Thumbnail, and
+  /// photo projects' base image, resolve through here).
+  final Map<String, String> _homeThumbs = <String, String>{};
+  final Set<String> _thumbTried = <String>{};
+
   @override
   void initState() {
     super.initState();
     // Vydra Pass (M5): load the entitlement state — the first
     // launch on this device starts the 15-day trial clock.
     PremiumController.instance.load();
+    AppSettings.instance.load();
     _reload();
+    Timer(const Duration(milliseconds: 1050), () {
+      if (mounted) setState(() => _splashFading = true);
+    });
   }
 
   Future<void> _reload() async {
@@ -510,6 +802,80 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       _projects = loaded;
       _loading = false;
     });
+    _ensureHomeThumbs();
+  }
+
+  /// The thumbnail a project row shows: the saved thumbnail
+  /// when there is one, else the lazily resolved one.
+  String? _thumbFor(Project project) =>
+      project.thumbnailPath ?? _homeThumbs[project.id];
+
+  /// Resolves row thumbnails in the background: a photo
+  /// project's first image layer, or one frame extracted from
+  /// a video project's first clip. Failures leave the styled
+  /// placeholder — a row never blocks on this.
+  Future<void> _ensureHomeThumbs() async {
+    for (final Project project in _projects) {
+      if (project.thumbnailPath != null ||
+          _homeThumbs.containsKey(project.id) ||
+          _thumbTried.contains(project.id)) {
+        continue;
+      }
+      _thumbTried.add(project.id);
+      String? found;
+      if (project.isPhoto) {
+        final PhotoDoc? doc = project.photoDoc;
+        if (doc != null) {
+          for (final PhotoLayer layer in doc.layers) {
+            if (layer.type == 'image' && layer.sourcePath != null) {
+              found = layer.sourcePath;
+              break;
+            }
+          }
+        }
+      } else if (!project.isAudio) {
+        final List<EditClip>? clips = project.clips;
+        final String? source = (clips != null && clips.isNotEmpty)
+            ? clips.first.effectiveSourcePath
+            : project.sourceVideoPath;
+        if (source != null) {
+          try {
+            final List<String?> frames =
+                await MobileVideoFrames.extractFrames(
+                  source,
+                  <int>[0],
+                  heightPx: 360,
+                );
+            if (frames.isNotEmpty) found = frames.first;
+          } on PlatformException {
+            found = null;
+          }
+        }
+      }
+      if (found != null && mounted) {
+        setState(() => _homeThumbs[project.id] = found!);
+      }
+    }
+  }
+
+  /// Renames a project from a row's menu (same dialog and
+  /// store path as the editor's rename).
+  Future<void> _renameProjectFromList(Project project) async {
+    final String? next = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => _TextContentDialog(
+        title: 'Rename project',
+        initial: project.name,
+        label: 'Project name',
+        hint: null,
+      ),
+    );
+    if (next == null || !mounted) return;
+    final String trimmed = next.trim();
+    if (trimmed.isEmpty || trimmed == project.name) return;
+    project.name = trimmed;
+    await _store.update(project);
+    await _reload();
   }
 
   /// Create a project of [kind] ('video' or 'photo'): the name
@@ -538,6 +904,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           child: _CreateOptionCard(
             icon: Icons.movie_outlined,
             label: 'Video Editor',
+            emblem: 'clapper',
             onTap: () => _createProject('video'),
           ),
         ),
@@ -546,6 +913,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           child: _CreateOptionCard(
             icon: Icons.image_outlined,
             label: 'Photo Editor',
+            emblem: 'photo',
             onTap: () => _createProject('photo'),
           ),
         ),
@@ -554,6 +922,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           child: _CreateOptionCard(
             icon: Icons.audiotrack,
             label: 'Audio Editor',
+            emblem: 'audio',
             onTap: () => _createProject('audio'),
           ),
         ),
@@ -618,30 +987,17 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         if (pc.loaded && pc.statusNow().isBlocked) {
           return BlockedScreen(tamper: pc.statusNow().tamper);
         }
-        return _buildHome(context);
+        return _buildShell(context);
       },
     );
   }
 
-  Widget _buildHome(BuildContext context) {
+  /// The app shell (Premium Feel round, Sheroz's Home
+  /// reference): a floating glass nav pill — Home / Projects /
+  /// Premium / Profile — under the active view, with the
+  /// branded splash over everything at cold start.
+  Widget _buildShell(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        // The brand wordmark wears the chrome-silver gradient, like the
-        // metal logo on the install screen. (Project names in the
-        // editor header stay plain white — that's user content.)
-        title: ShaderMask(
-          shaderCallback: (Rect bounds) =>
-              VydraColors.silverGradient.createShader(bounds),
-          child: const Text(
-            'Vydra',
-            style: TextStyle(
-              fontWeight: FontWeight.w700,
-              color: Colors.white,
-            ),
-          ),
-        ),
-        actions: const <Widget>[VydraPassChip()],
-      ),
       body: Container(
         decoration: const BoxDecoration(
           gradient: LinearGradient(
@@ -650,118 +1006,751 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
             colors: <Color>[Color(0xFF0A0A0A), VydraColors.background],
           ),
         ),
-        child: _buildBody(),
+        child: Stack(
+          children: <Widget>[
+            SafeArea(
+              child: Column(
+                children: <Widget>[
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      child: KeyedSubtree(
+                        key: ValueKey<int>(_shellTab),
+                        child: switch (_shellTab) {
+                          1 => _buildProjectsView(),
+                          2 => _buildPremiumView(),
+                          3 => _buildProfileView(),
+                          _ => _buildHomeView(),
+                        },
+                      ),
+                    ),
+                  ),
+                  _buildNavPill(),
+                ],
+              ),
+            ),
+            if (_splashVisible) _buildSplash(),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildBody() {
+  /// The branded launch splash: black, the chrome emblem and
+  /// wordmark resolving in. Fast by design — it fades at ~1s
+  /// whether or not loading has finished (the shell is live
+  /// underneath either way).
+  Widget _buildSplash() {
+    return Positioned.fill(
+      child: AnimatedOpacity(
+        opacity: _splashFading ? 0.0 : 1.0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOut,
+        onEnd: () {
+          if (mounted && _splashFading) {
+            setState(() => _splashVisible = false);
+          }
+        },
+        child: Container(
+          color: const Color(0xFF050505),
+          child: Center(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween<double>(begin: 0.0, end: 1.0),
+              duration: const Duration(milliseconds: 650),
+              curve: Curves.easeOutCubic,
+              builder: (BuildContext context, double t, Widget? child) {
+                return Opacity(
+                  opacity: t,
+                  child: Transform.scale(
+                    scale: 0.92 + 0.08 * t,
+                    child: child,
+                  ),
+                );
+              },
+              child: const Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  ChromeEmblem(kind: 'logo', size: 88),
+                  SizedBox(height: 16),
+                  VydraWordmark(fontSize: 38),
+                  SizedBox(height: 6),
+                  Text(
+                    'Edit • Create • Inspire',
+                    style: TextStyle(
+                      fontSize: 12,
+                      letterSpacing: 1.6,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The floating glass nav pill (Home reference): four tabs,
+  /// the selected one on a soft light pill with its family hue.
+  Widget _buildNavPill() {
+    Widget item(int tab, IconData icon, String label, Color hue) {
+      final bool selected = _shellTab == tab;
+      return Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            if (_shellTab != tab) {
+              VydraHaptics.tap();
+              setState(() => _shellTab = tab);
+            }
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            decoration: BoxDecoration(
+              color: selected
+                  ? VydraColors.glassSelected
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  icon,
+                  size: 20,
+                  color: selected ? hue : VydraColors.textSecondary,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: selected
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: selected
+                        ? VydraColors.textPrimary
+                        : VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(999),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+            decoration: BoxDecoration(
+              gradient: VydraColors.glassSheen,
+              color: VydraColors.glassSurface,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: VydraColors.border),
+            ),
+            child: Row(
+              children: <Widget>[
+                item(0, Icons.home_outlined, 'Home', VydraColors.silver),
+                item(1, Icons.folder_outlined, 'Projects',
+                    const Color(0xFF64B5F6)),
+                item(2, Icons.workspace_premium_outlined, 'Premium',
+                    const Color(0xFFD9BB8E)),
+                item(3, Icons.person_outline, 'Profile',
+                    const Color(0xFFB388FF)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// A big screen header in the serif display face (Home
+  /// reference typography): used for the shell's view titles.
+  Widget _viewHeader(String title) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
+      child: Text(
+        title,
+        style: const TextStyle(
+          fontFamily: 'Playfair Display',
+          fontSize: 26,
+          fontWeight: FontWeight.w700,
+          color: VydraColors.textPrimary,
+        ),
+      ),
+    );
+  }
+
+  /// HOME: brand header, the three studio cards, and the
+  /// recent projects (Sheroz's Home reference layout).
+  Widget _buildHomeView() {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_projects.isEmpty) {
-      return _buildEmptyState();
-    }
+    final List<Project> recent = _projects.take(3).toList();
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       children: <Widget>[
-        _buildCreateOptions(),
-        const SizedBox(height: 20),
-        const Text(
-          'Your projects',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w600,
-            color: VydraColors.textPrimary,
-          ),
+        Row(
+          children: <Widget>[
+            const ChromeEmblem(kind: 'logo', size: 42),
+            const SizedBox(width: 10),
+            const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                VydraWordmark(fontSize: 25),
+                Text(
+                  'Edit • Create • Inspire',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    letterSpacing: 1.2,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+            const Spacer(),
+            _buildPassPill(),
+            const SizedBox(width: 8),
+            _glassCircleButton(
+              Icons.settings_outlined,
+              () => setState(() => _shellTab = 3),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: _StudioCard(
+                emblem: 'clapper',
+                name: 'Video Editor',
+                tagline: 'Trim • Cut • Enhance',
+                onTap: () => _createProject('video'),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _StudioCard(
+                emblem: 'photo',
+                name: 'Photo Editor',
+                tagline: 'Edit • Beautify • Design',
+                onTap: () => _createProject('photo'),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 12),
-        for (final Project project in _projects)
-          _ProjectCard(
-            project: project,
-            onTap: () => _openProject(project),
-            onDelete: () => _confirmDelete(project),
-          ),
+        _StudioCard(
+          emblem: 'audio',
+          name: 'Audio Editor',
+          tagline: 'Mix • Polish • Master',
+          wide: true,
+          onTap: () => _createProject('audio'),
+        ),
+        const SizedBox(height: 22),
+        Row(
+          children: <Widget>[
+            const Icon(
+              Icons.folder_outlined,
+              size: 19,
+              color: VydraColors.silver,
+            ),
+            const SizedBox(width: 8),
+            const Text(
+              'Your Projects',
+              style: TextStyle(
+                fontFamily: 'Playfair Display',
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+                color: VydraColors.textPrimary,
+              ),
+            ),
+            const Spacer(),
+            if (_projects.isNotEmpty)
+              TextButton(
+                onPressed: () => setState(() => _shellTab = 1),
+                child: const Text('See All'),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (_projects.isEmpty)
+          _buildNoProjects()
+        else
+          for (final Project project in recent)
+            _ProjectCard(
+              project: project,
+              thumbPath: _thumbFor(project),
+              onTap: () => _openProject(project),
+              onRename: () => _renameProjectFromList(project),
+              onDelete: () => _confirmDelete(project),
+            ),
       ],
     );
   }
 
-  Widget _buildEmptyState() {
+  /// The Pass pill in the Home header: crown + the live trial
+  /// status in short form; tapping it opens the Premium tab.
+  Widget _buildPassPill() {
+    return ListenableBuilder(
+      listenable: PremiumController.instance,
+      builder: (BuildContext context, Widget? _) {
+        final PremiumController pc = PremiumController.instance;
+        String label = 'Vydra Pass';
+        if (pc.loaded) {
+          final PremiumStatus st = pc.statusNow();
+          label = switch (st.kind) {
+            PremiumKind.premium => 'Vydra Pass',
+            PremiumKind.trial => 'Trial · ${st.daysLeft ?? 0}d left',
+            PremiumKind.blocked => st.tamper ? 'Vydra Pass' : 'Get Pass',
+          };
+        }
+        return GestureDetector(
+          onTap: () => setState(() => _shellTab = 2),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              gradient: VydraColors.glassSheen,
+              color: VydraColors.glassSurface,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: VydraColors.border),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const Icon(
+                  Icons.workspace_premium,
+                  size: 15,
+                  color: Color(0xFFD9BB8E),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                const Icon(
+                  Icons.chevron_right,
+                  size: 14,
+                  color: VydraColors.textSecondary,
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// A small round glass button (the header gear).
+  Widget _glassCircleButton(IconData icon, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          gradient: VydraColors.glassSheen,
+          color: VydraColors.glassSurface,
+          shape: BoxShape.circle,
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: Icon(icon, size: 19, color: VydraColors.textPrimary),
+      ),
+    );
+  }
+
+  /// The Home empty state: chrome clapper hero + plain words.
+  Widget _buildNoProjects() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 12),
       child: Column(
         children: <Widget>[
-          _buildCreateOptions(),
-          Expanded(
-            // The empty-state block is centred when there is room
-            // and scrolls when there is not: with the name dialog's
-            // keyboard open the body shrinks (resizeToAvoidBottom-
-            // Inset) and a fixed centred column overflowed by
-            // ~12px. The ConstrainedBox pins the content to at
-            // least the available height (so Center still centres
-            // it) while letting it grow — and the scroll view take
-            // over — when it no longer fits.
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                return SingleChildScrollView(
-                  child: ConstrainedBox(
-                    constraints:
-                        BoxConstraints(minHeight: constraints.maxHeight),
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                    ClipOval(
-                      child: BackdropFilter(
-                        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                        child: Container(
-                          width: 96,
-                          height: 96,
-                          decoration: BoxDecoration(
-                            color: VydraColors.surfaceFrosted,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: VydraColors.border),
-                          ),
-                          child: const Icon(
-                            Icons.video_library_outlined,
-                            size: 42,
-                            color: VydraColors.textSecondary,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    const Text(
-                      'No projects yet',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w600,
-                        color: VydraColors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Your edits will live here. Start one and cut it '
-                      'by hand — or tell your AI what to make.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: VydraColors.textSecondary,
-                      ),
-                    ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
+          const ChromeEmblem(kind: 'clapper', size: 92),
+          const SizedBox(height: 16),
+          const Text(
+            'No projects yet',
+            style: TextStyle(
+              fontSize: 19,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Your edits will live here. Start one above and cut '
+            'it by hand — or tell your AI what to make.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13,
+              color: VydraColors.textSecondary,
             ),
           ),
         ],
       ),
+    );
+  }
+
+  /// PROJECTS: the full list, with the create row on top.
+  Widget _buildProjectsView() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _viewHeader('Projects'),
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                  children: <Widget>[
+                    _buildCreateOptions(),
+                    const SizedBox(height: 18),
+                    if (_projects.isEmpty)
+                      _buildNoProjects()
+                    else
+                      for (final Project project in _projects)
+                        _ProjectCard(
+                          project: project,
+                          thumbPath: _thumbFor(project),
+                          onTap: () => _openProject(project),
+                          onRename: () =>
+                              _renameProjectFromList(project),
+                          onDelete: () => _confirmDelete(project),
+                        ),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  /// PREMIUM: the real Premium body (trial status, unlocks,
+  /// plans, card redeem) inside the shell.
+  Widget _buildPremiumView() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _viewHeader('Premium'),
+        const Expanded(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: PremiumBody(),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// PROFILE: real app info only — version, the projects on
+  /// this device, the live Pass status, and the touch-feedback
+  /// setting. Nothing decorative pretending to be data.
+  Widget _buildProfileView() {
+    final int videos =
+        _projects.where((Project p) => !p.isPhoto && !p.isAudio).length;
+    final int photos = _projects.where((Project p) => p.isPhoto).length;
+    final int audios = _projects.where((Project p) => p.isAudio).length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _viewHeader('Profile'),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  gradient: VydraColors.glassSheen,
+                  color: VydraColors.glassSurface,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: VydraColors.border),
+                ),
+                child: const Row(
+                  children: <Widget>[
+                    ChromeEmblem(kind: 'logo', size: 46),
+                    SizedBox(width: 12),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        VydraWordmark(fontSize: 22),
+                        Text(
+                          'Version $kVydraVersionLabel',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: VydraColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              _profileRow(
+                Icons.folder_outlined,
+                'Projects on this device',
+                '${_projects.length} — $videos video · $photos photo · $audios audio',
+              ),
+              ListenableBuilder(
+                listenable: PremiumController.instance,
+                builder: (BuildContext context, Widget? _) {
+                  final PremiumController pc =
+                      PremiumController.instance;
+                  return _profileRow(
+                    Icons.workspace_premium_outlined,
+                    'Vydra Pass',
+                    pc.loaded
+                        ? pc.statusNow().statusLine
+                        : 'Checking…',
+                  );
+                },
+              ),
+              ListenableBuilder(
+                listenable: AppSettings.instance,
+                builder: (BuildContext context, Widget? _) {
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    decoration: BoxDecoration(
+                      color: VydraColors.surfaceFrosted,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: VydraColors.border),
+                    ),
+                    child: SwitchListTile(
+                      title: const Text(
+                        'Touch feedback',
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: VydraColors.textPrimary,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'A small vibration on key actions — '
+                        'tapping tools, splitting, applying, '
+                        'exporting.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: VydraColors.textSecondary,
+                        ),
+                      ),
+                      value: AppSettings.instance.hapticsOn,
+                      onChanged: (bool v) =>
+                          AppSettings.instance.setHapticsOn(v),
+                    ),
+                  );
+                },
+              ),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: VydraColors.surfaceFrosted,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: VydraColors.border),
+                ),
+                child: const Text(
+                  'Vydra is a video, photo and audio editor that '
+                  'respects your work: projects and media stay on '
+                  'this device, the manual tools are free, and '
+                  'Vydra Pass unlocks the AI door and the pro '
+                  'audio tools. You can also connect your own AI '
+                  'and let it drive the edit.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.45,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _profileRow(IconData icon, String title, String value) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: VydraColors.surfaceFrosted,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(icon, size: 19, color: VydraColors.silver),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  value,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+}
+
+/// One studio entry on Home (Premium Feel round, Sheroz's
+/// reference): a glossy glass card with crafted chrome emblem
+/// art, the studio's name and tagline, and a circular arrow
+/// button. Square by default; [wide] makes the horizontal
+/// variant (Audio Editor, under the two squares).
+class _StudioCard extends StatelessWidget {
+  const _StudioCard({
+    required this.emblem,
+    required this.name,
+    required this.tagline,
+    required this.onTap,
+    this.wide = false,
+  });
+
+  final String emblem;
+  final String name;
+  final String tagline;
+  final VoidCallback onTap;
+  final bool wide;
+
+  Widget _arrowButton() {
+    return Container(
+      width: 34,
+      height: 34,
+      decoration: BoxDecoration(
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
+        shape: BoxShape.circle,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: const Icon(
+        Icons.arrow_forward,
+        size: 16,
+        color: VydraColors.silver,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget card = Container(
+      decoration: BoxDecoration(
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(20),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: onTap,
+          child: wide
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      ChromeEmblem(kind: emblem, size: 58),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              name,
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                color: VydraColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              tagline,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: VydraColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      _arrowButton(),
+                    ],
+                  ),
+                )
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      ChromeEmblem(kind: emblem, size: 66),
+                      const SizedBox(height: 12),
+                      Text(
+                        name,
+                        style: const TextStyle(
+                          fontSize: 16.5,
+                          fontWeight: FontWeight.w700,
+                          color: VydraColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        tagline,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: VydraColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      _arrowButton(),
+                    ],
+                  ),
+                ),
+        ),
+      ),
+    );
+    return _Pressable(
+      child: wide ? card : AspectRatio(aspectRatio: 0.92, child: card),
     );
   }
 }
@@ -773,11 +1762,16 @@ class _CreateOptionCard extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.emblem,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+
+  /// When set, crafted chrome emblem art replaces the icon
+  /// (Premium Feel round).
+  final String? emblem;
 
   @override
   Widget build(BuildContext context) {
@@ -798,7 +1792,10 @@ class _CreateOptionCard extends StatelessWidget {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: <Widget>[
-                Icon(icon, size: 44, color: VydraColors.silver),
+                if (emblem != null)
+                  ChromeEmblem(kind: emblem!, size: 46)
+                else
+                  Icon(icon, size: 44, color: VydraColors.silver),
                 const SizedBox(height: 12),
                 Text(
                   label,
@@ -930,116 +1927,203 @@ class _TextContentDialogState extends State<_TextContentDialog> {
   }
 }
 
-/// One saved project on the home screen: gradient card, name, date, and
-/// a delete affordance (the card also long-presses to delete).
+/// One saved project row (Premium Feel round, Sheroz's Home
+/// reference): a real thumbnail, the name, date and kind, a
+/// circular play button, and a 3-dot menu (Open / Rename /
+/// Delete). Long-press also deletes, as before.
 class _ProjectCard extends StatelessWidget {
   const _ProjectCard({
     required this.project,
+    required this.thumbPath,
     required this.onTap,
+    required this.onRename,
     required this.onDelete,
   });
 
   final Project project;
+  final String? thumbPath;
   final VoidCallback onTap;
+  final VoidCallback onRename;
   final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
-    final bool hasMedia = project.sourceVideoPath != null;
-    final String subtitle = project.isPhoto
-        ? '${_formatDate(project.createdAt)} · Photo'
+    final String kindLine = project.isPhoto
+        ? 'Photo'
         : project.isAudio
-            ? '${_formatDate(project.createdAt)} · Audio'
-            : hasMedia
-                ? '${_formatDate(project.createdAt)} · Video imported'
-            : _formatDate(project.createdAt);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: const BoxDecoration(
-        gradient: VydraColors.surfaceSheen,
-        borderRadius: VydraRadii.cardRadius,
-        border: Border.fromBorderSide(
-          BorderSide(color: VydraColors.border),
+            ? 'Audio'
+            : project.sourceVideoPath != null
+                ? 'Video · Imported'
+                : 'Video';
+    final Widget thumb = thumbPath != null
+        ? Image.file(
+            File(thumbPath!),
+            width: 92,
+            height: 66,
+            fit: BoxFit.cover,
+            errorBuilder: (BuildContext context, Object error,
+                StackTrace? stack) {
+              return _thumbPlaceholder();
+            },
+          )
+        : _thumbPlaceholder();
+    return _Pressable(
+      scale: 0.98,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        decoration: BoxDecoration(
+          gradient: VydraColors.glassSheen,
+          color: VydraColors.glassSurface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: VydraColors.border),
         ),
-      ),
-      child: ListTile(
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        leading: project.thumbnailPath != null
-            ? ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.file(
-                  File(project.thumbnailPath!),
-                  width: 44,
-                  height: 44,
-                  fit: BoxFit.cover,
-                  errorBuilder: (BuildContext context, Object error,
-                      StackTrace? stack) {
-                    return Container(
-                      width: 44,
-                      height: 44,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(16),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: onTap,
+            onLongPress: onDelete,
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: <Widget>[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: SizedBox(width: 92, height: 66, child: thumb),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          project.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: VydraColors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: <Widget>[
+                            const Icon(
+                              Icons.calendar_today_outlined,
+                              size: 11,
+                              color: VydraColors.textTertiary,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              _formatDate(project.createdAt),
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: VydraColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Row(
+                          children: <Widget>[
+                            Icon(
+                              project.isPhoto
+                                  ? Icons.image_outlined
+                                  : project.isAudio
+                                      ? Icons.audiotrack
+                                      : Icons.movie_outlined,
+                              size: 11,
+                              color: VydraColors.textTertiary,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              kindLine,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: VydraColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: onTap,
+                    child: Container(
+                      width: 40,
+                      height: 40,
                       decoration: BoxDecoration(
-                        color: VydraColors.surfaceFrosted,
-                        borderRadius: BorderRadius.circular(12),
+                        gradient: VydraColors.glassSheen,
+                        color: VydraColors.glassSurface,
+                        shape: BoxShape.circle,
                         border: Border.all(color: VydraColors.border),
                       ),
                       child: const Icon(
-                        Icons.movie_outlined,
-                        size: 22,
-                        color: VydraColors.textSecondary,
+                        Icons.play_arrow,
+                        size: 20,
+                        color: VydraColors.silver,
                       ),
-                    );
-                  },
-                ),
-              )
-            : Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: VydraColors.surfaceFrosted,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: VydraColors.border),
-                ),
-                child: Icon(
-                  project.isPhoto
-                      ? Icons.image_outlined
-                      : project.isAudio
-                          ? Icons.audiotrack
-                          : Icons.movie_outlined,
-                  size: 22,
-                  color: VydraColors.textSecondary,
-                ),
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    icon: const Icon(
+                      Icons.more_vert,
+                      size: 20,
+                      color: VydraColors.textSecondary,
+                    ),
+                    color: VydraColors.surfaceRaised,
+                    onSelected: (String value) {
+                      if (value == 'open') onTap();
+                      if (value == 'rename') onRename();
+                      if (value == 'delete') onDelete();
+                    },
+                    itemBuilder: (BuildContext context) =>
+                        <PopupMenuEntry<String>>[
+                      const PopupMenuItem<String>(
+                        value: 'open',
+                        child: Text('Open'),
+                      ),
+                      const PopupMenuItem<String>(
+                        value: 'rename',
+                        child: Text('Rename'),
+                      ),
+                      const PopupMenuItem<String>(
+                        value: 'delete',
+                        child: Text('Delete'),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-        title: Text(
-          project.name,
-          style: const TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-            color: VydraColors.textPrimary,
+            ),
           ),
         ),
-        subtitle: Text(
-          subtitle,
-          style: const TextStyle(
-            fontSize: 12,
-            color: VydraColors.textSecondary,
-          ),
+      ),
+    );
+  }
+
+  Widget _thumbPlaceholder() {
+    return Container(
+      width: 92,
+      height: 66,
+      color: VydraColors.surfaceFrosted,
+      child: Center(
+        child: ChromeEmblem(
+          kind: project.isPhoto
+              ? 'photo'
+              : project.isAudio
+                  ? 'audio'
+                  : 'clapper',
+          size: 40,
         ),
-        trailing: IconButton(
-          icon: const Icon(
-            Icons.delete_outline,
-            size: 20,
-            color: VydraColors.textTertiary,
-          ),
-          tooltip: 'Delete project',
-          onPressed: onDelete,
-        ),
-        onTap: onTap,
-        onLongPress: onDelete,
       ),
     );
   }
 }
+
 
 /// One extra track's preview player (an overlay video track or
 /// an extra audio track): the controller currently loaded for
@@ -4401,6 +5485,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     if (positionMs > clip.startMs + _minSegmentMs &&
         positionMs < clip.endMs - _minSegmentMs) {
+      VydraHaptics.action();
       setState(() {
         _clips = <EditClip>[
           ..._clips.sublist(0, _currentClipIndex),
@@ -4678,6 +5763,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final VideoPlayerController? active = _controller;
     if (active == null) return;
+    VydraHaptics.action();
     setState(() {
       _exporting = true;
       _exportProgress = null;
@@ -5662,7 +6748,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   Icons.workspace_premium_outlined,
                   size: 22,
                   // Vydra Pass gold — its signature colour.
-                  color: Color(0xFFFFD54F),
+                  color: Color(0xFFD9BB8E),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -6967,6 +8053,7 @@ class _EditorScreenState extends State<EditorScreen> {
             'Undo reverses them.';
       }
     });
+    if (failure == null) VydraHaptics.action();
     _showSnack(
       context,
       failure == null
@@ -11618,6 +12705,45 @@ class _EditorScreenState extends State<EditorScreen> {
             ],
           ),
           looksRow(),
+          // Hero dials (Premium Feel round): the four most-
+          // reached-for parameters as rotary dials; the full
+          // slider set stays in the sections below.
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                _DialControl(
+                  label: 'Exposure',
+                  value: _grade.exposure,
+                  onChanged: (int v) =>
+                      _setGrade(_grade.copyWith(exposure: v)),
+                  onChangeEnd: _persistGrade,
+                ),
+                _DialControl(
+                  label: 'Temperature',
+                  value: _grade.temperature,
+                  onChanged: (int v) =>
+                      _setGrade(_grade.copyWith(temperature: v)),
+                  onChangeEnd: _persistGrade,
+                ),
+                _DialControl(
+                  label: 'Tint',
+                  value: _grade.tint,
+                  onChanged: (int v) =>
+                      _setGrade(_grade.copyWith(tint: v)),
+                  onChangeEnd: _persistGrade,
+                ),
+                _DialControl(
+                  label: 'Saturation',
+                  value: _grade.saturation,
+                  onChanged: (int v) =>
+                      _setGrade(_grade.copyWith(saturation: v)),
+                  onChangeEnd: _persistGrade,
+                ),
+              ],
+            ),
+          ),
           section('Light', Icons.wb_sunny_outlined, 'light', <Widget>[
             slider(
               'Exposure',
@@ -14327,17 +15453,6 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
               const SizedBox(width: 4),
             ],
-            _HistoryButton(
-              icon: Icons.undo,
-              tooltip: 'Undo',
-              onPressed: _undoStack.isEmpty ? null : _undo,
-            ),
-            const SizedBox(width: 4),
-            _HistoryButton(
-              icon: Icons.redo,
-              tooltip: 'Redo',
-              onPressed: _redoStack.isEmpty ? null : _redo,
-            ),
           ] else if (clip != null) ...<Widget>[
             _DeleteIconButton(onPressed: _deleteSelectedClip),
             const SizedBox(width: 4),
@@ -14345,18 +15460,6 @@ class _EditorScreenState extends State<EditorScreen> {
               icon: clip.muted ? Icons.volume_off : Icons.volume_up,
               tooltip: clip.muted ? 'Unmute part' : 'Mute part',
               onPressed: _toggleSelectedClipMuted,
-            ),
-            const SizedBox(width: 4),
-            _HistoryButton(
-              icon: Icons.undo,
-              tooltip: 'Undo',
-              onPressed: _undoStack.isEmpty ? null : _undo,
-            ),
-            const SizedBox(width: 4),
-            _HistoryButton(
-              icon: Icons.redo,
-              tooltip: 'Redo',
-              onPressed: _redoStack.isEmpty ? null : _redo,
             ),
           ],
           if (_hasCuts)
@@ -14462,26 +15565,48 @@ class _EditorScreenState extends State<EditorScreen> {
                 onPressed:
                     totalMs > 0 ? () => _zoomTimelineBy(1 / 1.5) : null,
               ),
-              TextButton(
-                onPressed: _timelinePps == null ? null : _resetTimelineZoom,
-                child: Text(
-                  _timelinePps == null
-                      ? 'Fit'
-                      : '${_timelinePps!.toStringAsFixed(0)} px/s',
-                  style: const TextStyle(fontSize: 10),
+              const SizedBox(width: 2),
+              // The zoom scale as a small text chip (Premium
+              // Feel slimming): tapping it fits the whole edit.
+              GestureDetector(
+                onTap: _timelinePps == null ? null : _resetTimelineZoom,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: VydraColors.glassSheen,
+                    color: VydraColors.glassSurface,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: VydraColors.border),
+                  ),
+                  child: Text(
+                    _timelinePps == null
+                        ? 'Fit'
+                        : '${_timelinePps!.toStringAsFixed(0)} px/s',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: _timelinePps == null
+                          ? VydraColors.textTertiary
+                          : VydraColors.silver,
+                    ),
+                  ),
                 ),
               ),
+              const SizedBox(width: 2),
               _HistoryButton(
                 icon: Icons.add,
                 tooltip: 'Zoom timeline in',
                 onPressed:
                     totalMs > 0 ? () => _zoomTimelineBy(1.5) : null,
               ),
-              const SizedBox(width: 4),
-              // Undo/redo live here too — always visible on the
-              // Edit tab, not just while the selection row is
-              // open (undo matters most right after a delete,
-              // when that row may have closed).
+              const SizedBox(width: 6),
+              // THE undo/redo pair — its one home (Premium Feel
+              // dedupe): always visible here in the transport
+              // header, so it also serves right after a delete,
+              // when the selection row may have closed.
               _HistoryButton(
                 icon: Icons.undo,
                 tooltip: 'Undo',
@@ -14856,6 +15981,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       contentWidth,
                       totalMs,
                       _aTracks[t],
+                      video: false,
                       muted: _aTrackMutedAt(t),
                       selectedIndex: (selectedOverlay != null &&
                               !selectedOverlay.video &&
@@ -15034,6 +16160,14 @@ class _EditorScreenState extends State<EditorScreen> {
                                                     contentWidth - 6.0,
                                                   )
                                                   .toDouble();
+                                          final int chipMs =
+                                              _previewingExport
+                                                  ? value.position
+                                                      .inMilliseconds
+                                                  : _editPositionMs(
+                                                      value.position
+                                                          .inMilliseconds,
+                                                    );
                                           return Stack(
                                             children: <Widget>[
                                               Positioned(
@@ -15043,16 +16177,33 @@ class _EditorScreenState extends State<EditorScreen> {
                                                 width: 12,
                                                 child: Column(
                                                   children: <Widget>[
-                                                    Container(
-                                                      width: 10,
-                                                      height: 10,
-                                                      decoration:
-                                                          const BoxDecoration(
-                                                        color: VydraColors
-                                                            .silver,
-                                                        shape:
-                                                            BoxShape
-                                                                .circle,
+                                                    // The diamond
+                                                    // handle (Premium
+                                                    // Feel round): the
+                                                    // playhead wears the
+                                                    // accent metal with
+                                                    // a shaped grip.
+                                                    Transform.rotate(
+                                                      angle: math.pi / 4,
+                                                      child: Container(
+                                                        width: 9,
+                                                        height: 9,
+                                                        decoration:
+                                                            BoxDecoration(
+                                                          color: VydraColors
+                                                              .silver,
+                                                          border: Border.all(
+                                                            color: const Color(
+                                                              0xFF09090B,
+                                                            ),
+                                                            width: 1,
+                                                          ),
+                                                          borderRadius:
+                                                              BorderRadius
+                                                                  .circular(
+                                                                    2,
+                                                                  ),
+                                                        ),
                                                       ),
                                                     ),
                                                     Expanded(
@@ -15066,6 +16217,60 @@ class _EditorScreenState extends State<EditorScreen> {
                                                       ),
                                                     ),
                                                   ],
+                                                ),
+                                              ),
+                                              // The playhead's timecode
+                                              // chip (display only —
+                                              // the transport header
+                                              // keeps the full pair).
+                                              Positioned(
+                                                left: (headX - 23)
+                                                    .clamp(
+                                                      0.0,
+                                                      contentWidth - 46,
+                                                    )
+                                                    .toDouble(),
+                                                top: 13,
+                                                width: 46,
+                                                child: Center(
+                                                  child: Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 2,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: const Color(
+                                                        0xB809090B,
+                                                      ),
+                                                      borderRadius:
+                                                          BorderRadius
+                                                              .circular(999),
+                                                      border: Border.all(
+                                                        color: VydraColors
+                                                            .border,
+                                                      ),
+                                                    ),
+                                                    child: Text(
+                                                      _formatDuration(
+                                                        Duration(
+                                                          milliseconds:
+                                                              chipMs,
+                                                        ),
+                                                      ),
+                                                      style: const TextStyle(
+                                                        fontSize: 8.5,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: VydraColors
+                                                            .silver,
+                                                        fontFeatures: <FontFeature>[
+                                                          FontFeature
+                                                              .tabularFigures(),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
                                                 ),
                                               ),
                                             ],
@@ -15148,11 +16353,17 @@ class _EditorScreenState extends State<EditorScreen> {
     VoidCallback? onTap,
     VoidCallback? onLongPress,
   }) {
+    // Type tints (Premium Feel round): video lane chips wear a
+    // plum wash, audio lane chips a violet one — the same
+    // colours as their clip blocks.
+    final bool isVideoLane = label.startsWith('V');
     final Widget chip = Container(
       width: 30,
       height: height,
       decoration: BoxDecoration(
-        color: VydraColors.surfaceRaised,
+        color: isVideoLane
+            ? const Color(0xFF2C2136)
+            : const Color(0xFF231A33),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: VydraColors.border),
       ),
@@ -15327,7 +16538,7 @@ class _EditorScreenState extends State<EditorScreen> {
         for (int i = 0; i < count; i++)
           Expanded(
             child: (frames == null || frames[i] == null)
-                ? const ColoredBox(color: Color(0xFF26262C))
+                ? const ColoredBox(color: Color(0xFF3D2C46))
                 : _filmstripCell(frames[i]!, metallic),
           ),
       ],
@@ -15467,7 +16678,7 @@ class _EditorScreenState extends State<EditorScreen> {
                               ) -
                               xFor(_clipStartOffset(i) / totalMs),
                         )
-                      : const ColoredBox(color: Color(0xFF26262C)),
+                      : const ColoredBox(color: Color(0xFF3D2C46)),
                 ),
                 // A silver divider on every join between clips.
                 if (i > 0)
@@ -15597,7 +16808,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return Container(
       height: 34,
       decoration: BoxDecoration(
-        color: const Color(0xFF101010),
+        color: const Color(0xFF17121F),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: VydraColors.border),
       ),
@@ -15621,8 +16832,8 @@ class _EditorScreenState extends State<EditorScreen> {
                       // the lane is decoration, but its state is
                       // honest.
                       color: muted
-                          ? const Color(0xFF45454B)
-                          : const Color(0xFF7A7A80),
+                          ? const Color(0xFF55486E)
+                          : const Color(0xFF9A7BD0),
                     ),
                 ],
               ),
@@ -15713,6 +16924,7 @@ class _EditorScreenState extends State<EditorScreen> {
     List<OverlayClip> entries, {
     int? selectedIndex,
     bool muted = false,
+    bool video = true,
   }) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
@@ -15737,9 +16949,16 @@ class _EditorScreenState extends State<EditorScreen> {
                       xFor(entries[i].startOffsetMs / totalMs),
                   child: Container(
                     decoration: BoxDecoration(
+                      // Type tints (Premium Feel round): video
+                      // blocks plum, audio blocks violet, like
+                      // the main lanes.
                       color: muted
-                          ? const Color(0xFF1B1B20)
-                          : const Color(0xFF2E2E35),
+                          ? (video
+                              ? const Color(0xFF241B2C)
+                              : const Color(0xFF1D1628))
+                          : (video
+                              ? const Color(0xFF3D2C46)
+                              : const Color(0xFF2E2140)),
                       borderRadius: BorderRadius.circular(4),
                       border: Border.all(
                         color: selectedIndex == i
@@ -19517,6 +20736,34 @@ class _EditorScreenState extends State<EditorScreen> {
               ],
             ),
           ),
+          // Export as a filled gold pill (Premium Feel round):
+          // the primary action wears the metal in the header.
+          // It just selects the Export tab — the strip-hide
+          // rule and the export card there are unchanged.
+          if (!_photoMode) ...<Widget>[
+            GestureDetector(
+              onTap: () => _onTabSelected(5),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  gradient: VydraColors.silverGradient,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: const Text(
+                  'Export',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF09090B),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+          ],
           IconButton(
             icon: const Icon(
               Icons.settings_outlined,
@@ -19526,6 +20773,93 @@ class _EditorScreenState extends State<EditorScreen> {
             onPressed: _openSettings,
           ),
         ],
+      ),
+    );
+  }
+
+  /// The preview frame dressing (Premium Feel round, from the
+  /// luxury reference): thin gold corner brackets on the stage
+  /// and a small timecode chip at the bottom centre. DISPLAY
+  /// ONLY — the transport stays in the timeline block, and
+  /// tapping the picture still toggles play/pause.
+  Widget _stageFrameOverlay() {
+    Widget corner(bool top, bool left) {
+      const BorderSide gold = BorderSide(
+        color: VydraColors.silver,
+        width: 2,
+      );
+      return Positioned(
+        top: top ? 6 : null,
+        bottom: top ? null : 6,
+        left: left ? 6 : null,
+        right: left ? null : 6,
+        child: Container(
+          width: 18,
+          height: 18,
+          decoration: BoxDecoration(
+            border: Border(
+              top: top ? gold : BorderSide.none,
+              bottom: top ? BorderSide.none : gold,
+              left: left ? gold : BorderSide.none,
+              right: left ? BorderSide.none : gold,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Stack(
+          children: <Widget>[
+            corner(true, true),
+            corner(true, false),
+            corner(false, true),
+            corner(false, false),
+            if (!_photoMode && _controller != null && _videoReady)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 8,
+                child: Center(
+                  child: ValueListenableBuilder<VideoPlayerValue>(
+                    valueListenable: _controller!,
+                    builder: (
+                      BuildContext context,
+                      VideoPlayerValue value,
+                      Widget? child,
+                    ) {
+                      final int ms = _previewingExport
+                          ? value.position.inMilliseconds
+                          : _editPositionMs(value.position.inMilliseconds);
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xA809090B),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: VydraColors.border),
+                        ),
+                        child: Text(
+                          _formatDuration(Duration(milliseconds: ms)),
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: VydraColors.silver,
+                            fontFeatures: <FontFeature>[
+                              FontFeature.tabularFigures(),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -19557,13 +20891,19 @@ class _EditorScreenState extends State<EditorScreen> {
     if (fill) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-        child: Container(
-          width: double.infinity,
-          decoration: stageDecoration,
-          child: ClipRRect(
-            borderRadius: VydraRadii.sheetRadius,
-            child: _withStageZoom(_buildPreviewContent()),
-          ),
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            Container(
+              width: double.infinity,
+              decoration: stageDecoration,
+              child: ClipRRect(
+                borderRadius: VydraRadii.sheetRadius,
+                child: _withStageZoom(_buildPreviewContent()),
+              ),
+            ),
+            _stageFrameOverlay(),
+          ],
         ),
       );
     }
@@ -19585,12 +20925,18 @@ class _EditorScreenState extends State<EditorScreen> {
           constraints: BoxConstraints(maxHeight: maxStageHeight),
           child: AspectRatio(
             aspectRatio: aspectRatio,
-            child: Container(
-              decoration: stageDecoration,
-              child: ClipRRect(
-                borderRadius: VydraRadii.sheetRadius,
-                child: _withStageZoom(_buildPreviewContent()),
-              ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                Container(
+                  decoration: stageDecoration,
+                  child: ClipRRect(
+                    borderRadius: VydraRadii.sheetRadius,
+                    child: _withStageZoom(_buildPreviewContent()),
+                  ),
+                ),
+                _stageFrameOverlay(),
+              ],
             ),
           ),
         ),
@@ -20731,20 +22077,21 @@ class _HistoryButton extends StatelessWidget {
       message: tooltip,
       child: InkWell(
         onTap: onPressed,
-        borderRadius: BorderRadius.circular(9),
+        borderRadius: BorderRadius.circular(10),
         child: Container(
-          width: 32,
-          height: 32,
+          width: 34,
+          height: 34,
           decoration: BoxDecoration(
-            color: VydraColors.surfaceFrosted,
-            borderRadius: BorderRadius.circular(9),
+            gradient: VydraColors.glassSheen,
+            color: VydraColors.glassSurface,
+            borderRadius: BorderRadius.circular(10),
             border: Border.all(color: VydraColors.border),
           ),
           child: Icon(
             icon,
-            size: 17,
+            size: 19,
             color: enabled
-                ? VydraColors.textSecondary
+                ? VydraColors.silver
                 : VydraColors.textTertiary,
           ),
         ),
@@ -21338,6 +22685,139 @@ class _WheelPainter extends CustomPainter {
       oldDelegate.puck != puck || oldDelegate.puckColor != puckColor;
 }
 
+/// A rotary dial for a hero grade parameter (Premium Feel
+/// round, from Sheroz's luxury-editor reference): a gold arc
+/// sweeping 270 degrees, the numeric value in the centre.
+/// Drag vertically to turn it (up = more), double-tap resets.
+/// The value itself lives in GradeSettings; the dial only
+/// renders and reports, like the wheels.
+class _DialControl extends StatelessWidget {
+  const _DialControl({
+    required this.label,
+    required this.value,
+    required this.onChanged,
+    required this.onChangeEnd,
+  });
+
+  final String label;
+  final int value;
+  final ValueChanged<int> onChanged;
+  final VoidCallback onChangeEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        GestureDetector(
+          onVerticalDragUpdate: (DragUpdateDetails d) {
+            final int next = (value - d.delta.dy * 0.6)
+                .round()
+                .clamp(-100, 100);
+            if (next != value) onChanged(next);
+          },
+          onVerticalDragEnd: (_) => onChangeEnd(),
+          onDoubleTap: () {
+            onChanged(0);
+            onChangeEnd();
+          },
+          child: SizedBox(
+            width: 58,
+            height: 58,
+            child: CustomPaint(
+              painter: _DialPainter(fraction: (value + 100) / 200),
+              child: Center(
+                child: Text(
+                  value == 0 ? '0' : (value > 0 ? '+$value' : '$value'),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: VydraColors.silver,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Paints the dial: a frosted disc, the 270-degree track, and
+/// the gold value arc.
+class _DialPainter extends CustomPainter {
+  _DialPainter({required this.fraction});
+
+  final double fraction;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Offset centre = Offset(size.width / 2, size.height / 2);
+    final double radius = size.width / 2 - 3;
+    canvas.drawCircle(
+      centre,
+      radius,
+      Paint()..color = VydraColors.surfaceFrosted,
+    );
+    canvas.drawCircle(
+      centre,
+      radius,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..color = VydraColors.border,
+    );
+    final Rect arcRect = Rect.fromCircle(center: centre, radius: radius - 2);
+    canvas.drawArc(
+      arcRect,
+      math.pi * 0.75,
+      math.pi * 1.5,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..color = VydraColors.border,
+    );
+    if (fraction > 0) {
+      canvas.drawArc(
+        arcRect,
+        math.pi * 0.75,
+        math.pi * 1.5 * fraction,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3
+          ..strokeCap = StrokeCap.round
+          ..color = VydraColors.silver,
+      );
+      // The gold thumb dot riding the arc's end (the
+      // reference dial's signature detail).
+      final double endAngle =
+          math.pi * 0.75 + math.pi * 1.5 * fraction;
+      final Offset dot = Offset(
+        centre.dx + (radius - 2) * math.cos(endAngle),
+        centre.dy + (radius - 2) * math.sin(endAngle),
+      );
+      canvas.drawCircle(dot, 4, Paint()..color = const Color(0xFF8E7553));
+      canvas.drawCircle(dot, 3, Paint()..color = const Color(0xFFEACC9C));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DialPainter oldDelegate) =>
+      oldDelegate.fraction != fraction;
+}
+
 /// One labelled trim slider row: "Start", the slider, and its time.
 class _TrimSliderRow extends StatelessWidget {
   const _TrimSliderRow({
@@ -21817,7 +23297,7 @@ class _ExportCard extends StatelessWidget {
 /// selected tile (Trim, while its sliders are expanded) takes the
 /// accent — the design system's "active tool" moment. Premium tools
 /// wear a tiny silver "Pass" tag on the icon square's corner.
-class _DockTile extends StatelessWidget {
+class _DockTile extends StatefulWidget {
   const _DockTile({
     required this.icon,
     required this.label,
@@ -21839,8 +23319,23 @@ class _DockTile extends StatelessWidget {
   final Color? accentColor;
 
   @override
+  State<_DockTile> createState() => _DockTileState();
+}
+
+class _DockTileState extends State<_DockTile> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed != value && mounted) {
+      setState(() => _pressed = value);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final Color? accent = accentColor ?? kToolAccentColors[label];
+    final bool selected = widget.selected;
+    final bool premium = widget.premium;
+    final Color? accent = widget.accentColor ?? kToolAccentColors[widget.label];
     final Widget iconBox = Container(
       width: 28,
       height: 28,
@@ -21861,7 +23356,7 @@ class _DockTile extends StatelessWidget {
         ),
       ),
       child: Icon(
-        icon,
+        widget.icon,
         size: 14,
         color: accent ??
             (selected
@@ -21872,62 +23367,77 @@ class _DockTile extends StatelessWidget {
       ),
     );
     return InkWell(
-      onTap: onTap,
+      onTap: widget.onTap == null
+          ? null
+          : () {
+              // Tile taps tick (Premium Feel round) — routed
+              // through the settings-gated helper.
+              VydraHaptics.tap();
+              widget.onTap!();
+            },
+      onTapDown: (_) => _setPressed(true),
+      onTapUp: (_) => _setPressed(false),
+      onTapCancel: () => _setPressed(false),
       borderRadius: BorderRadius.circular(10),
-      child: Container(
-        width: 50,
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            if (premium)
-              Stack(
-                clipBehavior: Clip.none,
-                children: <Widget>[
-                  iconBox,
-                  Positioned(
-                    top: -5,
-                    right: -10,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: VydraColors.accentSoft,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: VydraColors.silver),
-                      ),
-                      child: const Text(
-                        'Pass',
-                        style: TextStyle(
-                          fontSize: 8,
-                          fontWeight: FontWeight.w700,
-                          color: VydraColors.silver,
+      child: AnimatedScale(
+        scale: _pressed ? 0.93 : 1.0,
+        duration: const Duration(milliseconds: 110),
+        curve: Curves.easeOut,
+        child: Container(
+          width: 50,
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (premium)
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    iconBox,
+                    Positioned(
+                      top: -5,
+                      right: -10,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: VydraColors.accentSoft,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: VydraColors.silver),
+                        ),
+                        child: const Text(
+                          'Pass',
+                          style: TextStyle(
+                            fontSize: 8,
+                            fontWeight: FontWeight.w700,
+                            color: VydraColors.silver,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
-              )
-            else
-              iconBox,
-            const SizedBox(height: 3),
-            Text(
-              label,
-              maxLines: 2,
-              textAlign: TextAlign.center,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 9,
-                height: 1.1,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: selected
-                    ? VydraColors.textPrimary
-                    : VydraColors.textSecondary,
+                  ],
+                )
+              else
+                iconBox,
+              const SizedBox(height: 3),
+              Text(
+                widget.label,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 9,
+                  height: 1.1,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected
+                      ? VydraColors.textPrimary
+                      : VydraColors.textSecondary,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

@@ -20,9 +20,9 @@
                 android:startY="43.1"
                 android:endX="54"
                 android:endY="64.9">
-              <item android:offset="0.0" android:color="#F5F5F7"/>
-              <item android:offset="0.5" android:color="#C7C7CC"/>
-              <item android:offset="1.0" android:color="#7A7A80"/>
+              <item android:offset="0.0" android:color="#EACC9C"/>
+              <item android:offset="0.5" android:color="#C8AA7F"/>
+              <item android:offset="1.0" android:color="#8E7553"/>
             </gradient>
         </aapt:attr>
     </path>
@@ -34,9 +34,9 @@
                 android:startY="43.1"
                 android:endX="54"
                 android:endY="64.9">
-              <item android:offset="0.0" android:color="#F5F5F7"/>
-              <item android:offset="0.5" android:color="#C7C7CC"/>
-              <item android:offset="1.0" android:color="#7A7A80"/>
+              <item android:offset="0.0" android:color="#EACC9C"/>
+              <item android:offset="0.5" android:color="#C8AA7F"/>
+              <item android:offset="1.0" android:color="#8E7553"/>
             </gradient>
         </aapt:attr>
     </path>
@@ -48,9 +48,9 @@
                 android:startY="43.1"
                 android:endX="54"
                 android:endY="64.9">
-              <item android:offset="0.0" android:color="#F5F5F7"/>
-              <item android:offset="0.5" android:color="#C7C7CC"/>
-              <item android:offset="1.0" android:color="#7A7A80"/>
+              <item android:offset="0.0" android:color="#EACC9C"/>
+              <item android:offset="0.5" android:color="#C8AA7F"/>
+              <item android:offset="1.0" android:color="#8E7553"/>
             </gradient>
         </aapt:attr>
     </path>
@@ -62,9 +62,9 @@
                 android:startY="43.1"
                 android:endX="54"
                 android:endY="64.9">
-              <item android:offset="0.0" android:color="#F5F5F7"/>
-              <item android:offset="0.5" android:color="#C7C7CC"/>
-              <item android:offset="1.0" android:color="#7A7A80"/>
+              <item android:offset="0.0" android:color="#EACC9C"/>
+              <item android:offset="0.5" android:color="#C8AA7F"/>
+              <item android:offset="1.0" android:color="#8E7553"/>
             </gradient>
         </aapt:attr>
     </path>
@@ -76,9 +76,9 @@
                 android:startY="43.1"
                 android:endX="54"
                 android:endY="64.9">
-              <item android:offset="0.0" android:color="#F5F5F7"/>
-              <item android:offset="0.5" android:color="#C7C7CC"/>
-              <item android:offset="1.0" android:color="#7A7A80"/>
+              <item android:offset="0.0" android:color="#EACC9C"/>
+              <item android:offset="0.5" android:color="#C8AA7F"/>
+              <item android:offset="1.0" android:color="#8E7553"/>
             </gradient>
         </aapt:attr>
     </path>

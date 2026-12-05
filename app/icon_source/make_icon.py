@@ -22,7 +22,7 @@ TEXT = "Vydra"
 VIEW = 108.0
 TARGET_INK_W = 0.60 * VIEW  # wordmark ink spans middle ~60% of the viewport
 
-GRADIENT = [(0.0, "#F5F5F7"), (0.5, "#C7C7CC"), (1.0, "#7A7A80")]
+GRADIENT = [(0.0, "#EACC9C"), (0.5, "#C8AA7F"), (1.0, "#8E7553")]
 
 
 def fmt(v):

@@ -16,54 +16,66 @@ import 'package:flutter/material.dart';
 class VydraColors {
   VydraColors._();
 
-  /// App/stage background — near-true black.
-  static const Color background = Color(0xFF050505);
+  /// App/stage background — near-true black (the Aura
+  /// reference's #09090B, adopted 2026-12-05).
+  static const Color background = Color(0xFF09090B);
 
-  /// Standard card/panel surface — neutral dark gray.
-  static const Color surface = Color(0xFF161616);
+  /// Standard card/panel surface (reference #131317).
+  static const Color surface = Color(0xFF131317);
 
   /// Frosted panel surface (translucent neutral gray, sits over the
   /// preview; the glass blur does the rest).
   static const Color surfaceFrosted = Color(0xCC1C1C1E);
 
-  /// Raised surface (sheets, snackbars, menus).
-  static const Color surfaceRaised = Color(0xFF1C1C1E);
+  /// Raised surface (sheets, snackbars, menus; reference
+  /// #27272F — a lighter lift than the old neutral gray).
+  static const Color surfaceRaised = Color(0xFF27272F);
 
   /// Hairline borders/dividers.
   static const Color border = Color(0x1FFFFFFF);
 
-  /// The one accent — white: active tool + premium only. On dark
-  /// surfaces it reads as a white icon/label; as a fill (primary
-  /// buttons, selection pill) it pairs with [onAccent] black text.
-  static const Color accent = Color(0xFFFFFFFF);
+  /// The one accent — champagne gold (METAL DECISION, Sheroz,
+  /// 2026-12-05: "Gold like the picture" — the accent metal is
+  /// gold on black, replacing chrome silver; these tokens are
+  /// the single source, so the metal is a token swap): active
+  /// tool + premium + selected states. On dark surfaces it
+  /// reads as a gold icon/label; as a fill (primary buttons,
+  /// selection pill) it pairs with [onAccent] black text.
+  static const Color accent = Color(0xFFD9BB8E);
 
-  /// Accent at low alpha (selection indicators, chips) — a subtle
-  /// light-gray wash.
-  static const Color accentSoft = Color(0x33FFFFFF);
+  /// Accent at low alpha (selection indicators, chips) — a
+  /// subtle gold wash.
+  static const Color accentSoft = Color(0x33D9BB8E);
 
-  /// Foreground on an accent fill — black (white button, black text).
+  /// Foreground on an accent fill — black (gold button, black text).
   static const Color onAccent = Color(0xFF000000);
 
-  /// Flat chrome-silver — the metallic companion to [accent]: chip
-  /// text/icons, the Pass chip border, anywhere a full gradient would
-  /// be too much.
-  static const Color silver = Color(0xFFD9D9DE);
+  /// Flat champagne gold — the metal token (historically named
+  /// silver from the chrome era; the VALUE is the metal, swapped
+  /// 2026-12-05): chip text/icons, the Pass chip border,
+  /// anywhere a full gradient would be too much.
+  static const Color silver = Color(0xFFD9BB8E);
 
-  /// Polished-chrome gradient: bright at the top, a hard bright band
-  /// through the middle, darker toward the bottom — like the metal
-  /// wordmark on the install screen. Used for the brand wordmark
-  /// (via ShaderMask) and for filled primary buttons.
+  /// Polished champagne-gold gradient — SAMPLED FROM THE
+  /// IMAGE Sheroz chose (2026-12-05, 1000264523_10_qrmy.jpg;
+  /// the image is the colour authority, not the HTML mockup's
+  /// hex ramp): percentiles of the Export pill's gold pixels —
+  /// highlight #EACC9C (p90), bright #D9BB8E (p70), primary
+  /// #C8AA7F (p50), mid #A68B63 (p25), deep bronze #8E7553
+  /// (p8). Warm, brushed, pale-luxury. Used for the brand
+  /// wordmark (via ShaderMask) and for filled primary buttons
+  /// (Export / Create).
   static const LinearGradient silverGradient = LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
     colors: <Color>[
-      Color(0xFFF5F5F7),
-      Color(0xFFEDEDF0),
-      Color(0xFFC7C7CC),
-      Color(0xFFAEAEB5),
-      Color(0xFF8E8E93),
+      Color(0xFFEACC9C),
+      Color(0xFFD9BB8E),
+      Color(0xFFC8AA7F),
+      Color(0xFFA68B63),
+      Color(0xFF8E7553),
     ],
-    stops: <double>[0.0, 0.38, 0.55, 0.78, 1.0],
+    stops: <double>[0.0, 0.3, 0.52, 0.78, 1.0],
   );
 
   /// A raised surface lit from above: [surface] with a soft white
@@ -189,7 +201,7 @@ const Map<String, Color> kToolAccentColors = <String, Color>{
   'Thumbnail': Color(0xFFF48FB1),
   'Background Jobs': Color(0xFF7986CB),
   // Export family.
-  'Vydra Pass': Color(0xFFFFD54F),
+  'Vydra Pass': Color(0xFFD9BB8E),
   'Quality Inspector': Color(0xFFAED581),
   'GIF Export': Color(0xFF4DD0E1),
   'Platform Presets': Color(0xFF90CAF9),
@@ -264,6 +276,42 @@ class VydraMotion {
 }
 
 /// Builds the single (dark-only) Vydra theme.
+/// The app version label shown on the Profile tab. Kept in
+/// step with pubspec.yaml's version by hand at each bump.
+const String kVydraVersionLabel = '0.11.19';
+
+/// Vydra's page transition (Premium Feel round): a short fade
+/// with a small rise, ease-out — calm and premium, never
+/// bouncy. Applied to every pushed route via the theme.
+class VydraPageTransitionsBuilder extends PageTransitionsBuilder {
+  const VydraPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final Animation<double> curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, 0.035),
+          end: Offset.zero,
+        ).animate(curved),
+        child: child,
+      ),
+    );
+  }
+}
+
 ThemeData buildVydraTheme() {
   const ColorScheme colorScheme = ColorScheme.dark(
     primary: VydraColors.accent,
@@ -287,6 +335,12 @@ ThemeData buildVydraTheme() {
     // assets (polish step), the platform fallback chain applies.
     fontFamily: 'Inter',
     fontFamilyFallback: const <String>['Roboto', 'sans-serif'],
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: <TargetPlatform, PageTransitionsBuilder>{
+        TargetPlatform.android: VydraPageTransitionsBuilder(),
+        TargetPlatform.iOS: VydraPageTransitionsBuilder(),
+      },
+    ),
     appBarTheme: const AppBarTheme(
       backgroundColor: VydraColors.background,
       foregroundColor: VydraColors.textPrimary,
