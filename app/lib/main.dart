@@ -2432,9 +2432,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The V1 timeline — THE cut model since the multi-clip round.
   /// An ordered list of clips, each a kept range of its OWN source
   /// file, played back to back; the export is their concatenation.
-  /// Empty until a source video has loaded; once loaded it always
-  /// holds at least one clip. One clip is the old trim case; two or
-  /// more is what used to be "parts mode" (split + delete on the
+  /// Empty until a source video has loaded — and empty again when
+  /// the user deletes the last clip, which returns the project to
+  /// the fresh no-video state. One clip is the old trim case; two
+  /// or more is what used to be "parts mode" (split + delete on the
   /// timeline) — except clips may now come from different files,
   /// and there are no gaps: deleted material simply is not a clip.
   List<EditClip> _clips = <EditClip>[];
@@ -4229,7 +4230,12 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Persists the V1 clips on the project — always in the new
   /// form: the clips list is written, the legacy trim/segments
   /// fields are cleared, and [Project.sourceVideoPath] is kept
-  /// mirroring the first clip's source.
+  /// mirroring the first clip's source. An emptied timeline
+  /// clears the mirror too (video projects only — a photo
+  /// project's source IS its photo): with no source stored, a
+  /// reload opens exactly like a fresh project instead of the
+  /// load path resurrecting a full-range clip from the old
+  /// primary source.
   Future<void> _persistClips() async {
     _pushHistory();
     widget.project.clips = List<EditClip>.of(_clips);
@@ -4238,6 +4244,8 @@ class _EditorScreenState extends State<EditorScreen> {
     widget.project.trimEndMs = null;
     if (_clips.isNotEmpty) {
       widget.project.sourceVideoPath = _clips.first.sourcePath;
+    } else if (!widget.project.isPhoto) {
+      widget.project.sourceVideoPath = null;
     }
     await widget.store.update(widget.project);
   }
@@ -5633,17 +5641,17 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// Deletes the timeline-selected V1 clip. The last remaining
-  /// clip can never be deleted — at least one clip must stay.
-  /// Deleting the clip on screen loads the one that takes its
-  /// place; deleting one before it just shifts the current index.
+  /// Deletes the timeline-selected V1 clip — including the
+  /// last one: deleting it returns the project to the true
+  /// empty state a new project starts in (see
+  /// [_teardownToEmptyTimeline]). Deleting the clip on screen
+  /// loads the one that takes its place; deleting one before
+  /// it just shifts the current index. The clip's A1 audio
+  /// segments ride on the clip itself, so they go with it, and
+  /// the A1 selection clears with the other selections.
   void _deleteSelectedClip() {
     final int? index = _validSelectedClip;
     if (index == null) return;
-    if (_clips.length <= 1) {
-      _showSnack(context, 'At least one clip must remain');
-      return;
-    }
     final bool wasPlaying = _controller?.value.isPlaying ?? false;
     setState(() {
       _clips = <EditClip>[
@@ -5652,8 +5660,11 @@ class _EditorScreenState extends State<EditorScreen> {
       ];
       _selectedClip = null;
       _selectedOverlay = null;
+      _a1Sel = null;
     });
-    if (index < _currentClipIndex) {
+    if (_clips.isEmpty) {
+      _teardownToEmptyTimeline();
+    } else if (index < _currentClipIndex) {
       _currentClipIndex -= 1;
     } else if (index == _currentClipIndex) {
       final int nextIndex =
@@ -5665,6 +5676,41 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     }
     _persistClips();
+  }
+
+  /// Unloads the player and closes every clip-scoped surface
+  /// after the last V1 clip leaves the timeline, landing the
+  /// editor in the same state a fresh project opens in: no
+  /// controller, the stage offers Import, the timeline stays
+  /// hidden until media returns. The extra tracks, texts and
+  /// overlays stay — deleting a clip never touched them, and
+  /// their lanes return with the next import. (The undo path's
+  /// empty branch in _restoreSnapshot does the same teardown
+  /// for a project whose source is gone entirely.)
+  void _teardownToEmptyTimeline() {
+    final VideoPlayerController? controller = _controller;
+    _controller = null;
+    _loadedSourcePath = null;
+    controller?.pause();
+    controller?.dispose();
+    _currentClipIndex = 0;
+    setState(() {
+      _videoReady = false;
+      _videoMissing = false;
+      _trimOpen = false;
+      _speedOpen = false;
+      _textOpen = false;
+      _gradeOpen = false;
+      _colorPanel = null;
+      _audioPanel = null;
+      _fxPanel = null;
+      _aiPanel = null;
+      _filmstripOpen = false;
+      _maskDrawMode = false;
+      _trackTapMode = false;
+      _gradedStillPath = null;
+      _gradedStillKey = null;
+    });
   }
 
   /// Deletes the timeline-selected extra-track entry and resets
@@ -5834,8 +5880,16 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _exportTrimmed({bool asJob = false}) async {
     final String? sourcePath = widget.project.sourceVideoPath;
     final VideoPlayerController? controller = _controller;
-    if (sourcePath == null || controller == null || _exporting) return;
-    if (_clips.isEmpty) return;
+    if (_exporting) return;
+    if (sourcePath == null || controller == null || _clips.isEmpty) {
+      // Nothing on the timeline: refuse plainly rather than
+      // silently doing nothing (the background-export button
+      // stays visible on an emptied project).
+      if (mounted) {
+        _showSnack(context, 'Add a clip first — there is nothing to export');
+      }
+      return;
+    }
     // Re-exporting overwrites the file the preview may be playing;
     // step back to the source first so nothing holds it open.
     if (_previewingExport) {
