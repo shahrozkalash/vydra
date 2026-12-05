@@ -466,8 +466,9 @@ String speedCurvePointsKey(List<SpeedPoint> points) => points
 
 /// One step in a clip's pre-render CHAIN (Curves & Time fix
 /// round, R7): a single native pass — 'reverse', 'speedCurve',
-/// 'motionBlur', 'stabilize', 'follow' or 'cutout' — rendered
-/// from the previous step's output. The chain is ORDERED and
+/// 'motionBlur', 'stabilize', 'follow', 'cutout' or
+/// 'cutoutAlpha' — rendered from the previous step's output.
+/// The chain is ORDERED and
 /// the order is the composition: steps render in list order,
 /// each from the file the step before it produced, rooted at
 /// the clip's own source span. Reverse and the speed curve
@@ -494,6 +495,17 @@ String speedCurvePointsKey(List<SpeedPoint> points) => points
 /// [noAudio] is the rendered outcome: true when this step's
 /// output carries no audio (the speed-curve render always;
 /// the others as their pass reported).
+///
+/// [maskPath] is set ONLY by the 'cutoutAlpha' step (Batch-2
+/// transparent cutout): its render is a PAIR of files — the
+/// colour file at [path] (the subject's own colours, audio
+/// carried through like the other cutout modes) and a
+/// grayscale MASK VIDEO at [maskPath] (white = subject),
+/// encoded from the same decoded frames on the same frame
+/// clock, so the export's composite pass can sample the two
+/// frame-synced and keep only the subject. The mask is
+/// meaningful only while this step is the chain's LAST step:
+/// a step above it consumes the colour file alone.
 class PreRenderStep {
   const PreRenderStep({
     required this.kind,
@@ -502,6 +514,7 @@ class PreRenderStep {
     this.path,
     this.outMs = 0,
     this.key,
+    this.maskPath,
   });
 
   factory PreRenderStep.fromJson(Map<String, dynamic> json) {
@@ -512,11 +525,12 @@ class PreRenderStep {
       path: json['path'] as String?,
       outMs: (json['out'] as num?)?.toInt() ?? 0,
       key: json['key'] as String?,
+      maskPath: json['mask'] as String?,
     );
   }
 
   /// 'reverse', 'speedCurve', 'motionBlur', 'stabilize',
-  /// 'follow' or 'cutout'.
+  /// 'follow', 'cutout' or 'cutoutAlpha'.
   final String kind;
   final int param;
   final bool noAudio;
@@ -524,12 +538,17 @@ class PreRenderStep {
   final int outMs;
   final String? key;
 
+  /// The mask-video sidecar of a rendered 'cutoutAlpha' step
+  /// (see the class note); null for every other kind.
+  final String? maskPath;
+
   PreRenderStep copyWith({
     int? param,
     bool? noAudio,
     String? path,
     int? outMs,
     String? key,
+    String? maskPath,
     bool clearRender = false,
   }) {
     return PreRenderStep(
@@ -539,6 +558,7 @@ class PreRenderStep {
       path: clearRender ? null : (path ?? this.path),
       outMs: clearRender ? 0 : (outMs ?? this.outMs),
       key: clearRender ? null : (key ?? this.key),
+      maskPath: clearRender ? null : (maskPath ?? this.maskPath),
     );
   }
 
@@ -550,6 +570,7 @@ class PreRenderStep {
       if (path != null) 'path': path,
       if (path != null) 'out': outMs,
       if (key != null) 'key': key,
+      if (maskPath != null) 'mask': maskPath,
     };
   }
 }
@@ -1000,6 +1021,23 @@ class EditClip {
       preChain.isNotEmpty &&
       preChain.last.noAudio;
 
+  /// The transparent cutout's mask video (Batch-2): the
+  /// rendered 'cutoutAlpha' step's mask sidecar, present only
+  /// while that step is the chain's LAST rendered step (a step
+  /// above it consumed the colour file alone, so its mask no
+  /// longer describes the chain's output). The Cutout panel's
+  /// "add as overlay copy" flow reads the colour file from
+  /// [preChainPath] and the mask from here.
+  String? get alphaMaskPath => preChain.isNotEmpty &&
+          preChain.last.kind == 'cutoutAlpha' &&
+          preChain.last.path != null
+      ? preChain.last.maskPath
+      : null;
+
+  /// True while the clip's rendered chain ends in a
+  /// transparent (alpha) cutout whose mask is available.
+  bool get hasAlphaCutout => alphaMaskPath != null;
+
   /// This clip with [step] in its chain: appended when the
   /// chain has no step of that kind, REPLACING the existing
   /// step of the same kind at its position when it does (the
@@ -1287,6 +1325,7 @@ class OverlayClip {
     this.maskInvert = false,
     this.paintMaskPath,
     this.brushStrokes,
+    this.alphaMaskPath,
   });
 
   factory OverlayClip.fromJson(Map<String, dynamic> json) {
@@ -1323,6 +1362,9 @@ class OverlayClip {
       maskInvert: json['maskInvert'] as bool? ?? false,
       paintMaskPath: json['paintMaskPath'] as String?,
       brushStrokes: json['brushStrokes'] as String?,
+      // Projects saved before the transparent cutout existed
+      // have no key: the entry is not alpha-masked.
+      alphaMaskPath: json['alphaMaskPath'] as String?,
     );
   }
 
@@ -1435,6 +1477,18 @@ class OverlayClip {
   final String? paintMaskPath;
   final String? brushStrokes;
 
+  /// The transparent cutout (Batch-2): a grayscale MASK VIDEO
+  /// (white = subject) rendered frame-synced with this entry's
+  /// colour source by the Finder cutout's alpha pass — the
+  /// pair the Cutout panel's "add as overlay copy" flow
+  /// creates. The export's composite pass samples the mask
+  /// alongside the colour frames and keeps only the subject,
+  /// so the entry composites with real transparency over
+  /// whatever sits under it. Null = no per-frame mask. (The
+  /// stage preview cannot sample a second video per frame, so
+  /// it shows the entry unmasked; the panel says so.)
+  final String? alphaMaskPath;
+
   /// The file the preview/export read this entry's audio from.
   String get effectiveAudioPath => audioRenderPath ?? sourcePath;
 
@@ -1473,6 +1527,8 @@ class OverlayClip {
     String? paintMaskPath,
     String? brushStrokes,
     bool clearPaint = false,
+    String? alphaMaskPath,
+    bool clearAlphaMask = false,
   }) {
     return OverlayClip(
       sourcePath: sourcePath ?? this.sourcePath,
@@ -1507,6 +1563,8 @@ class OverlayClip {
       maskInvert: maskInvert ?? this.maskInvert,
       paintMaskPath: clearPaint ? null : (paintMaskPath ?? this.paintMaskPath),
       brushStrokes: clearPaint ? null : (brushStrokes ?? this.brushStrokes),
+      alphaMaskPath:
+          clearAlphaMask ? null : (alphaMaskPath ?? this.alphaMaskPath),
     );
   }
 
@@ -1541,6 +1599,7 @@ class OverlayClip {
       if (maskKind != null && maskInvert) 'maskInvert': true,
       if (paintMaskPath != null) 'paintMaskPath': paintMaskPath,
       if (brushStrokes != null) 'brushStrokes': brushStrokes,
+      if (alphaMaskPath != null) 'alphaMaskPath': alphaMaskPath,
     }..addAll(_audioJsonExtras());
   }
 

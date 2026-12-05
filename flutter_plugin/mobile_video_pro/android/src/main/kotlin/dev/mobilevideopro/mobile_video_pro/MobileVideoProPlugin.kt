@@ -436,6 +436,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "followClip" -> followClip(call, result)
             "trackPoint" -> trackPoint(call, result)
             "cutoutClip" -> cutoutClip(call, result)
+            "cutoutAlphaClip" -> cutoutAlphaClip(call, result)
             "subjectMaskStill" -> subjectMaskStill(call, result)
             "keyedStillPreview" -> keyedStillPreview(call, result)
             "analyzeScopes" -> analyzeScopes(call, result)
@@ -2058,7 +2059,11 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                         (map?.get("maskPos") as? Number)?.toDouble() ?: 0.5,
                     maskInvert =
                         map?.get("maskInvert") as? Boolean ?: false,
-                    paintPath = map?.get("paintPath") as? String
+                    paintPath = map?.get("paintPath") as? String,
+                    // Batch-2 transparent cutout: the per-frame
+                    // mask video paired with this overlay's
+                    // colour source.
+                    alphaMaskPath = map?.get("alphaMaskPath") as? String
                 )
             )
         }
@@ -2998,6 +3003,53 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     result.error(
                         "cutout_failed",
                         e.message ?: "The cutout render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun cutoutAlphaClip(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val modelPath = call.argument<String>("modelPath")
+        val operationId = call.argument<String>("operationId") ?: ""
+        if (sourcePath.isNullOrBlank() || startMs == null || endMs == null ||
+            modelPath.isNullOrBlank()
+        ) {
+            result.error(
+                "invalid_arguments",
+                "cutoutAlphaClip needs sourcePath, startMs, endMs and modelPath.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.cutoutAlphaClip(
+                    sourcePath, startMs, endMs, modelPath, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "maskPath" to outcome.maskPath,
+                            "durationMs" to outcome.durationMs,
+                            "width" to outcome.width,
+                            "height" to outcome.height,
+                            "audioCopied" to outcome.audioCopied
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "cutout_failed",
+                        e.message ?: "The transparent cutout render failed.",
                         null
                     )
                 }

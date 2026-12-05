@@ -215,6 +215,15 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 code: "cutout_not_supported",
                 message: "Cutout rendering is not available in the iOS build.",
                 details: nil))
+        case "cutoutAlphaClip":
+            // The transparent Finder cutout is Android-only
+            // (ONNX Runtime + MediaCodec in NativeMedia.kt);
+            // the iOS build is parked and the app does not
+            // offer the flow here.
+            result(FlutterError(
+                code: "cutout_alpha_not_supported",
+                message: "Transparent cutout rendering is not available in the iOS build.",
+                details: nil))
         case "keyedStillPreview":
             // The chroma-key preview still is Android-only (the
             // CPU still pipeline in MobileVideoProPlugin.kt); the

@@ -366,6 +366,53 @@ class MobileVideoNative {
     return PreRenderResult.fromRaw(raw, 'cutout');
   }
 
+  /// Renders a TRANSPARENT Finder cutout of the span
+  /// [startMs, endMs) of [sourcePath] (Batch-2): the same
+  /// per-frame MobileSubjectNet inference as [cutoutClip],
+  /// but the render is a PAIR of frame-synced files — the
+  /// colour file (the span's own colours, its audio copied
+  /// through like the other cutout modes) and a grayscale
+  /// MASK VIDEO (white = subject, the same soft edge band the
+  /// other modes blend over). Both files are encoded from the
+  /// same decoded frames on the same frame clock, so a
+  /// consumer sampling them together (the export's composite
+  /// pass, via an overlay entry's mask) keeps only the
+  /// subject with real transparency. Same caps as the other
+  /// pre-renders: span at most 60 s, 1080p long-side cap,
+  /// cached by source + span (cache dir `cutoutalpha/`).
+  /// Progress phase: 'cutoutalpha'. iOS refuses with
+  /// `cutout_alpha_not_supported`.
+  static Future<AlphaCutoutResult> cutoutAlphaClip({
+    required String sourcePath,
+    required int startMs,
+    required int endMs,
+    required String modelPath,
+    required String operationId,
+  }) async {
+    final Object? raw = await _methods.invokeMethod<Object?>(
+      'cutoutAlphaClip',
+      <String, Object?>{
+        'sourcePath': sourcePath,
+        'startMs': startMs,
+        'endMs': endMs,
+        'modelPath': modelPath,
+        'operationId': operationId,
+      },
+    );
+    if (raw is! Map) {
+      throw StateError('Native transparent cutout returned no result.');
+    }
+    final Map<Object?, Object?> result = raw;
+    return AlphaCutoutResult(
+      path: result['path'] as String? ?? '',
+      maskPath: result['maskPath'] as String? ?? '',
+      durationMs: (result['durationMs'] as num?)?.toInt() ?? 0,
+      width: (result['width'] as num?)?.toInt() ?? 0,
+      height: (result['height'] as num?)?.toInt() ?? 0,
+      audioCopied: result['audioCopied'] as bool? ?? false,
+    );
+  }
+
   /// Runs the Finder model on ONE image file and writes a
   /// grayscale subject-mask PNG (white = subject) at
   /// [outputPath], at the image's own size (long side capped
@@ -474,6 +521,37 @@ class PreRenderResult {
   }
 }
 
+/// The outcome of [MobileVideoNative.cutoutAlphaClip]: the
+/// colour file ([path], audio included when [audioCopied])
+/// and its frame-synced grayscale mask video ([maskPath]).
+class AlphaCutoutResult {
+  const AlphaCutoutResult({
+    required this.path,
+    required this.maskPath,
+    required this.durationMs,
+    required this.width,
+    required this.height,
+    required this.audioCopied,
+  });
+
+  /// The colour MP4's path (the span's own colours).
+  final String path;
+
+  /// The mask MP4's path (grayscale, white = subject, same
+  /// frame clock and dimensions as [path]).
+  final String maskPath;
+
+  /// The derived files' duration: the requested span's length.
+  final int durationMs;
+  final int width;
+  final int height;
+
+  /// True when the colour file carries the span's audio
+  /// (copied through sample-exact), like the other cutout
+  /// modes. The mask file is always video-only.
+  final bool audioCopied;
+}
+
 /// The outcome of [MobileVideoNative.reverseClip].
 class ReverseResult {
   const ReverseResult({
@@ -566,6 +644,7 @@ class CompositeOverlay {
     this.maskPos = 0.5,
     this.maskInvert = false,
     this.paintPath,
+    this.alphaMaskPath,
   });
 
   final String sourcePath;
@@ -637,6 +716,15 @@ class CompositeOverlay {
   /// Null = no painted mask.
   final String? paintPath;
 
+  /// The transparent cutout's mask VIDEO (Batch-2): a
+  /// grayscale MP4 (white = subject) rendered frame-synced
+  /// with this overlay's colour source by the Finder alpha
+  /// pass. The composite pass decodes it alongside the colour
+  /// source and multiplies the overlay's alpha by the mask's
+  /// luma per frame — real per-frame transparency. Null = no
+  /// per-frame mask.
+  final String? alphaMaskPath;
+
   Map<String, Object?> toMap() => {
     'sourcePath': sourcePath,
     'startOffsetMs': startOffset.inMilliseconds,
@@ -671,6 +759,7 @@ class CompositeOverlay {
     if (maskKind != null && maskPos != 0.5) 'maskPos': maskPos,
     if (maskKind != null && maskInvert) 'maskInvert': true,
     if (paintPath != null) 'paintPath': paintPath,
+    if (alphaMaskPath != null) 'alphaMaskPath': alphaMaskPath,
   };
 }
 

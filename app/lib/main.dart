@@ -724,6 +724,7 @@ String _preRenderKindName(String? kind) {
     'stabilize' => 'LockSteady',
     'follow' => 'Auto Follow',
     'cutout' => 'Cutout',
+    'cutoutAlpha' => 'Transparent cutout',
     _ => 'Render',
   };
 }
@@ -2715,8 +2716,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// '16:9' (initialised from the export preset on load).
   String _followAspect = '9:16';
 
-  /// The Cutout panel's mode ('subject' / 'background') and the
-  /// subject mode's background colour.
+  /// The Cutout panel's mode ('subject' / 'background' /
+  /// 'transparent') and the subject mode's background colour.
+  /// 'transparent' applies the separate 'cutoutAlpha' chain
+  /// step (Batch-2), not the 'cutout' step.
   String _cutoutMode = 'subject';
   int _cutoutColor = 0xFF000000;
 
@@ -6980,6 +6983,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     maskPos: item.entry.maskPos,
                     maskInvert: item.entry.maskInvert,
                     paintPath: item.entry.paintMaskPath,
+                    alphaMaskPath: item.entry.alphaMaskPath,
                   )
                 : CompositeOverlay(
                     sourcePath: item.entry.sourcePath,
@@ -7008,6 +7012,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     maskPos: item.entry.maskPos,
                     maskInvert: item.entry.maskInvert,
                     paintPath: item.entry.paintMaskPath,
+                    alphaMaskPath: item.entry.alphaMaskPath,
                   ),
           );
           // The split partner's index in this list, resolved
@@ -13179,6 +13184,7 @@ class _EditorScreenState extends State<EditorScreen> {
           'motionBlur' => 'motionblur',
           'follow' => 'follow',
           'cutout' => 'cutout',
+          'cutoutAlpha' => 'cutoutalpha',
           _ => 'stabilize',
         };
         final String outPath;
@@ -13256,6 +13262,39 @@ class _EditorScreenState extends State<EditorScreen> {
           outPath = r.path;
           outMs = r.durationMs;
           noAudio = !r.audioCopied;
+        } else if (step.kind == 'cutoutAlpha') {
+          // Transparent cutout (Batch-2): the render is a
+          // PAIR — the colour file plus its frame-synced mask
+          // video. The chain walks on the colour file alone;
+          // the mask path rides on the step so the panel's
+          // overlay-copy flow (and only it) can pair them.
+          final AlphaCutoutResult r =
+              await MobileVideoNative.cutoutAlphaClip(
+            sourcePath: inputPath,
+            startMs: inputStart,
+            endMs: inputEnd,
+            modelPath: await _finderModelPath(),
+            operationId: operationId,
+          );
+          if (r.path.isEmpty || r.maskPath.isEmpty) {
+            throw _ChainRenderFailure(
+              'Transparent cutout failed — no file was produced',
+            );
+          }
+          rendered.add(
+            step.copyWith(
+              path: r.path,
+              outMs: r.durationMs,
+              noAudio: !r.audioCopied,
+              key: key,
+              maskPath: r.maskPath,
+            ),
+          );
+          inputPath = r.path;
+          inputStart = 0;
+          inputEnd = r.durationMs;
+          onProgress(rendered.length / clip.preChain.length);
+          continue;
         } else {
           // 'stabilize'
           final PreRenderResult r =
@@ -16204,6 +16243,7 @@ class _EditorScreenState extends State<EditorScreen> {
           },
         'cutout' =>
           s.param == 0 ? 'background mode' : 'subject mode',
+        'cutoutAlpha' => 'transparent',
         'speedCurve' => '${clip.speedCurve.length} points',
         _ => '',
       };
@@ -16530,6 +16570,75 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The transparent cutout's overlay copy (Batch-2): pairs
+  /// the target clip's rendered alpha chain output (colour
+  /// file + its frame-synced mask video) into a full-frame
+  /// entry on the first video overlay track, at the clip's
+  /// own place on the edit clock. In the export's composite
+  /// pass the entry draws with real per-frame transparency
+  /// over everything UNDER the video tracks in the app's
+  /// stacking — the base picture (another clip, a colour
+  /// backdrop) — while text items still paint over video
+  /// overlays, exactly as the preview stacks them (the two
+  /// orders agree; see the Batch-2 layer-order check). Like
+  /// Blur Face, the clip must be at normal speed for the copy
+  /// to stay in sync with the picture.
+  Future<void> _alphaOverlayFlow() async {
+    if (_clips.isEmpty) return;
+    final int target = _speedTargetIndex;
+    final EditClip clip = _clips[target];
+    if (!clip.hasAlphaCutout || clip.preChainPath == null) {
+      _showSnack(
+        context,
+        'Render the transparent cutout on this clip first.',
+      );
+      return;
+    }
+    if (clip.speed != 1.0 || clip.hasSpeedCurveRender) {
+      _showSnack(
+        context,
+        'The overlay copy needs this clip at normal speed — '
+        'set its speed back to 1x first.',
+      );
+      return;
+    }
+    final int spanMs = clip.editDurationMs;
+    int editStartMs = 0;
+    for (int i = 0; i < target; i++) {
+      editStartMs += _clips[i].editDurationMs;
+    }
+    final OverlayClip entry = OverlayClip(
+      sourcePath: clip.preChainPath!,
+      startOffsetMs: editStartMs,
+      durationMs: spanMs,
+      sourceInMs: 0,
+      gx: 0.5,
+      gy: 0.5,
+      gw: 1.0,
+      alphaMaskPath: clip.alphaMaskPath,
+      muted: true,
+    );
+    setState(() {
+      if (_vTracks.isEmpty) {
+        _vTracks.add(<OverlayClip>[]);
+      }
+      _vTracks[0] = <OverlayClip>[..._vTracks[0], entry];
+      _overlayFxTargetKey = 'video:0:${_vTracks[0].length - 1}';
+      _exportedPath = null;
+      _exportedSizeBytes = null;
+      _exportError = null;
+    });
+    await _persistOverlays();
+    _syncOverlayPlayers();
+    if (!mounted) return;
+    _showSnack(
+      context,
+      'Transparent copy added on ${_videoTrackLabel(0)} — '
+      'in the stage preview it shows without its see-through '
+      'background; the export cuts the background out.',
+    );
+  }
+
   /// The Cutout panel: mode chips, background colour swatches
   /// (subject mode), and the shared pre-render Apply/Remove
   /// block. The model is the on-device Finder brain.
@@ -16543,7 +16652,11 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final int target = _speedTargetIndex;
     final EditClip clip = _clips[target];
-    final bool hasThis = clip.hasChainStep('cutout');
+    // The mode's own chain step: 'transparent' is the separate
+    // 'cutoutAlpha' step; the other two modes share 'cutout'.
+    final String modeKind =
+        _cutoutMode == 'transparent' ? 'cutoutAlpha' : 'cutout';
+    final bool hasThis = clip.hasChainStep(modeKind);
     return _colorPanelCard(
       icon: Icons.person_remove,
       title: 'Cutout · clip ${target + 1} of ${_clips.length}',
@@ -16566,6 +16679,16 @@ class _EditorScreenState extends State<EditorScreen> {
               onTap: () {
                 setState(() {
                   _cutoutMode = 'background';
+                });
+              },
+            ),
+            const SizedBox(width: 8),
+            _panelActionChip(
+              'Transparent',
+              selected: _cutoutMode == 'transparent',
+              onTap: () {
+                setState(() {
+                  _cutoutMode = 'transparent';
                 });
               },
             ),
@@ -16621,7 +16744,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       ? 'Re-render'
                       : 'Apply',
               selected: hasThis,
-              onTap: _preRendering ? null : () => _applyPreRender('cutout'),
+              onTap: _preRendering ? null : () => _applyPreRender(modeKind),
             ),
             const SizedBox(width: 8),
             if (hasThis)
@@ -16630,10 +16753,33 @@ class _EditorScreenState extends State<EditorScreen> {
                 selected: false,
                 onTap: _preRendering
                     ? null
-                    : () => _removeChainStep('cutout'),
+                    : () => _removeChainStep(modeKind),
               ),
           ],
         ),
+        if (_cutoutMode == 'transparent' && clip.hasAlphaCutout) ...<Widget>[
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              _panelActionChip(
+                'Add overlay copy',
+                selected: false,
+                onTap: _preRendering ? null : _alphaOverlayFlow,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Places the see-through subject on the '
+                  'overlay track, over the base picture.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
         if (_preRendering) ...<Widget>[
           const SizedBox(height: 10),
           LinearProgressIndicator(
@@ -16690,12 +16836,32 @@ class _EditorScreenState extends State<EditorScreen> {
                   'Processing is slow — the model looks at each '
                   'frame one by one. Up to 1 minute per clip, '
                   '1080p max.'
-              : 'Runs the on-device Finder model on every frame '
-                  'and strongly blurs the subject region out. '
-                  'Full object removal is the AI Studio remover, '
-                  'coming in M4. Processing is slow — the model '
-                  'looks at each frame one by one. Up to 1 minute '
-                  'per clip, 1080p max.',
+              : _cutoutMode == 'transparent'
+                  ? 'Runs the on-device Finder model on every '
+                      'frame and cuts the background out for '
+                      'real — only the subject stays, see-through '
+                      'everywhere else. The mask is worked out '
+                      'frame by frame by the Finder brain (v1): '
+                      'edges can be rough on hard subjects like '
+                      'hair or fast movement, and the mask is '
+                      'not motion-tracked — the model looks at '
+                      'each frame on its own. Processing is slow '
+                      '— the model looks at each frame one by '
+                      'one. Up to 1 minute per clip, 1080p max. '
+                      'On its own track the clip still shows its '
+                      'background; use Add overlay copy to place '
+                      'the subject over another clip or a colour '
+                      'in the export. In the stage preview the '
+                      'copy shows without its see-through '
+                      'background — the export cuts it out. Text '
+                      'items paint over video overlays, in the '
+                      'preview and the export alike.'
+                  : 'Runs the on-device Finder model on every frame '
+                      'and strongly blurs the subject region out. '
+                      'Full object removal is the AI Studio remover, '
+                      'coming in M4. Processing is slow — the model '
+                      'looks at each frame one by one. Up to 1 minute '
+                      'per clip, 1080p max.',
         ),
       ],
     );

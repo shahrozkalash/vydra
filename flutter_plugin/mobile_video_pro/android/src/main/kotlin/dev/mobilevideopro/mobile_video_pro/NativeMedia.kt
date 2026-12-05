@@ -129,7 +129,15 @@ internal class NativeMediaEngine(
         val maskFeather: Double = 0.15,
         val maskPos: Double = 0.5,
         val maskInvert: Boolean = false,
-        val paintPath: String? = null
+        val paintPath: String? = null,
+        // Batch-2 transparent cutout: [alphaMaskPath] is a
+        // grayscale MASK VIDEO (white = subject) rendered
+        // frame-synced with this overlay's colour source by
+        // the Finder alpha pass ([cutoutAlphaClip]). The pass
+        // decodes it on its own OES texture alongside the
+        // colour source and multiplies the overlay's alpha by
+        // the mask's luma per frame.
+        val alphaMaskPath: String? = null
     )
 
     /** One between-clip transition for the composite pass
@@ -1326,6 +1334,14 @@ internal class NativeMediaEngine(
                     "Overlay file does not exist: ${spec.sourcePath}"
                 )
             }
+            if (spec.alphaMaskPath != null &&
+                !File(spec.alphaMaskPath).exists()
+            ) {
+                throw NativeException(
+                    "input_missing",
+                    "Overlay mask file does not exist: ${spec.alphaMaskPath}"
+                )
+            }
             if (spec.durationMs <= 0 ||
                 (spec.kind == "video" && !spec.fracGeom &&
                     (spec.width <= 0 || spec.height <= 0)) ||
@@ -1684,6 +1700,17 @@ internal class NativeMediaEngine(
         var programPoints = 0
         val base = FrameSource(basePath, 0)
         val liveOverlays = mutableMapOf<Int, FrameSource>()
+        // Batch-2: the alpha-mask video sources, one per
+        // overlay index that carries one, decoded in step with
+        // their colour sources (same window, same source-in).
+        val liveMasks = mutableMapOf<Int, FrameSource>()
+        val maskRotations = overlays.map {
+            if (it.alphaMaskPath != null) {
+                metadata(it.alphaMaskPath).third
+            } else {
+                0
+            }
+        }
         val overlayRotations = overlays.map {
             if (it.kind == "video") metadata(it.sourcePath).third else 0
         }
@@ -1752,6 +1779,14 @@ internal class NativeMediaEngine(
             val uPaintTex = GLES20.glGetUniformLocation(program, "uPaintTex")
             val uPaintEnabled =
                 GLES20.glGetUniformLocation(program, "uPaintEnabled")
+            val uAlphaTex =
+                GLES20.glGetUniformLocation(program, "uAlphaTex")
+            val uAlphaTexMatrix =
+                GLES20.glGetUniformLocation(program, "uAlphaTexMatrix")
+            val uAlphaTexRot =
+                GLES20.glGetUniformLocation(program, "uAlphaTexRot")
+            val uAlphaEnabled =
+                GLES20.glGetUniformLocation(program, "uAlphaEnabled")
             val uFxKind =
                 GLES20.glGetUniformLocation(program, "uFxKind")
             val uFxAmount =
@@ -1857,9 +1892,37 @@ internal class NativeMediaEngine(
                 paintTex: Int = 0,
                 fxKind: Int = 0,
                 fxAmount: Float = 0f,
-                fxTime: Float = 0f
+                fxTime: Float = 0f,
+                alphaTexId: Int = 0,
+                alphaTransform: FloatArray? = null,
+                alphaTexRot: FloatArray? = null
             ) {
                 GLES20.glUseProgram(program)
+                // Batch-2: the per-frame alpha mask (unit 3, a
+                // second OES texture) — bound only for video
+                // overlays carrying a mask video; every other
+                // draw disables it and passes identity matrices.
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+                GLES20.glBindTexture(
+                    GLES11Ext.GL_TEXTURE_EXTERNAL_OES, alphaTexId
+                )
+                GLES20.glUniform1i(uAlphaTex, 3)
+                GLES20.glUniform1f(
+                    uAlphaEnabled, if (alphaTexId != 0) 1f else 0f
+                )
+                GLES20.glUniformMatrix4fv(
+                    uAlphaTexMatrix, 1, false,
+                    alphaTransform ?: FloatArray(16).also {
+                        Matrix.setIdentityM(it, 0)
+                    },
+                    0
+                )
+                GLES20.glUniformMatrix2fv(
+                    uAlphaTexRot, 1, false,
+                    alphaTexRot
+                        ?: floatArrayOf(1f, 0f, 0f, 1f),
+                    0
+                )
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, baseFboTex)
                 GLES20.glUniform1i(uBaseTex, 1)
@@ -2624,6 +2687,7 @@ internal class NativeMediaEngine(
                         // decoder (a spec never reactivates).
                         if (pts >= endUs && spec.kind == "video") {
                             liveOverlays.remove(index)?.release()
+                            liveMasks.remove(index)?.release()
                         }
                         continue
                     }
@@ -2721,6 +2785,19 @@ internal class NativeMediaEngine(
                     }
                     val wantUs = spec.sourceInMs * 1000 + (pts - startUs)
                     if (!source.advanceTo(wantUs)) continue
+                    // Batch-2: the alpha-mask source, advanced
+                    // to the same source time as the colour
+                    // source (the pair was rendered frame-synced,
+                    // so the same target lands on the matching
+                    // mask frame). A mask that cannot be read
+                    // leaves the overlay unmasked for this frame
+                    // rather than failing the whole composite.
+                    val maskSource = spec.alphaMaskPath?.let { maskPath ->
+                        val ms = liveMasks.getOrPut(index) {
+                            FrameSource(maskPath, spec.sourceInMs * 1000)
+                        }
+                        if (ms.advanceTo(wantUs)) ms else null
+                    }
                     // The frame's effective rectangle, in output
                     // pixels. The base spec is the pixel rect
                     // (x/y the top-left corner, y down; NDC y is
@@ -2842,7 +2919,12 @@ internal class NativeMediaEngine(
                         maskInvert = spec.maskInvert,
                         paintTex = spec.paintPath?.let {
                             paintTexture(index, it)
-                        } ?: 0
+                        } ?: 0,
+                        alphaTexId = maskSource?.textureId ?: 0,
+                        alphaTransform = maskSource?.transformMatrix,
+                        alphaTexRot = maskSource?.let {
+                            texRotationMatrix(maskRotations[index])
+                        }
                     )
                 }
                 // Particle layers over everything, in list order.
@@ -2876,6 +2958,8 @@ internal class NativeMediaEngine(
             base.release()
             for ((_, source) in liveOverlays) source.release()
             liveOverlays.clear()
+            for ((_, source) in liveMasks) source.release()
+            liveMasks.clear()
             splitSource?.release()
             splitSource = null
             for ((_, tex) in imageTextures) {
@@ -3021,6 +3105,19 @@ internal class NativeMediaEngine(
 
     data class PreRenderOutcome(
         val path: String,
+        val durationMs: Long,
+        val width: Int,
+        val height: Int,
+        val audioCopied: Boolean
+    )
+
+    /** The transparent cutout's outcome (Batch-2): the colour
+     *  file ([path], audio carried through when [audioCopied])
+     *  and its frame-synced grayscale mask video ([maskPath],
+     *  white = subject, always video-only). */
+    data class AlphaOutcome(
+        val path: String,
+        val maskPath: String,
         val durationMs: Long,
         val width: Int,
         val height: Int,
@@ -5099,6 +5196,189 @@ internal class NativeMediaEngine(
                 emit(out)
             }
         )
+    }
+
+    /** Transparent (alpha) cutout pre-render (Batch-2): the
+     *  same per-frame Finder inference as [cutoutClip], but
+     *  the render is a PAIR of frame-synced files — the colour
+     *  file (the span's own colours; its audio copied through
+     *  exactly like the other cutout modes) and a grayscale
+     *  MASK VIDEO (white = subject) whose luma is the mask's
+     *  soft alpha: the sigmoid mapped through the same
+     *  0.35..0.65 band the other modes blend over, so the edge
+     *  treatment matches. Both files are encoded by two
+     *  [SpanEncoder]s fed the SAME decoded frames — SpanEncoder
+     *  stamps frames by index on a fixed frame clock, so the
+     *  pair is frame-synced by construction — and the export's
+     *  composite pass samples the mask alongside the colour
+     *  source (see OverlaySpec.alphaMaskPath), keeping only
+     *  the subject with real transparency. Caps mirror
+     *  [runPreRender]: 60 s span, [MAX_LONG_SIDE] long side;
+     *  the pair is cached by source + span and a cache hit
+     *  needs BOTH files present. */
+    fun cutoutAlphaClip(
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        modelPath: String,
+        operationId: String
+    ): AlphaOutcome {
+        if (!File(modelPath).exists()) {
+            throw NativeException(
+                "cutout_model_missing",
+                "The Finder model file is missing — the cutout cannot run."
+            )
+        }
+        val session = try {
+            cutoutSession(modelPath)
+        } catch (e: Exception) {
+            throw NativeException(
+                "cutout_failed",
+                "The Finder model could not be loaded: ${e.message}"
+            )
+        }
+        val source = File(sourcePath)
+        if (!source.exists()) {
+            throw NativeException(
+                "input_missing", "Source file does not exist: $sourcePath"
+            )
+        }
+        val spanMs = endMs - startMs
+        if (startMs < 0 || spanMs <= 0) {
+            throw NativeException(
+                "invalid_arguments", "A pre-render needs 0 <= startMs < endMs."
+            )
+        }
+        if (spanMs > MAX_REVERSE_SPAN_MS) {
+            throw NativeException(
+                "prerender_span_too_long",
+                "This pass is limited to ${MAX_REVERSE_SPAN_MS / 1000} seconds " +
+                    "per clip; this span is ${(spanMs + 999) / 1000} seconds. " +
+                    "Trim the clip first."
+            )
+        }
+        val dir = File(context.cacheDir, "cutoutalpha")
+        dir.mkdirs()
+        val key = Integer.toHexString(sourcePath.hashCode()) + "_" +
+            source.length() + "_" + startMs + "_" + endMs
+        val outFile = File(dir, "alpha_$key.mp4")
+        val maskFile = File(dir, "alpha_${key}_mask.mp4")
+        if (outFile.exists() && outFile.length() > 0 &&
+            maskFile.exists() && maskFile.length() > 0
+        ) {
+            val (w, h, _) = metadata(outFile.absolutePath)
+            return AlphaOutcome(
+                outFile.absolutePath, maskFile.absolutePath, spanMs, w, h,
+                hasAudioTrack(outFile.absolutePath)
+            )
+        }
+        val (srcW, srcH, rotation) = metadata(sourcePath)
+        if (srcW <= 0 || srcH <= 0) {
+            throw NativeException("prerender_failed", "The source has no size.")
+        }
+        val longSide = max(srcW, srcH)
+        val scale = if (longSide > MAX_LONG_SIDE) {
+            MAX_LONG_SIDE.toDouble() / longSide
+        } else {
+            1.0
+        }
+        val outW = evenDown((srcW * scale).roundToInt())
+        val outH = evenDown((srcH * scale).roundToInt())
+        val fps = try {
+            val ext = MediaExtractor()
+            ext.setDataSource(sourcePath)
+            val t = findTrack(ext, "video/")
+            val f = if (t >= 0) ext.getTrackFormat(t) else null
+            val rate = if (f != null && f.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                f.getInteger(MediaFormat.KEY_FRAME_RATE)
+            } else {
+                30
+            }
+            ext.release()
+            rate.coerceIn(1, 120)
+        } catch (e: Exception) {
+            30
+        }
+        val workDir = File(dir, "work_$key")
+        workDir.deleteRecursively()
+        workDir.mkdirs()
+        try {
+            val colorTemp = File(workDir, "color.mp4")
+            val maskTemp = File(workDir, "mask.mp4")
+            val colorEnc = SpanEncoder(colorTemp, outW, outH, fps)
+            val maskEnc = SpanEncoder(maskTemp, outW, outH, fps)
+            val estFrames = max(1L, spanMs * fps / 1000)
+            var seen = 0
+            try {
+                decodeSpanFrames(
+                    sourcePath, startMs * 1000, endMs * 1000, outW, outH
+                ) { frame, _ ->
+                    val mask = cutoutMask(session, frame, outW, outH)
+                    val ySize = outW * outH
+                    val maskFrame = ByteArray(frame.size)
+                    for (i in 0 until ySize) {
+                        val a = ((mask[i] - 0.35f) / 0.3f).coerceIn(0f, 1f)
+                        maskFrame[i] = (a * 255f).roundToInt()
+                            .coerceIn(0, 255).toByte()
+                    }
+                    // Neutral chroma: the mask is luma-only.
+                    for (i in ySize until frame.size) {
+                        maskFrame[i] = 128.toByte()
+                    }
+                    colorEnc.queue(frame)
+                    maskEnc.queue(maskFrame)
+                    seen++
+                    progress(
+                        operationId, "cutoutalpha",
+                        0.8 * seen.toDouble() / estFrames
+                    )
+                }
+            } finally {
+                colorEnc.finish()
+                maskEnc.finish()
+            }
+            if (seen == 0) {
+                throw NativeException(
+                    "prerender_failed", "No frames could be decoded from the span."
+                )
+            }
+            // The mask file: video-only, same orientation hint
+            // as the colour file so the composite pass reads
+            // both frames in the same display orientation.
+            mergeAv(maskTemp, null, maskFile, rotation)
+            var audioOk = false
+            if (hasAudioTrack(sourcePath)) {
+                val audioTemp = File(workDir, "audio.mp4")
+                audioOk = extractAudioSpan(
+                    sourcePath, startMs * 1000, endMs * 1000, audioTemp
+                ) && audioTemp.exists() && audioTemp.length() > 0
+                if (audioOk) {
+                    try {
+                        mergeAv(colorTemp, audioTemp, outFile, rotation)
+                    } catch (e: Exception) {
+                        audioOk = false
+                        outFile.delete()
+                    }
+                }
+            }
+            if (!audioOk) {
+                mergeAv(colorTemp, null, outFile, rotation)
+            }
+            progress(operationId, "cutoutalpha", 1.0)
+            if (!outFile.exists() || outFile.length() == 0L ||
+                !maskFile.exists() || maskFile.length() == 0L
+            ) {
+                throw NativeException(
+                    "prerender_failed", "The derived file could not be written."
+                )
+            }
+            return AlphaOutcome(
+                outFile.absolutePath, maskFile.absolutePath, spanMs,
+                outW, outH, audioOk
+            )
+        } finally {
+            workDir.deleteRecursively()
+        }
     }
 
     /** Runs the Finder model on ONE image file and writes a
@@ -7678,13 +7958,18 @@ internal class NativeMediaEngine(
             uniform mat4 uMVPMatrix;
             uniform mat4 uTexMatrix;
             uniform mat2 uTexRot;
+            uniform mat4 uAlphaTexMatrix;
+            uniform mat2 uAlphaTexRot;
             varying vec2 vTextureCoord;
+            varying vec2 vAlphaCoord;
             varying vec2 vLocal;
             void main() {
                 gl_Position = uMVPMatrix * aPosition;
                 vLocal = aTextureCoord.xy;
                 vec2 rotated = uTexRot * (aTextureCoord.xy - 0.5) + 0.5;
                 vTextureCoord = (uTexMatrix * vec4(rotated, 0.0, 1.0)).xy;
+                vec2 aRotated = uAlphaTexRot * (aTextureCoord.xy - 0.5) + 0.5;
+                vAlphaCoord = (uAlphaTexMatrix * vec4(aRotated, 0.0, 1.0)).xy;
             }
         """
         // Phase C: the fragment shader also carries the overlay
@@ -7702,8 +7987,11 @@ internal class NativeMediaEngine(
             #extension GL_OES_EGL_image_external : require
             precision mediump float;
             varying vec2 vTextureCoord;
+            varying vec2 vAlphaCoord;
             varying vec2 vLocal;
             uniform samplerExternalOES uTexture;
+            uniform samplerExternalOES uAlphaTex;
+            uniform float uAlphaEnabled;
             uniform float uOpacity;
             uniform vec3 uKeyColor;
             uniform float uKeyEnabled;
@@ -7810,6 +8098,9 @@ internal class NativeMediaEngine(
                 a *= maskFactor();
                 if (uPaintEnabled > 0.5) {
                     a *= texture2D(uPaintTex, vTextureCoord).r;
+                }
+                if (uAlphaEnabled > 0.5) {
+                    a *= texture2D(uAlphaTex, vAlphaCoord).r;
                 }
                 vec3 rgb = c.rgb;
                 float outA = a;
