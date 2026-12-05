@@ -101,8 +101,9 @@ Future<String> mixAudioNative({
 /// Renders one clip span [startMs, endMs) of [sourcePath]
 /// through an effect chain ([fx] is AudioFx.toNativeMap's
 /// shape) into [outputPath] (an M4A at 48 kHz) and returns
-/// the rendered duration in ms. Spans over 10 minutes are
-/// refused natively with `fx_span_to_long`.
+/// the rendered duration in ms. Spans over 6 minutes
+/// (4 with Noise Reduce on) are refused natively with
+/// `fx_span_too_long`.
 Future<int> renderAudioFxNative({
   required String sourcePath,
   required int startMs,

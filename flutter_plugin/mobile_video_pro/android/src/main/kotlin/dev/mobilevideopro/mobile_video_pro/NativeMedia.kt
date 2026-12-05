@@ -4234,6 +4234,40 @@ internal class NativeMediaEngine(
         val note: String
     )
 
+    /** A file's duration in ms from its metadata (0 when
+     *  unreadable). Used by the hardening guards. */
+    private fun audioDurationMs(path: String): Long {
+        val meta = MediaMetadataRetriever()
+        return try {
+            meta.setDataSource(path)
+            (meta.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLong() ?: 0L)
+        } catch (e: Exception) {
+            0L
+        } finally {
+            meta.release()
+        }
+    }
+
+    /** Growable primitive float buffer for PCM decode
+     *  accumulation (hardening): the boxed ArrayList<Float>
+     *  this replaces cost roughly 4-6x the memory — an object
+     *  per sample — and OOMed long spans. Output is identical:
+     *  the same samples in the same order. */
+    private class FloatAccumulator {
+        var buf = FloatArray(1 shl 15)
+        var size = 0
+            private set
+
+        fun add(v: Float) {
+            if (size == buf.size) buf = buf.copyOf(buf.size * 2)
+            buf[size++] = v
+        }
+
+        fun toFloatArray(): FloatArray = buf.copyOf(size)
+    }
+
     /** Decodes [startUs, endUs) of a file's audio to interleaved
      *  float stereo PCM. Returns (samples, sampleRate). */
     private fun decodeAudioPcm(
@@ -4256,7 +4290,7 @@ internal class NativeMediaEngine(
             decoder = MediaCodec.createDecoderByType(mime)
             decoder.configure(format, null, null, 0)
             decoder.start()
-            val out = ArrayList<Float>()
+            val out = FloatAccumulator()
             val bufferInfo = MediaCodec.BufferInfo()
             var inputEos = false
             var done = false
@@ -4321,9 +4355,7 @@ internal class NativeMediaEngine(
                     }
                 }
             }
-            val result = FloatArray(out.size)
-            for (i in out.indices) result[i] = out[i]
-            return Pair(result, sampleRate)
+            return Pair(out.toFloatArray(), sampleRate)
         } finally {
             try { decoder?.stop() } catch (e: Exception) { }
             decoder?.release()
@@ -4331,7 +4363,7 @@ internal class NativeMediaEngine(
         }
     }
 
-    private fun appendStereo(out: ArrayList<Float>, frames: FloatArray, channels: Int) {
+    private fun appendStereo(out: FloatAccumulator, frames: FloatArray, channels: Int) {
         if (channels <= 1) {
             for (v in frames) { out.add(v); out.add(v) }
         } else {
@@ -4650,6 +4682,18 @@ internal class NativeMediaEngine(
         if (startMs < 0 || endMs <= startMs) {
             throw NativeException("invalid_arguments", "processAudio needs 0 <= startMs < endMs.")
         }
+        if (endMs - startMs > 600_000L) {
+            // HARDENING (stated limit): the span is processed
+            // as one PCM array (this pass's stages mutate in
+            // place, so the peak is ~1.5x the array); beyond
+            // 10 minutes that risks an out-of-memory kill on
+            // real devices, so refuse honestly instead. The
+            // streamed rewrite is the named follow-up.
+            throw NativeException(
+                "span_too_long",
+                "Audio renders process one clip at a time, up to 10 minutes per clip. Split the clip to process a longer one."
+            )
+        }
         if (!hasAudioTrack(sourcePath)) {
             throw NativeException("no_audio", "The file has no audio track to process.")
         }
@@ -4724,13 +4768,48 @@ internal class NativeMediaEngine(
             (meta.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0L)
         } catch (e: Exception) { 0L } finally { meta.release() }
-        val (pcmFull, srFull) = decodeAudioPcm(path, 0, Long.MAX_VALUE / 2)
-        // Mono mixdown at the native rate for onset work.
-        val frames = pcmFull.size / 2
-        val mono = FloatArray(frames) {
-            (pcmFull[it * 2] + pcmFull[it * 2 + 1]) * 0.5f
+        // HARDENING: onset picks are computed in 60 s core
+        // windows (each decoded with 2 s of context on both
+        // sides, picks kept only from the core) so a long file
+        // never sits in memory as one PCM array — the whole-
+        // file decode this replaces OOMed on long inputs. The
+        // grid fit below is unchanged: it consumes the same
+        // (time, strength) pick list. The per-window gap rule
+        // can leave a pick pair straddling a seam closer than
+        // 0.12 s; the median-based fit shrugs that off.
+        val picks = ArrayList<Pair<Double, Double>>()
+        val windowMs = 60_000L
+        val ctxMs = 2_000L
+        val totalForWindows =
+            if (durationMs > 0) durationMs else Long.MAX_VALUE / 4
+        var coreStart = 0L
+        while (coreStart < totalForWindows) {
+            val decStart = max(0L, coreStart - ctxMs)
+            val decEnd = min(
+                totalForWindows, coreStart + windowMs + ctxMs
+            )
+            val (pcmW, srW) = decodeAudioPcmTrimmed(
+                path, decStart * 1000, decEnd * 1000
+            )
+            if (pcmW.isEmpty()) break
+            val framesW = pcmW.size / 2
+            val mono = FloatArray(framesW) {
+                (pcmW[it * 2] + pcmW[it * 2 + 1]) * 0.5f
+            }
+            val decStartS = decStart / 1000.0
+            val coreStartS = coreStart / 1000.0
+            val coreEndS = (coreStart + windowMs) / 1000.0
+            val isLast = coreStart + windowMs >= totalForWindows
+            for ((t, w) in onsetPicks(mono, srW, 0.12)) {
+                val absT = decStartS + t
+                if (absT >= coreStartS && (isLast || absT < coreEndS)) {
+                    picks.add(Pair(absT, w))
+                }
+            }
+            if (decEnd >= totalForWindows) break
+            coreStart += windowMs
         }
-        val picks = onsetPicks(mono, srFull, 0.12)
+        picks.sortBy { it.first }
         if (picks.size < 4) {
             throw NativeException(
                 "no_beats_found",
@@ -5192,6 +5271,19 @@ internal class NativeMediaEngine(
         if (beats != 4 && beats != 8) {
             throw NativeException("invalid_arguments", "Blend length must be 4 or 8 beats.")
         }
+        // HARDENING (stated limit): the blend assembles the
+        // whole mix in memory — both songs placed across the
+        // full output timeline — so refuse a song over 20
+        // minutes rather than OOM. Typical songs are far
+        // under this.
+        if (audioDurationMs(sourceA) > 1_200_000L ||
+            audioDurationMs(sourceB) > 1_200_000L
+        ) {
+            throw NativeException(
+                "blend_too_long",
+                "DJ Blend mixes songs up to 20 minutes each. Trim a longer file first."
+            )
+        }
         val gridA = analyzeBeats(sourceA)
         val gridB = analyzeBeats(sourceB)
         progress(operationId, "blend", 0.2)
@@ -5360,7 +5452,7 @@ internal class NativeMediaEngine(
             decoder = MediaCodec.createDecoderByType(mime)
             decoder.configure(format, null, null, 0)
             decoder.start()
-            val out = ArrayList<Float>()
+            val out = FloatAccumulator()
             val bufferInfo = MediaCodec.BufferInfo()
             var inputEos = false
             var done = false
@@ -5414,8 +5506,9 @@ internal class NativeMediaEngine(
                                 sb.get(shorts)
                                 frames = FloatArray(shorts.size) { shorts[it] / 32768f }
                             }
-                            val stereo = ArrayList<Float>(frames.size * 2)
-                            appendStereo(stereo, frames, channels)
+                            val stereoAcc = FloatAccumulator()
+                            appendStereo(stereoAcc, frames, channels)
+                            val stereo = stereoAcc.toFloatArray()
                             // Keep only the frames inside
                             // [startUs, endUs): the buffer's
                             // first frame sits at its pts.
@@ -5437,9 +5530,7 @@ internal class NativeMediaEngine(
                     }
                 }
             }
-            val result = FloatArray(out.size)
-            for (i in out.indices) result[i] = out[i]
-            return Pair(result, sampleRate)
+            return Pair(out.toFloatArray(), sampleRate)
         } finally {
             try { decoder?.stop() } catch (e: Exception) { }
             decoder?.release()
@@ -5799,10 +5890,16 @@ internal class NativeMediaEngine(
         if (!File(sourcePath).exists()) {
             throw NativeException("input_missing", "Source file does not exist: $sourcePath")
         }
-        if (endMs - startMs > 600_000L) {
+        // HARDENING (stated limits, sized by live-memory
+        // peak): the chain holds the span as float PCM and
+        // some stages hold 2-3.5x that live at once — Noise
+        // Reduce's spectral pass is the heaviest — so its
+        // cap is the shorter one.
+        val fxLimitMs = if (fx.noiseStrength > 0.0) 240_000L else 360_000L
+        if (endMs - startMs > fxLimitMs) {
             throw NativeException(
                 "fx_span_too_long",
-                "Effects render per clip, up to 10 minutes per clip. Split the clip to process a longer one."
+                "Effects render per clip, up to 6 minutes per clip (4 with Noise Reduce). Split the clip to process a longer one."
             )
         }
         if (!hasAudioTrack(sourcePath)) {
