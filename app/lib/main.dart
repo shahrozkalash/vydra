@@ -12584,6 +12584,16 @@ class _EditorScreenState extends State<EditorScreen> {
             '(timeline + Track) or an image overlay first.',
           )
         else ...<Widget>[
+          // Plain-words explainer (2026-12-05), same
+          // treatment as Color Scopes: the panel never said
+          // what keying actually does.
+          _fxNote(
+            'Chroma Key knocks out one colour so you can see '
+            'through it — the green-screen trick. Pick the '
+            'colour to remove below; Tolerance widens or '
+            'narrows the net.',
+          ),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -13097,6 +13107,21 @@ class _EditorScreenState extends State<EditorScreen> {
       icon: Icons.show_chart,
       title: 'Color Scopes',
       children: <Widget>[
+        // Plain-words explainer first (2026-12-05): scopes
+        // are pro instruments and a first-time user cannot
+        // tell what they are FOR from the graphs alone.
+        const Text(
+          'These graphs READ your picture — they don’t edit '
+          'it. Top graph: brightness across the frame. Bottom: '
+          'red, green and blue levels — if one sits higher, '
+          'your picture leans that colour. Grade in Adjust, '
+          'then watch these move.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 10),
         if (!Platform.isAndroid)
           const Text(
             'Color Scopes are not available in the iOS build yet.',
