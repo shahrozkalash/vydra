@@ -5371,6 +5371,13 @@ class _EditorScreenState extends State<EditorScreen> {
   PlanEnvironment? _planEnv;
   bool _planBusy = false;
   String? _planNote;
+
+  /// Match This Edit (M4 Phase 2): the picked reference, its
+  /// measured pattern, and its fitted tempo when one was found.
+  String? _matchRefPath;
+  ReferencePattern? _matchPattern;
+  double? _matchTempoBpm;
+  String? _matchNote;
   int? _envPointSel;
   String? _blendAKey;
   String? _blendBKey;
@@ -5732,6 +5739,294 @@ class _EditorScreenState extends State<EditorScreen> {
     if (mounted) setState(() {});
   }
 
+  /// Picks a reference video for Match This Edit and stores the
+  /// app's own copy, like every other import.
+  Future<void> _pickReference() async {
+    if (_planBusy) return;
+    final XFile? picked = await _picker.pickVideo(
+      source: ImageSource.gallery,
+    );
+    if (picked == null) return;
+    final String storedPath = await _copyIntoMediaDir(picked.path);
+    if (!mounted) return;
+    setState(() {
+      _matchRefPath = storedPath;
+      _matchPattern = null;
+      _matchTempoBpm = null;
+      _matchNote = 'Reference picked — measure it to read its '
+          'shots and pacing.';
+    });
+  }
+
+  /// Measures the picked reference natively (analyzeReference)
+  /// and, when it has audio, fits its tempo with the existing
+  /// beat analysis.
+  Future<void> _measureReference() async {
+    final String? ref = _matchRefPath;
+    if (ref == null || _planBusy) return;
+    setState(() {
+      _planBusy = true;
+      _matchNote = null;
+    });
+    try {
+      final ReferencePattern pattern =
+          await analyzeReferenceNative(sourcePath: ref);
+      double? tempo;
+      if (pattern.hasAudio) {
+        try {
+          final BeatGridResult grid =
+              await analyzeBeatsNative(sourcePath: ref);
+          tempo = grid.bpm;
+        } catch (_) {
+          tempo = null;
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _matchPattern = pattern;
+        _matchTempoBpm = tempo;
+        _planBusy = false;
+        _matchNote = pattern.shots.length < 2
+            ? 'No cuts were found — this reference reads as one '
+                'continuous shot.'
+            : null;
+      });
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _planBusy = false;
+        _matchNote = 'Could not measure that reference: '
+            '${e.message ?? e.code}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _planBusy = false;
+        _matchNote = 'Could not measure that reference: $e';
+      });
+    }
+  }
+
+  /// Builds the door plan that rebuilds the measured pattern on
+  /// the project's own clips (reference_mode.apply_pattern,
+  /// ported): the pattern's shot lengths filled from the
+  /// project's source files in order. The plan is handed to the
+  /// AI Edit Session panel and checked there — the user reviews
+  /// and applies it like any other plan, and one Undo reverses
+  /// it. Crossfades become straight cuts (Vydra has no
+  /// transitions yet); shots that do not fit the sources are
+  /// dropped and counted, plainly.
+  Future<void> _buildMatchPlan() async {
+    final ReferencePattern? pattern = _matchPattern;
+    if (pattern == null || _planBusy || _clips.isEmpty) return;
+    // The distinct source files behind the current timeline,
+    // in first-appearance order, with probed durations.
+    final List<String> sources = <String>[];
+    final Map<String, int> lengthsMs = <String, int>{};
+    for (final EditClip c in _clips) {
+      if (!sources.contains(c.sourcePath)) {
+        sources.add(c.sourcePath);
+      }
+    }
+    setState(() {
+      _planBusy = true;
+      _matchNote = null;
+    });
+    for (final String s in sources) {
+      await _probeFile(s);
+      final int? d = _sourceDurationOf(s);
+      if (d != null && d > 0) lengthsMs[s] = d;
+    }
+    if (!mounted) return;
+    sources.removeWhere((String s) => !lengthsMs.containsKey(s));
+    if (sources.isEmpty) {
+      setState(() {
+        _planBusy = false;
+        _matchNote = 'Your clips could not be read back — the '
+            'pattern cannot be rebuilt on them.';
+      });
+      return;
+    }
+    // Effective shot lengths: sub-0.2s shots merge into the
+    // previous shot (the plan door's minimum clip length).
+    final List<int> shotMs = <int>[];
+    int merged = 0;
+    for (final ReferenceShot s in pattern.shots) {
+      final int d = s.durationMs;
+      if (d < 200 && shotMs.isNotEmpty) {
+        shotMs[shotMs.length - 1] += d;
+        merged++;
+      } else if (d >= 200) {
+        shotMs.add(d);
+      } else {
+        merged++;
+      }
+    }
+    // Fill the shots from the sources in order (apply_pattern):
+    // a shot that does not fit whole in the current source's
+    // remainder moves to the next source; when the sources run
+    // out, the remaining shots are dropped.
+    final List<Map<String, dynamic>> steps = <Map<String, dynamic>>[];
+    int si = 0;
+    int posMs = 0;
+    int placed = 0;
+    for (int k = 0; k < shotMs.length; k++) {
+      final int d = shotMs[k];
+      while (si < sources.length &&
+          posMs + d > lengthsMs[sources[si]]! + 1) {
+        si++;
+        posMs = 0;
+      }
+      if (si >= sources.length) break;
+      final int endMs = posMs + d <= lengthsMs[sources[si]]!
+          ? posMs + d
+          : lengthsMs[sources[si]]!;
+      steps.add(<String, dynamic>{
+        'action': 'add_clip',
+        'args': <String, dynamic>{
+          'source': sources[si],
+          'start': posMs / 1000,
+          'end': endMs / 1000,
+        },
+        'reason': 'Match shot ${k + 1} of ${shotMs.length}',
+      });
+      posMs += d;
+      placed++;
+    }
+    if (steps.isEmpty) {
+      setState(() {
+        _planBusy = false;
+        _matchNote = 'None of the reference shots fit your '
+            'clips — the first shot alone needs '
+            '${(shotMs.isEmpty ? 0 : shotMs.first / 1000).toStringAsFixed(1)}s '
+            'of one source.';
+      });
+      return;
+    }
+    // The old timeline comes off after the new clips land
+    // (a project always keeps at least one clip).
+    final int oldCount = _clips.length;
+    for (int i = 0; i < oldCount; i++) {
+      steps.add(<String, dynamic>{
+        'action': 'remove_clip',
+        'args': <String, dynamic>{'index': 0},
+        'reason': 'Replaced by the matched pattern',
+      });
+    }
+    final int dropped = shotMs.length - placed;
+    final StringBuffer note = StringBuffer(
+        'Built from the reference: $placed of ${shotMs.length} '
+        'shots placed on your clips.');
+    if (dropped > 0) {
+      note.write(' $dropped shot(s) did not fit and were dropped.');
+    }
+    if (merged > 0) {
+      note.write(' $merged very short shot(s) merged into the '
+          'shot before them.');
+    }
+    if (pattern.crossfades > 0) {
+      note.write(' Its ${pattern.crossfades} crossfade(s) become '
+          'straight cuts — Vydra has no transitions yet.');
+    }
+    note.write(' Review the plan, then apply — one Undo brings '
+        'your edit back.');
+    _planTextController.text =
+        const JsonEncoder.withIndent('  ').convert(
+      <String, dynamic>{'steps': steps},
+    );
+    setState(() {
+      _planBusy = false;
+      _aiPanel = 'session';
+      _planCheck = null;
+      _planEnv = null;
+    });
+    await _checkPlan();
+    if (!mounted) return;
+    setState(() {
+      _planNote = note.toString();
+    });
+  }
+
+  Widget _buildMatchCard() {
+    final ReferencePattern? pattern = _matchPattern;
+    return _aiCardShell(
+      title: 'Match This Edit',
+      icon: Icons.movie_filter_outlined,
+      children: <Widget>[
+        const Text(
+          'Pick a reference video whose editing you like. Vydra '
+          'measures its shots and pacing, then rebuilds the same '
+          'pattern on your clips as a plan — you review and apply '
+          'it in AI Edit Session, and one Undo brings your edit '
+          'back.',
+          style: TextStyle(
+              fontSize: 12, color: VydraColors.textSecondary),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            OutlinedButton.icon(
+              onPressed: _planBusy ? null : _pickReference,
+              icon: const Icon(Icons.video_library_outlined, size: 15),
+              label: Text(_matchRefPath == null
+                  ? 'Pick a reference'
+                  : 'Change reference'),
+            ),
+            const SizedBox(width: 8),
+            if (_matchRefPath != null)
+              OutlinedButton.icon(
+                onPressed: _planBusy ? null : _measureReference,
+                icon: const Icon(Icons.analytics_outlined, size: 15),
+                label: const Text('Measure it'),
+              ),
+          ],
+        ),
+        if (_matchNote != null) ...<Widget>[
+          const SizedBox(height: 8),
+          Text(
+            _matchNote!,
+            style: const TextStyle(
+                fontSize: 12, color: VydraColors.textSecondary),
+          ),
+        ],
+        if (pattern != null) ...<Widget>[
+          const SizedBox(height: 10),
+          Text(
+            '${pattern.shots.length} shots · median shot '
+            '${(pattern.medianShotMs / 1000).toStringAsFixed(1)}s · '
+            '${pattern.cuts} cuts · ${pattern.crossfades} crossfades'
+            '${_matchTempoBpm != null ? ' · tempo ~${_matchTempoBpm!.toStringAsFixed(0)} BPM' : ''}',
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _planBusy ? null : _buildMatchPlan,
+              icon: const Icon(Icons.playlist_add, size: 16),
+              label: const Text('Build the plan from this pattern'),
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+        const Text(
+          'Measured honestly: shot lengths and joins, read at '
+          'about 5 frames per second — very short shots can '
+          'merge, and a crossfade whose frames do not blend '
+          'steadily can read as a cut. Not measured: captions or '
+          'effects in the reference — the pattern carries timing '
+          'only, and its crossfades become straight cuts here.',
+          style:
+              TextStyle(fontSize: 11, color: VydraColors.textTertiary),
+        ),
+      ],
+    );
+  }
+
   Widget _aiCardShell({
     required String title,
     required IconData icon,
@@ -5779,18 +6074,7 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _buildAiPanel() {
     switch (_aiPanel) {
       case 'match':
-        return _aiCardShell(
-          title: 'Match This Edit',
-          icon: Icons.movie_filter_outlined,
-          children: const <Widget>[
-            Text(
-              'Match This Edit is the next step of this '
-              'milestone — it lands in the following update.',
-              style: TextStyle(
-                  fontSize: 12, color: VydraColors.textSecondary),
-            ),
-          ],
-        );
+        return _buildMatchCard();
       case 'session':
       default:
         return _buildSessionCard();

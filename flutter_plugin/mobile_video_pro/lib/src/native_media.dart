@@ -677,6 +677,105 @@ Future<BeatGridResult> analyzeBeatsNative({
   );
 }
 
+/// One shot of a measured reference pattern.
+class ReferenceShot {
+  const ReferenceShot({
+    required this.startMs,
+    required this.endMs,
+    required this.joinAfter,
+    required this.joinDurationMs,
+  });
+  final int startMs;
+  final int endMs;
+
+  /// 'cut' or 'crossfade' — how this shot joins the next one;
+  /// null on the last shot.
+  final String? joinAfter;
+  final int joinDurationMs;
+
+  int get durationMs => endMs - startMs;
+}
+
+/// A reference video's measured editing pattern (Match This
+/// Edit): the shot list with its joins, from `analyzeReference`.
+class ReferencePattern {
+  const ReferencePattern({
+    required this.durationMs,
+    required this.width,
+    required this.height,
+    required this.fps,
+    required this.analysisFps,
+    required this.hasAudio,
+    required this.shots,
+  });
+  final int durationMs;
+  final int width;
+  final int height;
+  final double fps;
+
+  /// The sampling rate the measurement actually ran at (~5 fps;
+  /// lower for very long references).
+  final double analysisFps;
+  final bool hasAudio;
+  final List<ReferenceShot> shots;
+
+  int get cuts =>
+      shots.where((ReferenceShot s) => s.joinAfter == 'cut').length;
+  int get crossfades =>
+      shots.where((ReferenceShot s) => s.joinAfter == 'crossfade').length;
+
+  int get medianShotMs {
+    if (shots.isEmpty) return 0;
+    final List<int> d = <int>[
+      for (final ReferenceShot s in shots) s.durationMs,
+    ]..sort();
+    final int mid = d.length ~/ 2;
+    return d.length.isOdd ? d[mid] : (d[mid - 1] + d[mid]) ~/ 2;
+  }
+}
+
+/// Measures a reference video's editing pattern natively
+/// (reference_mode.py's analyze_reference, ported): shot
+/// boundaries, cut/crossfade joins and pacing, sampled at
+/// ~5 fps. Throws a PlatformException with code
+/// `reference_unreadable` when the file cannot be measured.
+/// iOS refuses with `reference_analysis_not_supported`.
+Future<ReferencePattern> analyzeReferenceNative({
+  required String sourcePath,
+}) async {
+  final Object? raw = await MobileVideoNative.invokeRaw(
+    'analyzeReference',
+    <String, Object?>{'sourcePath': sourcePath},
+  );
+  if (raw is! Map) {
+    throw StateError('Native reference analysis returned no result.');
+  }
+  final Map<Object?, Object?> result = raw;
+  final List<ReferenceShot> shots = <ReferenceShot>[];
+  final Object? rawShots = result['shots'];
+  if (rawShots is List) {
+    for (final Object? entry in rawShots) {
+      if (entry is! Map) continue;
+      final Map<Object?, Object?> shot = entry;
+      shots.add(ReferenceShot(
+        startMs: (shot['startMs'] as num?)?.toInt() ?? 0,
+        endMs: (shot['endMs'] as num?)?.toInt() ?? 0,
+        joinAfter: shot['joinAfter'] as String?,
+        joinDurationMs: (shot['joinDurationMs'] as num?)?.toInt() ?? 0,
+      ));
+    }
+  }
+  return ReferencePattern(
+    durationMs: (result['durationMs'] as num?)?.toInt() ?? 0,
+    width: (result['width'] as num?)?.toInt() ?? 0,
+    height: (result['height'] as num?)?.toInt() ?? 0,
+    fps: (result['fps'] as num?)?.toDouble() ?? 0.0,
+    analysisFps: (result['analysisFps'] as num?)?.toDouble() ?? 0.0,
+    hasAudio: result['hasAudio'] as bool? ?? false,
+    shots: shots,
+  );
+}
+
 /// Renders a DJ blend of two audio sources into one audio-only
 /// M4A: both are beat-analysed natively, B is phase-aligned to
 /// A's grid at the handover, and an equal-power crossfade runs

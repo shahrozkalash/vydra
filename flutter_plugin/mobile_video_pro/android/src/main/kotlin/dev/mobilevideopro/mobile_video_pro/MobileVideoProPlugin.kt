@@ -368,6 +368,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "motionBlurClip" -> motionBlurClip(call, result)
             "processAudio" -> processAudio(call, result)
             "analyzeBeats" -> analyzeBeats(call, result)
+            "analyzeReference" -> analyzeReference(call, result)
             "blendAudio" -> blendAudio(call, result)
             "stabilizeClip" -> stabilizeClip(call, result)
             "followClip" -> followClip(call, result)
@@ -1781,6 +1782,53 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     result.error(
                         "beat_analysis_failed",
                         e.message ?: "Beat analysis failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun analyzeReference(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        if (sourcePath.isNullOrBlank()) {
+            result.error(
+                "invalid_arguments",
+                "analyzeReference needs sourcePath.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.analyzeReference(sourcePath)
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "durationMs" to outcome.durationMs,
+                            "width" to outcome.width,
+                            "height" to outcome.height,
+                            "fps" to outcome.fps,
+                            "analysisFps" to outcome.analysisFps,
+                            "hasAudio" to outcome.hasAudio,
+                            "shots" to outcome.shots.map { shot ->
+                                mapOf(
+                                    "startMs" to shot.startMs,
+                                    "endMs" to shot.endMs,
+                                    "joinAfter" to shot.joinAfter,
+                                    "joinDurationMs" to shot.joinDurationMs
+                                )
+                            }
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "reference_analysis_failed",
+                        e.message ?: "Reference analysis failed.",
                         null
                     )
                 }

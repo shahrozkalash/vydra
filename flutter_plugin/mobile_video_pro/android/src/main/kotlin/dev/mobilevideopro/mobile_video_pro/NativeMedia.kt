@@ -4745,6 +4745,344 @@ internal class NativeMediaEngine(
         )
     }
 
+    data class ReferenceShotOutcome(
+        val startMs: Long,
+        val endMs: Long,
+        /** "cut", "crossfade", or null on the last shot. */
+        val joinAfter: String?,
+        val joinDurationMs: Long
+    )
+
+    data class ReferenceOutcome(
+        val durationMs: Long,
+        val width: Int,
+        val height: Int,
+        val fps: Double,
+        val analysisFps: Double,
+        val hasAudio: Boolean,
+        val shots: List<ReferenceShotOutcome>
+    )
+
+    /**
+     * Match This Edit measurement (reference_mode.py's
+     * analyze_reference, ported): sample the reference at
+     * ~5 frames per second (fewer for very long files, capped at
+     * 1800 samples), build per-sample colour histograms and
+     * 64x36 thumbnails, then find the joins — hard cuts from
+     * histogram + pixel-diff spikes, crossfades from sustained
+     * elevated-diff runs whose frames are linear mixtures of the
+     * bracketing pure frames (_find_events + _is_blend).
+     *
+     * HONEST DIFFERENCES from the toolbox version: the sampling
+     * rate replaces the native frame rate (very short shots and
+     * fades can be missed), and the toolbox's second blend scan
+     * (_scan_blends) is not ported, so a crossfade whose frames
+     * do not form an elevated run reads as a cut. The app copy
+     * says both.
+     */
+    fun analyzeReference(path: String): ReferenceOutcome {
+        if (!File(path).exists()) {
+            throw NativeException(
+                "input_missing", "Source file does not exist: $path")
+        }
+        val retriever = MediaMetadataRetriever()
+        try {
+            try {
+                retriever.setDataSource(path)
+            } catch (e: Exception) {
+                throw NativeException(
+                    "reference_unreadable",
+                    "The reference could not be read: ${e.message}")
+            }
+            val durationMs = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+            var width = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+            )?.toIntOrNull() ?: 0
+            var height = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+            )?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
+            )?.toIntOrNull() ?: 0
+            if (rotation == 90 || rotation == 270) {
+                val swap = width; width = height; height = swap
+            }
+            val fps = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE
+            )?.toDoubleOrNull() ?: 0.0
+            if (durationMs < 400 || width < 1 || height < 1) {
+                throw NativeException(
+                    "reference_unreadable",
+                    "The reference has too few readable frames.")
+            }
+            // ~5 samples per second, capped at 1800 samples.
+            var stepMs = 200L
+            var count = (durationMs / stepMs).toInt() + 1
+            if (count > 1800) {
+                stepMs = durationMs / 1799
+                count = (durationMs / stepMs).toInt() + 1
+            }
+            val times = ArrayList<Long>(count)
+            val thumbs = ArrayList<ByteArray>(count)
+            val hists = ArrayList<DoubleArray>(count)
+            val pixels = IntArray(64 * 36)
+            var i = 0
+            while (i < count) {
+                val tMs = min(i * stepMs, durationMs - 40)
+                val bitmap = try {
+                    retriever.getFrameAtTime(
+                        tMs * 1000,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    )
+                } catch (e: Exception) {
+                    null
+                }
+                i++
+                if (bitmap == null) continue
+                val scaled = Bitmap.createScaledBitmap(bitmap, 64, 36, true)
+                scaled.getPixels(pixels, 0, 64, 0, 0, 64, 36)
+                val thumb = ByteArray(64 * 36 * 3)
+                val hist = DoubleArray(48)
+                var p = 0
+                for (px in pixels) {
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+                    thumb[p++] = r.toByte()
+                    thumb[p++] = g.toByte()
+                    thumb[p++] = b.toByte()
+                    hist[(r shr 4)] += 1.0
+                    hist[16 + (g shr 4)] += 1.0
+                    hist[32 + (b shr 4)] += 1.0
+                }
+                val norm = 3.0 * pixels.size
+                for (k in hist.indices) hist[k] /= norm
+                times.add(tMs)
+                thumbs.add(thumb)
+                hists.add(hist)
+                if (scaled !== bitmap) scaled.recycle()
+                bitmap.recycle()
+            }
+            val n = times.size
+            if (n < 2) {
+                throw NativeException(
+                    "reference_unreadable",
+                    "The reference has too few readable frames.")
+            }
+            val hd = DoubleArray(n)
+            val md = DoubleArray(n)
+            for (k in 1 until n) {
+                var hSum = 0.0
+                for (b in 0 until 48) {
+                    hSum += abs(hists[k][b] - hists[k - 1][b])
+                }
+                hd[k] = 0.5 * hSum
+                val a = thumbs[k]
+                val b = thumbs[k - 1]
+                var mSum = 0.0
+                for (j in a.indices) {
+                    mSum += abs((a[j].toInt() and 0xFF) -
+                        (b[j].toInt() and 0xFF))
+                }
+                md[k] = mSum / a.size / 255.0
+            }
+            val events = findReferenceEvents(hd, md, thumbs, times)
+            val total = durationMs
+            val starts = ArrayList<Long>()
+            val ends = ArrayList<Long>()
+            starts.add(0L)
+            for (e in events) starts.add(e.first)
+            for (e in events) ends.add(e.second)
+            ends.add(total)
+            val shots = ArrayList<ReferenceShotOutcome>(starts.size)
+            for (k in starts.indices) {
+                val join = if (k < events.size) events[k].third else null
+                val joinDur = if (k < events.size) {
+                    events[k].second - events[k].first
+                } else {
+                    0L
+                }
+                shots.add(
+                    ReferenceShotOutcome(
+                        starts[k], ends[k], join, joinDur))
+            }
+            return ReferenceOutcome(
+                durationMs = total,
+                width = width,
+                height = height,
+                fps = fps,
+                analysisFps = if (total > 0) {
+                    n * 1000.0 / total
+                } else {
+                    0.0
+                },
+                hasAudio = hasAudioTrack(path),
+                shots = shots
+            )
+        } finally {
+            try {
+                retriever.release()
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    /** One measured join: (startMs, endMs, type) — start == end
+     *  for a cut; a crossfade spans its blend run. */
+    private fun findReferenceEvents(
+        hd: DoubleArray,
+        md: DoubleArray,
+        thumbs: List<ByteArray>,
+        times: List<Long>
+    ): List<Triple<Long, Long, String>> {
+        val n = md.size
+        fun median(from: DoubleArray): Double {
+            val sorted = from.copyOfRange(1, n).sorted()
+            if (sorted.isEmpty()) return 0.0
+            val mid = sorted.size / 2
+            return if (sorted.size % 2 == 1) {
+                sorted[mid]
+            } else {
+                (sorted[mid - 1] + sorted[mid]) / 2.0
+            }
+        }
+        val mh = median(hd)
+        val mm = median(md)
+        val th = max(0.08, 6 * mh)
+        val tm = max(0.05, 6 * mm)
+        val cuts = ArrayList<Int>()
+        for (i in 1 until n) {
+            var nbMax = 0.0
+            for (j in max(1, i - 2) until min(n, i + 3)) {
+                if (j != i && md[j] > nbMax) nbMax = md[j]
+            }
+            if (hd[i] > th && md[i] > tm && md[i] > 2 * nbMax) {
+                cuts.add(i)
+            }
+        }
+        val cutSet = cuts.toHashSet()
+        val el = BooleanArray(n) { idx ->
+            idx > 0 && md[idx] > max(0.015, 2.5 * mm)
+        }
+        el[0] = false
+        for (c in cuts) el[c] = false
+        val runs = ArrayList<Pair<Int, Int>>()
+        var i = 1
+        while (i < n) {
+            if (!el[i]) {
+                i++
+                continue
+            }
+            var j = i
+            while (true) {
+                if (j + 1 < n && el[j + 1]) {
+                    j++
+                } else if (j + 2 < n && el[j + 2] &&
+                    (j + 1) !in cutSet
+                ) {
+                    j += 2
+                } else {
+                    break
+                }
+            }
+            runs.add(i to j)
+            i = j + 1
+        }
+        val events = ArrayList<Triple<Long, Long, String>>()
+        for (c in cuts) {
+            events.add(Triple(times[c], times[c], "cut"))
+        }
+        for ((a, b) in runs) {
+            if (isBlendRun(thumbs, a, b)) {
+                events.add(Triple(times[a - 1], times[b], "crossfade"))
+            }
+        }
+        events.sortBy { it.first }
+        val out = ArrayList<Triple<Long, Long, String>>()
+        var last = 0L
+        val total = times[n - 1]
+        for (e in events) {
+            if (e.first >= last && e.first > 0 && e.second < total) {
+                out.add(e)
+                last = e.second
+            }
+        }
+        return out
+    }
+
+    /** reference_mode._is_blend: true when the frames between
+     *  two pure frames are linear mixtures of them (a real
+     *  crossfade, not motion). */
+    private fun isBlendRun(
+        thumbs: List<ByteArray>,
+        a: Int,
+        b: Int
+    ): Boolean {
+        if (b - a + 1 < 3) return false
+        val size = thumbs[0].size
+        val frameA = thumbs[a - 1]
+        val frameB = thumbs[b]
+        var den = 0.0
+        var meanAbs = 0.0
+        for (j in 0 until size) {
+            val d = (frameB[j].toInt() and 0xFF) -
+                (frameA[j].toInt() and 0xFF)
+            den += d * d
+            meanAbs += abs(d)
+        }
+        if (den <= 0.0 || meanAbs / size / 255.0 < 0.08) return false
+        val alphas = ArrayList<Double>()
+        var good = 0
+        for (k in a until b) {
+            val f = thumbs[k]
+            var num = 0.0
+            var fitErr = 0.0
+            var nearA = 0.0
+            var nearB = 0.0
+            for (j in 0 until size) {
+                val av = frameA[j].toInt() and 0xFF
+                val bv = frameB[j].toInt() and 0xFF
+                val fv = f[j].toInt() and 0xFF
+                val d = bv - av
+                num += (fv - av) * d
+            }
+            val alpha = (num / den).coerceIn(0.0, 1.0)
+            for (j in 0 until size) {
+                val av = frameA[j].toInt() and 0xFF
+                val bv = frameB[j].toInt() and 0xFF
+                val fv = f[j].toInt() and 0xFF
+                fitErr += abs(fv - (av + alpha * (bv - av)))
+                nearA += abs(fv - av)
+                nearB += abs(fv - bv)
+            }
+            val near = min(nearA, nearB) / size
+            if (fitErr / size < 0.6 * near) good++
+            alphas.add(alpha)
+        }
+        if (alphas.size < 2) return false
+        val mean = alphas.average()
+        var varSum = 0.0
+        for (v in alphas) varSum += (v - mean) * (v - mean)
+        val std = kotlin.math.sqrt(varSum / alphas.size)
+        if (std == 0.0) return false
+        // Pearson correlation of alpha against frame order.
+        val xMean = (alphas.size - 1) / 2.0
+        var cov = 0.0
+        var xVar = 0.0
+        for (idx in alphas.indices) {
+            cov += (idx - xMean) * (alphas[idx] - mean)
+            xVar += (idx - xMean) * (idx - xMean)
+        }
+        val corr = if (xVar > 0) {
+            cov / kotlin.math.sqrt(xVar * varSum)
+        } else {
+            0.0
+        }
+        return good >= 0.7 * alphas.size && corr > 0.9
+    }
+
     /** [(timeSeconds, strength)] onset picks (audio_tools
      *  _onsets_pick): RMS energy envelope, flux, adaptive
      *  threshold, min-gap suppression by strength. */

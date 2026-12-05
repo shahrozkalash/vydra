@@ -140,6 +140,12 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 message: "Beat analysis is not available in the iOS build.",
                 details: nil
             ))
+        case "analyzeReference":
+            result(FlutterError(
+                code: "reference_analysis_not_supported",
+                message: "Reference analysis is not available in the iOS build.",
+                details: nil
+            ))
         case "blendAudio":
             result(FlutterError(
                 code: "blend_not_supported",
