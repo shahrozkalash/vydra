@@ -14,6 +14,7 @@ import 'package:video_player/video_player.dart';
 import 'ai_connect.dart';
 import 'audio_studio.dart';
 import 'premium.dart';
+import 'premium_screen.dart';
 import 'grade_lut.dart';
 import 'photo_layers.dart';
 import 'project.dart';
@@ -301,7 +302,10 @@ String _formatBytes(int bytes) {
 }
 
 /// Small premium pill shown in app bars. Accent color is reserved for
-/// premium moments like this one.
+/// premium moments like this one. Since M5 the pill carries the
+/// live entitlement status in plain words ("Trial: 9 days left",
+/// "Vydra Pass active", "Trial ended") and opens the Premium
+/// screen.
 class VydraPassChip extends StatelessWidget {
   const VydraPassChip({super.key});
 
@@ -311,7 +315,7 @@ class VydraPassChip extends StatelessWidget {
       padding: const EdgeInsets.only(right: 12),
       child: InkWell(
         borderRadius: VydraRadii.cardRadius,
-        onTap: () => _showSnack(context, 'Vydra Pass arrives in M5'),
+        onTap: () => openPremiumScreen(context),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
@@ -319,22 +323,28 @@ class VydraPassChip extends StatelessWidget {
             borderRadius: VydraRadii.cardRadius,
             border: Border.all(color: VydraColors.silver),
           ),
-          child: const Row(
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(
+              const Icon(
                 Icons.workspace_premium_outlined,
                 size: 16,
                 color: VydraColors.silver,
               ),
-              SizedBox(width: 6),
-              Text(
-                'Vydra Pass',
-                style: TextStyle(
-                  color: VydraColors.silver,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
+              const SizedBox(width: 6),
+              ListenableBuilder(
+                listenable: PremiumController.instance,
+                builder: (BuildContext context, Widget? _) {
+                  final PremiumController pc = PremiumController.instance;
+                  return Text(
+                    pc.loaded ? pc.statusNow().statusLine : 'Vydra Pass',
+                    style: const TextStyle(
+                      color: VydraColors.silver,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  );
+                },
               ),
             ],
           ),
@@ -576,6 +586,23 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Vydra Pass (M5): when the trial has ended without a Pass
+    // (or a tamper verdict has landed), the app is blocked on
+    // this device — the block screen replaces the home screen.
+    // Projects and media are never touched by the block.
+    return ListenableBuilder(
+      listenable: PremiumController.instance,
+      builder: (BuildContext context, Widget? _) {
+        final PremiumController pc = PremiumController.instance;
+        if (pc.loaded && pc.statusNow().isBlocked) {
+          return BlockedScreen(tamper: pc.statusNow().tamper);
+        }
+        return _buildHome(context);
+      },
+    );
+  }
+
+  Widget _buildHome(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         // The brand wordmark wears the chrome-silver gradient, like the
@@ -5197,12 +5224,25 @@ class _EditorScreenState extends State<EditorScreen> {
   /// only. The Home screen does not do this.
   @override
   Widget build(BuildContext context) {
-    return OrientationBuilder(
-      builder: (BuildContext context, Orientation orientation) {
-        if (orientation == Orientation.landscape) {
-          return _buildLandscapeScaffold();
+    // Vydra Pass (M5): the editor independently re-checks the
+    // entitlement state (scattered verification) — a blocked
+    // state replaces the editor with the block screen, exactly
+    // as on the home screen. The project on disk is untouched.
+    return ListenableBuilder(
+      listenable: PremiumController.instance,
+      builder: (BuildContext context, Widget? _) {
+        final PremiumController pc = PremiumController.instance;
+        if (pc.loaded && pc.statusNow().isBlocked) {
+          return BlockedScreen(tamper: pc.statusNow().tamper);
         }
-        return _buildPortraitScaffold();
+        return OrientationBuilder(
+          builder: (BuildContext context, Orientation orientation) {
+            if (orientation == Orientation.landscape) {
+              return _buildLandscapeScaffold();
+            }
+            return _buildPortraitScaffold();
+          },
+        );
       },
     );
   }
@@ -5467,6 +5507,8 @@ class _EditorScreenState extends State<EditorScreen> {
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
         children: <Widget>[
+          _buildPassBanner(),
+          const SizedBox(height: 12),
           _buildPhotoExportCard(),
         ],
       );
@@ -5474,10 +5516,62 @@ class _EditorScreenState extends State<EditorScreen> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       children: <Widget>[
+        _buildPassBanner(),
+        const SizedBox(height: 12),
         _buildExportCard(),
         const SizedBox(height: 12),
         _buildBackgroundExportCard(),
       ],
+    );
+  }
+
+  /// The Vydra Pass banner on the Export & License surface:
+  /// the live entitlement status in plain words, one tap to
+  /// the Premium screen.
+  Widget _buildPassBanner() {
+    return ListenableBuilder(
+      listenable: PremiumController.instance,
+      builder: (BuildContext context, Widget? _) {
+        final PremiumController pc = PremiumController.instance;
+        return InkWell(
+          borderRadius: VydraRadii.cardRadius,
+          onTap: () => openPremiumScreen(context),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              gradient: VydraColors.glassSheen,
+              color: VydraColors.glassSurface,
+              borderRadius: VydraRadii.cardRadius,
+              border: Border.all(color: VydraColors.border),
+            ),
+            child: Row(
+              children: <Widget>[
+                const Icon(
+                  Icons.workspace_premium_outlined,
+                  size: 22,
+                  color: VydraColors.silver,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    pc.loaded ? pc.statusNow().statusLine : 'Vydra Pass',
+                    style: const TextStyle(
+                      color: VydraColors.textPrimary,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const Icon(
+                  Icons.chevron_right,
+                  size: 20,
+                  color: VydraColors.textTertiary,
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -6685,6 +6779,28 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_exporting || _preRendering) {
       _showSnack(
           context, 'Wait for the current render or export to finish');
+      return false;
+    }
+    // Vydra Pass gate (M5, the door's own route): a plan
+    // carrying Pass steps (volume envelope, beat pump, DJ
+    // blend) applies only while a Pass is live or the trial
+    // window is open — re-derived here from the stored facts
+    // (PremiumController.featuresOpenNow: entitlement route,
+    // then trial route), independently of the audio panels'
+    // gate. A locked plan is refused whole, like any invalid
+    // plan — never half-applied. Clearing steps are free, as
+    // everywhere in the door.
+    final PremiumController pc = PremiumController.instance;
+    if (pc.loaded &&
+        check.outcomes.any((PlanStepOutcome o) => o.premium) &&
+        !pc.featuresOpenNow()) {
+      setState(() {
+        _planNote = 'This plan uses Vydra Pass features and your '
+            'trial has ended — unlock Pass to apply it. Nothing '
+            'was changed.';
+      });
+      _showSnack(context, 'That plan needs Vydra Pass');
+      openPremiumScreen(context);
       return false;
     }
     setState(() {
@@ -8678,7 +8794,70 @@ class _EditorScreenState extends State<EditorScreen> {
     return 'clip ${_audioClipTarget + 1} of ${_clips.length}';
   }
 
+  int _lastPassSnackMs = 0;
+
+  /// The shared Vydra Pass gate for editor actions (M5) — one
+  /// of several independent gate sites, per the shield's
+  /// scattered-verification design. Returns true when the
+  /// action may proceed. When the trial has ended without a
+  /// Pass it refuses, with a plain-words snack (throttled,
+  /// because continuous controls can reach a gate many times a
+  /// second) and, for discrete actions, a route to the Premium
+  /// screen. While the entitlement state is still loading it
+  /// never traps the user on the race.
+  bool _passGateOpen(String feature, {bool routeToPaywall = false}) {
+    final PremiumController pc = PremiumController.instance;
+    if (!pc.loaded) return true;
+    if (pc.featuresOpenNow()) return true;
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastPassSnackMs > 4000) {
+      _lastPassSnackMs = now;
+      _showSnack(
+        context,
+        '$feature is a Vydra Pass feature — your trial has ended.',
+      );
+      if (routeToPaywall) openPremiumScreen(context);
+    }
+    return false;
+  }
+
+  bool _sameEnvelopePoints(List<EnvelopePoint> a, List<EnvelopePoint> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i].tMs != b[i].tMs || a[i].db != b[i].db) return false;
+    }
+    return true;
+  }
+
+  bool _samePump(BeatPump? a, BeatPump? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    return a.depthDb == b.depthDb &&
+        a.rate == b.rate &&
+        a.attack == b.attack &&
+        a.release == b.release &&
+        a.shape == b.shape &&
+        a.bpm == b.bpm &&
+        a.offsetMs == b.offsetMs;
+  }
+
   Future<void> _applyTargetAudio(AudioSettings next) async {
+    // Vydra Pass gate (M5): a change that sets or reshapes a
+    // Pass structure — a non-empty volume envelope, a beat
+    // pump — is a premium action and is refused here, at the
+    // funnel every audio panel writes through. Clearing either
+    // structure (empty envelope, pump removed) stays free,
+    // like the door's clear_* actions: a user can always take
+    // a premium feature back off their project.
+    final AudioSettings? current = _audioTargetSettings;
+    if (current != null) {
+      final bool pumpSet = !_samePump(current.beatPump, next.beatPump) &&
+          next.beatPump != null;
+      final bool envelopeSet = next.envelope.isNotEmpty &&
+          !_sameEnvelopePoints(current.envelope, next.envelope);
+      if (pumpSet && !_passGateOpen('Beat Pump')) return;
+      if (envelopeSet && !_passGateOpen('Volume Envelope')) return;
+    }
     final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
     if (e != null) {
       setState(() {
@@ -8982,6 +9161,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Future<void> _runDjBlend() async {
+    if (!_passGateOpen('DJ Blend', routeToPaywall: true)) return;
     final ({int track, int index, OverlayClip entry})? a = _entryByKey(_blendAKey);
     final ({int track, int index, OverlayClip entry})? b = _entryByKey(_blendBKey);
     if (a == null || b == null || _blendAKey == _blendBKey) {
@@ -9377,6 +9557,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _envelopeAddAtPlayhead(AudioSettings s) {
+    if (!_passGateOpen('Volume Envelope', routeToPaywall: true)) return;
     final VideoPlayerController? c = _controller;
     int local = 0;
     final ({int track, int index, OverlayClip entry})? e = _audioEntryTarget;
@@ -9590,6 +9771,9 @@ class _EditorScreenState extends State<EditorScreen> {
         children: <Widget>[
           ElevatedButton(
             onPressed: () async {
+              if (!_passGateOpen('Beat Pump', routeToPaywall: true)) {
+                return;
+              }
               // BPM: the project grid when set, else native
               // analysis of this clip/entry, stored in the pump.
               double? bpm = widget.project.beatGrid?.bpm;
