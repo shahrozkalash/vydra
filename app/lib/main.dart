@@ -17968,37 +17968,32 @@ class _EditorScreenState extends State<EditorScreen> {
     return path;
   }
 
-  /// The brush-cutout flow for one video/image overlay
-  /// entry (Phase D): read a frame from the middle of the
-  /// entry's span, seed it with the Finder's subject mask
-  /// when the model runs, let the user paint keep/remove
-  /// strokes over it, then rasterize the mask and store it
-  /// on the entry. The mask is a STILL — it does not follow
+  /// The brush-cutout flow for one video overlay entry
+  /// (Phase D): read a frame from the middle of the entry's
+  /// span, seed it with the Finder's subject mask when the
+  /// model runs, let the user paint keep/remove strokes
+  /// over it, then rasterize the mask and store it on the
+  /// entry. The mask is a STILL — it does not follow
   /// movement (the tracked brush waits for Round 4), and
-  /// the page says so.
+  /// the page says so. Entries here are always video
+  /// overlays: text and image overlays are separate models
+  /// (TextOverlay / ImageOverlay) that never sit in
+  /// _vTracks, so there is no kind to discriminate.
   Future<void> _openBrushCutout(int track, int index) async {
     final OverlayClip entry = _vTracks[track][index];
-    if (entry.kind == 'text') {
-      _showSnack(context, 'Brush cutout works on video and image overlays.');
-      return;
-    }
     String? framePath;
-    if (entry.kind == 'image') {
-      framePath = entry.sourcePath;
-    } else {
-      _showSnack(context, 'Reading a frame of the overlay…');
-      final int tMs = entry.sourceInMs + entry.durationMs ~/ 2;
-      try {
-        final List<String?> frames =
-            await MobileVideoFrames.extractFrames(
-          entry.sourcePath,
-          <int>[tMs],
-          heightPx: 720,
-        );
-        framePath = frames.isEmpty ? null : frames.first;
-      } catch (_) {
-        framePath = null;
-      }
+    _showSnack(context, 'Reading a frame of the overlay…');
+    final int tMs = entry.sourceInMs + entry.durationMs ~/ 2;
+    try {
+      final List<String?> frames =
+          await MobileVideoFrames.extractFrames(
+        entry.sourcePath,
+        <int>[tMs],
+        heightPx: 720,
+      );
+      framePath = frames.isEmpty ? null : frames.first;
+    } catch (_) {
+      framePath = null;
     }
     if (!mounted) return;
     if (framePath == null) {
