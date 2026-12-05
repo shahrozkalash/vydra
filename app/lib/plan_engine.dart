@@ -591,8 +591,7 @@ String _applyStep(
       ws.clips[i] = clip.copyWith(
         startMs: startMs,
         endMs: endMs,
-        clearReversedPath: true,
-        clearPreRender: true,
+        clearChain: true,
         clearAudioRender: true,
       );
       return 'Trim clip ${i + 1} to seconds ${_fmtNum(startMs / 1000)} '
@@ -897,10 +896,17 @@ String _stepAddClip(
       beatPump: pump,
     ),
     // A stabilize requested by the plan is stamped as a marker
-    // in simulation; the apply run's effect replaces it with
-    // the real render (or the step fails there, honestly).
-    preRenderPath: stabilize ? 'plan://stabilize' : null,
-    preRenderKind: stabilize ? 'stabilize' : null,
+    // STEP in the clip's render chain during simulation; the
+    // apply run's effect renders the chain for real (or the
+    // step fails there, honestly).
+    preChain: stabilize
+        ? const <PreRenderStep>[
+            PreRenderStep(
+              kind: 'stabilize',
+              path: 'plan://stabilize',
+            ),
+          ]
+        : const <PreRenderStep>[],
   );
   ws.clips.insert(at, clip);
   if (stabilize) {
@@ -933,19 +939,25 @@ String _stepSetStabilize(
   if (v is! bool) _refuse("'stabilize' must be true or false.");
   final bool on = v as bool;
   final EditClip clip = ws.clips[i];
-  final String? kind = clip.preRenderKind;
-  if (kind != null && kind != 'stabilize') {
-    _refuse('Clip ${i + 1} already carries a $kind render — '
-        'remove it from its own panel first.');
-  }
+  final bool hasStabilize = clip.hasChainStep('stabilize');
   if (on) {
-    if (kind == 'stabilize') {
+    if (hasStabilize) {
       return 'Clip ${i + 1} is already stabilized';
     }
+    // Stabilize JOINS the clip's render chain (R7 fix round):
+    // it no longer refuses when other steps are present — the
+    // chain builder renders every step in order at apply time.
+    // The marker step is appended directly rather than via
+    // withChainStep, which would clear the step's path — here
+    // the path IS the marker, not a render cache.
     ws.clips[i] = clip.copyWith(
-      preRenderPath: 'plan://stabilize',
-      preRenderKind: 'stabilize',
-      preRenderParam: 0,
+      preChain: <PreRenderStep>[
+        ...clip.preChain,
+        const PreRenderStep(
+          kind: 'stabilize',
+          path: 'plan://stabilize',
+        ),
+      ],
     );
     effects.add(PlanEffect(
       stepIndex: stepIndex,
@@ -956,10 +968,11 @@ String _stepSetStabilize(
       effStartMs: clip.effectiveStartMs,
       effEndMs: clip.effectiveEndMs,
     ));
-    return 'Stabilize clip ${i + 1} (LockSteady, translation only)';
+    return 'Stabilize clip ${i + 1} (LockSteady, translation '
+        'only) — joins the clip\'s render chain';
   }
-  if (kind == 'stabilize') {
-    ws.clips[i] = clip.copyWith(clearPreRender: true);
+  if (hasStabilize) {
+    ws.clips[i] = clip.withoutChainStep('stabilize');
   }
   return 'Turn stabilization off for clip ${i + 1}';
 }

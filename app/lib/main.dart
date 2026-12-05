@@ -714,16 +714,31 @@ String _formatDate(DateTime dt) {
 }
 
 /// The display name of a clip pre-render kind (the panels'
-/// shared vocabulary): the Phase A passes plus Phase C's Auto
-/// Follow and Cutout.
+/// shared vocabulary): the chain steps — reverse, the speed
+/// curve, and the native passes.
 String _preRenderKindName(String? kind) {
   return switch (kind) {
+    'reverse' => 'Reverse',
+    'speedCurve' => 'Speed curve',
     'motionBlur' => 'Motion Blur',
     'stabilize' => 'LockSteady',
     'follow' => 'Auto Follow',
     'cutout' => 'Cutout',
     _ => 'Render',
   };
+}
+
+/// A pre-render chain refusal or failure carrying the
+/// plain-words message to show the user (thrown by the chain
+/// builder, caught by the chain apply path and the plan
+/// door's effect runner).
+class _ChainRenderFailure implements Exception {
+  const _ChainRenderFailure(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
 }
 
 /// "1:23" for the preview transport labels.
@@ -3083,21 +3098,22 @@ class _EditorScreenState extends State<EditorScreen> {
       for (final EditClip clip in clips) {
         EditClip healedClip =
             clip.copyWith(sourcePath: await heal(clip.sourcePath));
-        final String? reversed = clip.reversedPath;
-        if (reversed != null) {
-          // The derived reversed file is born in the app cache,
-          // which Android may purge: copy it into the media
-          // directory too, so a reversed clip survives cleanups.
-          healedClip =
-              healedClip.copyWith(reversedPath: await heal(reversed));
-        }
-        final String? preRender = clip.preRenderPath;
-        if (preRender != null) {
-          // Same for the derived pre-render files (motion blur /
-          // LockSteady): born in the cache, healed into the media
-          // directory so they survive cleanups.
-          healedClip =
-              healedClip.copyWith(preRenderPath: await heal(preRender));
+        // Every rendered chain step's file is born in the app
+        // cache, which Android may purge: copy each into the
+        // media directory too, so a stacked clip (reverse,
+        // curve, motion blur…) survives cleanups. Plan markers
+        // ('plan://…') are not files and are skipped.
+        if (clip.preChain.isNotEmpty) {
+          final List<PreRenderStep> healedSteps = <PreRenderStep>[];
+          for (final PreRenderStep step in clip.preChain) {
+            final String? stepPath = step.path;
+            healedSteps.add(
+              stepPath != null && !stepPath.startsWith('plan://')
+                  ? step.copyWith(path: await heal(stepPath))
+                  : step,
+            );
+          }
+          healedClip = healedClip.copyWith(preChain: healedSteps);
         }
         healedClips.add(healedClip);
       }
@@ -4529,8 +4545,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   // is cleared rather than silently misaligned
                   // (the same honesty as the render clears).
                   audioSegs: const <AudioSeg>[],
-                  clearReversedPath: true,
-                  clearPreRender: true,
+                  clearChain: true,
                   clearAudioRender: true,
                   // The speed curve is span-relative too:
                   // cleared with the span it was authored over.
@@ -4592,8 +4607,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   // An end trim can only shorten the span: the
                   // resolver clamps segment ends to it, so the
                   // segmentation stays aligned (no clear here).
-                  clearReversedPath: true,
-                  clearPreRender: true,
+                  clearChain: true,
                   clearAudioRender: true,
                   clearSpeedCurve: true,
                 )
@@ -5927,7 +5941,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (selected == _currentClipIndex) {
       if (clip.isReversed) {
         // Reset un-reverses (the fresh clip above carries no
-        // reversedPath): reload the original source, since the
+        // render chain): reload the original source, since the
         // controller still holds the derived file.
         await _loadClipAt(selected, 0);
       } else {
@@ -5978,8 +5992,8 @@ class _EditorScreenState extends State<EditorScreen> {
         _clips[_currentClipIndex].isReversed
             ? 'Un-reverse the clip to split it — a reversed clip '
                 'cannot be split'
-            : 'Remove the clip\'s pre-render (Motion Blur / '
-                'LockSteady) to split it',
+            : 'Remove the clip\'s render chain (the FX panels '
+                'list its steps) to split it',
       );
       return;
     }
@@ -6601,7 +6615,10 @@ class _EditorScreenState extends State<EditorScreen> {
       }
       final bool untouchedSingle = _clips.length == 1 &&
           firstClip.startMs == 0 &&
-          firstClip.reversedPath == null &&
+          // Any derived stage (the pre-render chain in any
+          // shape, or an audio render) must take the clips
+          // route, which knows how to read derived files.
+          !firstClip.hasDerived &&
           firstClip.speed == 1.0 &&
           // A per-clip grade (Smart Continuity) must take the
           // clips route: only there does its item get its own
@@ -9097,25 +9114,28 @@ class _EditorScreenState extends State<EditorScreen> {
       case 'stabilize':
         // Stamp only the clip still carrying the plan marker —
         // a later step may have trimmed, moved or unstabilized
-        // it, in which case there is nothing to render.
+        // it, in which case there is nothing to render. The
+        // marker is a 'stabilize' CHAIN STEP (R7 fix round):
+        // the clip's whole chain renders through the shared
+        // chain builder, rooted at the clip's real source
+        // span, exactly like a panel apply.
         final int idx = ws.clips.indexWhere(
-            (EditClip c) => c.preRenderPath == 'plan://stabilize');
+          (EditClip c) => c.preChain.any(
+            (PreRenderStep s) => s.path == 'plan://stabilize',
+          ),
+        );
         if (idx < 0) return null;
         final EditClip clip = ws.clips[idx];
         try {
-          final PreRenderResult r =
-              await MobileVideoNative.stabilizeClip(
-            sourcePath: clip.effectiveSourcePath,
-            startMs: clip.effectiveStartMs,
-            endMs: clip.effectiveEndMs,
-            operationId:
-                'plan-${DateTime.now().microsecondsSinceEpoch}',
+          final List<PreRenderStep> rendered =
+              await _renderChainSteps(
+            clip,
+            'plan-${DateTime.now().microsecondsSinceEpoch}',
+            (double _) {},
           );
           ws.clips[idx] = clip.copyWith(
-            preRenderPath: r.path,
-            preRenderKind: 'stabilize',
-            preRenderParam: 0,
-            preRenderNoAudio: !r.audioCopied,
+            preChain: rendered,
+            preChainSignature: clip.preChainKey,
           );
           return null;
         } on PlatformException catch (err) {
@@ -11346,15 +11366,12 @@ class _EditorScreenState extends State<EditorScreen> {
         }
         final AudioRenderResult r = await processAudioClip(
           // Re-rendering reads the stage BELOW the audio render
-          // (pre-render ?? reversed ?? source), never the old
-          // audio render itself.
-          sourcePath: clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath,
-          startMs: (clip.preRenderPath != null || clip.reversedPath != null)
-              ? 0
-              : clip.startMs,
-          endMs: (clip.preRenderPath != null || clip.reversedPath != null)
-              ? clip.durationMs
-              : clip.endMs,
+          // (the chain's audio-carrying stage — see
+          // EditClip.audioBase), never the old audio render
+          // itself.
+          sourcePath: clip.audioBase.path,
+          startMs: clip.audioBase.startMs,
+          endMs: clip.audioBase.endMs,
           spec: _specFor(
             clip.audio,
             voice: voice,
@@ -11443,17 +11460,13 @@ class _EditorScreenState extends State<EditorScreen> {
       }
       if (clip.hasAudioRender && !clip.audioRenderDirty(norm)) continue;
       final AudioRenderResult r = await processAudioClip(
-        sourcePath: clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath,
-        startMs: clip.hasDerived && clip.audioRenderPath == null
-            ? clip.effectiveStartMs
-            : (clip.preRenderPath != null || clip.reversedPath != null
-                ? 0
-                : clip.startMs),
-        endMs: clip.hasDerived && clip.audioRenderPath == null
-            ? clip.effectiveEndMs
-            : (clip.preRenderPath != null || clip.reversedPath != null
-                ? clip.durationMs
-                : clip.endMs),
+        // The audio stage reads the chain's audio-carrying
+        // stage (EditClip.audioBase); a rendered speed curve
+        // was skipped above, so this never reads a video-only
+        // curve file.
+        sourcePath: clip.audioBase.path,
+        startMs: clip.audioBase.startMs,
+        endMs: clip.audioBase.endMs,
         spec: _specFor(
           clip.audio,
           audioSegs: clip.resolvedAudioSegs(),
@@ -11859,11 +11872,8 @@ class _EditorScreenState extends State<EditorScreen> {
       entrySourceIn = clip.effectiveStartMs + segStart;
       entryAudio = const AudioSettings();
     } else {
-      entrySource = clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath;
-      final int baseIn = (clip.preRenderPath != null || clip.reversedPath != null)
-          ? 0
-          : clip.startMs;
-      entrySourceIn = baseIn + segStart;
+      entrySource = clip.audioBase.path;
+      entrySourceIn = clip.audioBase.startMs + segStart;
       entryAudio = a1 == null
           ? clip.audio
           : clip.audio.copyWith(
@@ -12876,331 +12886,419 @@ class _EditorScreenState extends State<EditorScreen> {
     if (persist) _persistClips();
   }
 
-  /// Applies the target clip's speed curve (Android only, like
-  /// Reverse): renders the curve's INPUT span — the chain
-  /// below the curve stage — through the native
-  /// `speedRemapClip` pass and stores the derived file on the
-  /// clip. The input span is always the clip's original span
-  /// (every stage below the curve preserves duration, and
-  /// trims/splits clear the curve, so the points' clock never
-  /// drifts). Applying clears the pre-render (embodied in the
-  /// render) and the audio render (the curve render is
-  /// video-only; its sound drop is stated in the panel BEFORE
-  /// applying). A re-apply after editing points reads the
-  /// input path recorded in the render's signature, never the
-  /// old curve file.
-  Future<void> _applySpeedCurve() async {
-    if (_curveRendering) return;
-    final int target = _speedTargetIndex;
-    if (target < 0 || target >= _clips.length) return;
-    final EditClip clip = _clips[target];
-    if (clip.speedCurve.length < 2) return;
-    if (clip.durationMs > 60000) {
-      _showSnack(
-        context,
-        'The speed curve renders up to 1 minute of video — '
-        'this clip is '
-        '${_formatDuration(Duration(milliseconds: clip.durationMs))} '
-        'long. Trim it first.',
-      );
-      return;
-    }
-    String inputPath;
-    if (clip.hasSpeedCurveRender && clip.speedCurveSignature != null) {
-      final List<String> parts = clip.speedCurveSignature!.split('|');
-      inputPath = parts.length >= 3
-          ? parts.sublist(1, parts.length - 1).join('|')
-          : (clip.reversedPath ?? clip.sourcePath);
-      if (inputPath.isEmpty) {
-        inputPath = clip.reversedPath ?? clip.sourcePath;
-      }
-    } else {
-      inputPath =
-          clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath;
-    }
-    final int inputStart =
-        inputPath == clip.sourcePath ? clip.startMs : 0;
-    final int inputEnd = inputStart + clip.durationMs;
-    HapticFeedback.selectionClick();
-    final String operationId =
-        'cur-${DateTime.now().microsecondsSinceEpoch}';
-    setState(() {
-      _curveRendering = true;
-      _curveProgress = null;
-    });
-    _curveSub = _exporter.progressEvents.listen(
+  /// Renders [clip]'s pre-render CHAIN (R7 fix round): walks
+  /// [EditClip.preChain] IN ORDER, rendering each step from
+  /// the previous step's output, rooted at the clip's own
+  /// source span — the composition order is the list order,
+  /// which is the order the user applied the steps in. A step
+  /// whose stored cache key still matches its input is
+  /// REUSED (its file is not re-rendered); the first step
+  /// whose key differs — a fresh step, a changed parameter, a
+  /// removed step below it — and every step above it
+  /// re-render from their actual inputs. Each pass keeps its
+  /// existing cap: a step refuses an input span over 60
+  /// seconds, in plain words. Returns the rendered steps;
+  /// throws [_ChainRenderFailure] with the message to show.
+  /// Progress is reported as an overall 0..1 across the
+  /// chain's steps.
+  Future<List<PreRenderStep>> _renderChainSteps(
+    EditClip clip,
+    String operationId,
+    void Function(double) onProgress,
+  ) async {
+    String inputPath = clip.sourcePath;
+    int inputStart = clip.startMs;
+    int inputEnd = clip.endMs;
+    final List<PreRenderStep> rendered = <PreRenderStep>[];
+    String currentPhase = '';
+    final StreamSubscription<Map<Object?, Object?>> sub =
+        _exporter.progressEvents.listen(
       (Map<Object?, Object?> event) {
-        if (event['phase'] != 'speedcurve' ||
+        if (event['phase'] != currentPhase ||
             event['jobId'] != operationId) {
           return;
         }
         final Object? progress = event['progress'];
-        if (progress is num && mounted) {
-          setState(() {
-            _curveProgress = progress.toDouble();
-          });
+        if (progress is num && clip.preChain.isNotEmpty) {
+          onProgress(
+            (rendered.length + progress.toDouble()) /
+                clip.preChain.length,
+          );
         }
       },
       onError: (Object _) {},
     );
     try {
-      final PreRenderResult result =
-          await MobileVideoNative.speedRemapClip(
-        sourcePath: inputPath,
-        startMs: inputStart,
-        endMs: inputEnd,
-        points: <Map<String, Object?>>[
-          for (final SpeedPoint p in clip.speedCurve)
-            <String, Object?>{'atMs': p.atMs, 'speed': p.speed},
-        ],
-        operationId: operationId,
-      );
-      if (!mounted) return;
-      if (result.path.isEmpty) {
-        _showSnack(context, 'Speed curve failed — no file was produced');
-        return;
+      for (final PreRenderStep step in clip.preChain) {
+        final int spanMs = inputEnd - inputStart;
+        if (spanMs > 60000) {
+          throw _ChainRenderFailure(
+            '${_preRenderKindName(step.kind)} renders up to '
+            '1 minute of video at a time — the stage below it '
+            'is ${_formatDuration(Duration(milliseconds: spanMs))} '
+            'long. Trim the clip first.',
+          );
+        }
+        final String key = '${step.kind}|${step.param}|$inputPath'
+            '|$inputStart|$inputEnd'
+            '${step.kind == 'speedCurve' ? '|${speedCurvePointsKey(clip.speedCurve)}' : ''}';
+        if (step.path != null && step.key == key) {
+          rendered.add(step);
+          inputPath = step.path!;
+          inputStart = 0;
+          inputEnd = step.outMs;
+          onProgress(rendered.length / clip.preChain.length);
+          continue;
+        }
+        currentPhase = switch (step.kind) {
+          'reverse' => 'reverse',
+          'speedCurve' => 'speedcurve',
+          'motionBlur' => 'motionblur',
+          'follow' => 'follow',
+          'cutout' => 'cutout',
+          _ => 'stabilize',
+        };
+        final String outPath;
+        final int outMs;
+        final bool noAudio;
+        if (step.kind == 'reverse') {
+          final ReverseResult r =
+              await MobileVideoNative.reverseClip(
+            sourcePath: inputPath,
+            startMs: inputStart,
+            endMs: inputEnd,
+            operationId: operationId,
+          );
+          outPath = r.path;
+          outMs = r.durationMs;
+          noAudio = !r.audioReversed;
+        } else if (step.kind == 'speedCurve') {
+          final PreRenderResult r =
+              await MobileVideoNative.speedRemapClip(
+            sourcePath: inputPath,
+            startMs: inputStart,
+            endMs: inputEnd,
+            points: <Map<String, Object?>>[
+              for (final SpeedPoint p in clip.speedCurve)
+                <String, Object?>{'atMs': p.atMs, 'speed': p.speed},
+            ],
+            operationId: operationId,
+          );
+          outPath = r.path;
+          outMs = r.durationMs;
+          // The curve render is video-only by design (stated
+          // in the panel before applying).
+          noAudio = true;
+        } else if (step.kind == 'motionBlur') {
+          final PreRenderResult r =
+              await MobileVideoNative.motionBlurClip(
+            sourcePath: inputPath,
+            startMs: inputStart,
+            endMs: inputEnd,
+            shutter: step.param,
+            operationId: operationId,
+          );
+          outPath = r.path;
+          outMs = r.durationMs;
+          noAudio = !r.audioCopied;
+        } else if (step.kind == 'follow') {
+          final ({int w, int h}) aspect = switch (step.param) {
+            11 => (w: 1, h: 1),
+            169 => (w: 16, h: 9),
+            _ => (w: 9, h: 16),
+          };
+          final PreRenderResult r =
+              await MobileVideoNative.followClip(
+            sourcePath: inputPath,
+            startMs: inputStart,
+            endMs: inputEnd,
+            aspectW: aspect.w,
+            aspectH: aspect.h,
+            operationId: operationId,
+          );
+          outPath = r.path;
+          outMs = r.durationMs;
+          noAudio = !r.audioCopied;
+        } else if (step.kind == 'cutout') {
+          final PreRenderResult r =
+              await MobileVideoNative.cutoutClip(
+            sourcePath: inputPath,
+            startMs: inputStart,
+            endMs: inputEnd,
+            modelPath: await _finderModelPath(),
+            mode: step.param == 0 ? 'background' : 'subject',
+            bgColorArgb: step.param,
+            operationId: operationId,
+          );
+          outPath = r.path;
+          outMs = r.durationMs;
+          noAudio = !r.audioCopied;
+        } else {
+          // 'stabilize'
+          final PreRenderResult r =
+              await MobileVideoNative.stabilizeClip(
+            sourcePath: inputPath,
+            startMs: inputStart,
+            endMs: inputEnd,
+            operationId: operationId,
+          );
+          outPath = r.path;
+          outMs = r.durationMs;
+          noAudio = !r.audioCopied;
+        }
+        if (outPath.isEmpty) {
+          throw _ChainRenderFailure(
+            '${_preRenderKindName(step.kind)} failed — no file '
+            'was produced',
+          );
+        }
+        rendered.add(
+          step.copyWith(
+            path: outPath,
+            outMs: outMs,
+            noAudio: noAudio,
+            key: key,
+          ),
+        );
+        inputPath = outPath;
+        inputStart = 0;
+        inputEnd = outMs;
+        onProgress(rendered.length / clip.preChain.length);
       }
-      if (target >= _clips.length || !_sameClip(_clips[target], clip)) {
+      return rendered;
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  /// The one apply path for every chain change from the
+  /// panels: renders [proposed]'s chain via
+  /// [_renderChainSteps], stamps the rendered steps and the
+  /// new signature onto the clip at [target], persists and
+  /// reloads the preview. [original] is the clip as it was
+  /// when the user acted — if the timeline moved on while a
+  /// pass rendered, the render is discarded honestly rather
+  /// than stamped onto a different clip. A chain DEFINITION
+  /// change clears the audio render (it embodied the old
+  /// chain); a pure re-render of the same definition keeps
+  /// it. [describe] builds the success message from the
+  /// stamped clip. While a chain renders, all three legacy
+  /// busy flags are set: every FX panel disables itself, so
+  /// two chain changes can never race.
+  Future<bool> _applyChainChange(
+    int target,
+    EditClip original,
+    EditClip proposed, {
+    required String Function(EditClip stamped) describe,
+  }) async {
+    if (target < 0 || target >= _clips.length) return false;
+    if (_reversing || _curveRendering || _preRendering) {
+      return false;
+    }
+    HapticFeedback.selectionClick();
+    final String operationId =
+        'chain-${DateTime.now().microsecondsSinceEpoch}';
+    setState(() {
+      _reversing = true;
+      _curveRendering = true;
+      _preRendering = true;
+      _reverseProgress = null;
+      _curveProgress = null;
+      _preRenderProgress = null;
+    });
+    try {
+      final List<PreRenderStep> rendered = await _renderChainSteps(
+        proposed,
+        operationId,
+        (double p) {
+          if (mounted) {
+            setState(() {
+              _reverseProgress = p;
+              _curveProgress = p;
+              _preRenderProgress = p;
+            });
+          }
+        },
+      );
+      if (!mounted) return false;
+      if (target >= _clips.length ||
+          !_sameClip(_clips[target], original)) {
         _showSnack(
           context,
           'Timeline changed while rendering — render discarded',
         );
-        return;
+        return false;
       }
+      final EditClip stamped = proposed.copyWith(
+        preChain: rendered,
+        preChainSignature: proposed.preChainKey,
+        clearAudioRender:
+            proposed.preChainKey != original.preChainKey,
+      );
       setState(() {
         _clips = <EditClip>[
           for (int i = 0; i < _clips.length; i++)
-            i == target
-                ? _clips[i].copyWith(
-                    speedCurvePath: result.path,
-                    speedCurveOutMs: result.durationMs,
-                    speedCurveSpanMs: clip.durationMs,
-                    speedCurveSignature:
-                        '${speedCurvePointsKey(clip.speedCurve)}'
-                        '|$inputPath|${clip.durationMs}',
-                    clearPreRender: true,
-                    clearAudioRender: true,
-                  )
-                : _clips[i],
+            i == target ? stamped : _clips[i],
         ];
       });
       await _persistClips();
       if (target == _currentClipIndex && !_previewingExport) {
-        await _loadClipAt(target, clip.startMs);
+        await _loadClipAt(target, original.startMs);
       }
-      if (mounted) {
-        _showSnack(
-          context,
-          'Speed curve applied — the clip now runs '
-          '${_formatDuration(Duration(milliseconds: result.durationMs))} '
-          'and its sound is dropped (the curve render is '
-          'video-only)',
-        );
-      }
+      if (mounted) _showSnack(context, describe(stamped));
+      return true;
+    } on _ChainRenderFailure catch (f) {
+      if (mounted) _showSnack(context, f.message);
+      return false;
     } on PlatformException catch (err) {
       if (mounted) {
-        _showSnack(context, 'Speed curve failed: ${err.message ?? err.code}');
+        _showSnack(context, 'Render failed: ${err.message ?? err.code}');
       }
+      return false;
     } catch (err) {
-      if (mounted) {
-        _showSnack(context, 'Speed curve failed: $err');
-      }
+      if (mounted) _showSnack(context, 'Render failed: $err');
+      return false;
     } finally {
-      await _curveSub?.cancel();
-      _curveSub = null;
       if (mounted) {
         setState(() {
+          _reversing = false;
           _curveRendering = false;
+          _preRendering = false;
+          _reverseProgress = null;
           _curveProgress = null;
+          _preRenderProgress = null;
         });
       }
     }
   }
 
-  /// Removes the target clip's speed curve (points and
-  /// render). A pre-render applied OVER the curve goes too —
-  /// it was rendered from the curve file, so it embodies the
-  /// curve.
+  /// The chain as a readable list for snack messages:
+  /// "Reverse → Speed curve → Motion Blur".
+  String _chainSummary(EditClip clip) {
+    return <String>[
+      for (final PreRenderStep s in clip.preChain)
+        _preRenderKindName(s.kind),
+    ].join(' → ');
+  }
+
+  /// Applies the target clip's speed curve (Android only, like
+  /// Reverse): the curve becomes — or refreshes — the chain's
+  /// 'speedCurve' step, rendered by the shared chain builder
+  /// from whatever steps sit below it. A curve applied over a
+  /// reverse retimes the reversed picture; a reverse applied
+  /// after the curve reverses the retimed file: application
+  /// order is the composition (R7). The step's render is
+  /// video-only — the sound drop is stated in the panel BEFORE
+  /// applying.
+  Future<void> _applySpeedCurve() async {
+    final int target = _speedTargetIndex;
+    if (target < 0 || target >= _clips.length) return;
+    final EditClip clip = _clips[target];
+    if (clip.speedCurve.length < 2) return;
+    final EditClip proposed = clip.withChainStep(
+      const PreRenderStep(kind: 'speedCurve'),
+    );
+    await _applyChainChange(
+      target,
+      clip,
+      proposed,
+      describe: (EditClip c) =>
+          'Speed curve applied — the clip now runs '
+          '${_formatDuration(Duration(milliseconds: c.effectiveEndMs))} '
+          'and its sound is dropped (the curve render is '
+          'video-only)',
+    );
+  }
+
+  /// Removes the target clip's speed curve (points and its
+  /// chain step). Steps above the curve step were rendered
+  /// from the curve file, so the chain rebuilds without it;
+  /// steps below it keep their renders.
   Future<void> _removeSpeedCurve() async {
     final int target = _speedTargetIndex;
     if (target < 0 || target >= _clips.length) return;
     final EditClip clip = _clips[target];
-    if (!clip.hasSpeedCurve && !clip.hasSpeedCurveRender) return;
-    HapticFeedback.selectionClick();
-    final bool hadRender = clip.hasSpeedCurveRender;
-    setState(() {
-      _clips = <EditClip>[
-        for (int i = 0; i < _clips.length; i++)
-          i == target
-              ? _clips[i].copyWith(
-                  clearSpeedCurve: true,
-                  clearPreRender: true,
-                )
-              : _clips[i],
-      ];
-    });
-    await _persistClips();
-    if (target == _currentClipIndex && !_previewingExport) {
-      await _controller?.setPlaybackSpeed(
-        clip.speed > 0 ? clip.speed : 1.0,
-      );
-      if (hadRender) {
-        await _loadClipAt(target, clip.startMs);
-      }
+    if (!clip.hasSpeedCurve && !clip.hasChainStep('speedCurve')) {
+      return;
     }
-    if (mounted) _showSnack(context, 'Speed curve removed');
+    final EditClip proposed = clip.copyWith(clearSpeedCurve: true);
+    if (proposed.preChain.isEmpty) {
+      // Nothing left in the chain: just stamp the cleared
+      // clip (the derived files stay in the cache).
+      HapticFeedback.selectionClick();
+      setState(() {
+        _clips = <EditClip>[
+          for (int i = 0; i < _clips.length; i++)
+            i == target ? proposed : _clips[i],
+        ];
+      });
+      await _persistClips();
+      if (target == _currentClipIndex && !_previewingExport) {
+        await _controller?.setPlaybackSpeed(
+          clip.speed > 0 ? clip.speed : 1.0,
+        );
+        if (clip.hasSpeedCurveRender) {
+          await _loadClipAt(target, clip.startMs);
+        }
+      }
+      if (mounted) _showSnack(context, 'Speed curve removed');
+      return;
+    }
+    await _applyChainChange(
+      target,
+      clip,
+      proposed,
+      describe: (EditClip c) =>
+          'Speed curve removed — chain re-rendered: '
+          '${_chainSummary(c)}',
+    );
   }
 
   /// The Speed & Reverse panel's Reverse toggle (Android only —
   /// the tile's panel does not offer it on iOS, where the native
   /// pass refuses with `reverse_not_supported`).
   ///
-  /// Reversing runs the native pre-render pass for the target
-  /// clip's exact span and stores the derived file on the clip
-  /// ([EditClip.reversedPath]); from then on the clip's effective
-  /// source IS that file, so preview, filmstrip and export all
-  /// read it like any other clip, with speed still applying on
-  /// top. Un-reversing just clears the reference (the derived
-  /// file stays in the cache, so re-reversing is instant). The
-  /// pass caps spans at 60 seconds — over that, the toggle
-  /// explains instead of rendering.
+  /// Reverse is a CHAIN STEP (R7 fix round): toggling it on
+  /// appends a 'reverse' step to the clip's pre-render chain —
+  /// composing with whatever is already there in application
+  /// order (a speed curve below it is reversed as rendered; a
+  /// curve applied later retimes the reversed file) — and
+  /// toggling it off removes the step and rebuilds the chain
+  /// from the original source. Each step's pass caps its input
+  /// at 60 seconds; the chain builder explains instead of
+  /// rendering past it.
   Future<void> _toggleReverse() async {
-    if (_reversing) return;
     final int target = _speedTargetIndex;
     if (target < 0 || target >= _clips.length) return;
     final EditClip clip = _clips[target];
     if (clip.isReversed) {
-      HapticFeedback.selectionClick();
-      setState(() {
-        _clips = <EditClip>[
-          for (int i = 0; i < _clips.length; i++)
-            i == target
-                ? _clips[i].copyWith(
-                    clearReversedPath: true,
-                    clearPreRender: true,
-                    // A curve render on top of the reverse was
-                    // rendered FROM the reversed file: it goes
-                    // too (its points stay — the span is the
-                    // same length, so they still map; the panel
-                    // offers a re-apply).
-                    clearSpeedCurveRender: true,
-                  )
-                : _clips[i],
-        ];
-      });
-      await _persistClips();
-      if (target == _currentClipIndex && !_previewingExport) {
-        await _loadClipAt(target, clip.startMs);
-      }
-      if (mounted) _showSnack(context, 'Reverse removed');
-      return;
-    }
-    if (clip.hasSpeedCurve) {
-      // Reverse renders the effective span backwards; a curve
-      // (draft or rendered) is authored over the FORWARD span
-      // and would silently mis-map. The combination is built
-      // the other way round: reverse first, then the curve.
-      _showSnack(
-        context,
-        'This clip has a speed curve — remove it first '
-        '(Speed panel), then reverse, then add the curve again '
-        'on the reversed clip to combine them.',
+      final EditClip proposed = clip.withoutChainStep('reverse');
+      await _applyChainChange(
+        target,
+        clip,
+        proposed,
+        describe: (EditClip c) => c.preChain.isEmpty
+            ? 'Reverse removed'
+            : 'Reverse removed — chain re-rendered: '
+                '${_chainSummary(c)}',
       );
       return;
     }
-    if (clip.durationMs > 60000) {
-      _showSnack(
-        context,
-        'Reverse works on up to 1 minute of video — this clip is '
-        '${_formatDuration(Duration(milliseconds: clip.durationMs))} '
-        'long. Trim it first.',
-      );
-      return;
-    }
-    HapticFeedback.selectionClick();
-    final String operationId =
-        'rev-${DateTime.now().microsecondsSinceEpoch}';
-    setState(() {
-      _reversing = true;
-      _reverseProgress = null;
-    });
-    _reverseSub = _exporter.progressEvents.listen(
-      (Map<Object?, Object?> event) {
-        if (event['phase'] != 'reverse' ||
-            event['jobId'] != operationId) {
-          return;
-        }
-        final Object? progress = event['progress'];
-        if (progress is num && mounted) {
-          setState(() {
-            _reverseProgress = progress.toDouble();
-          });
-        }
-      },
-      onError: (Object _) {},
+    final EditClip proposed = clip.withChainStep(
+      const PreRenderStep(kind: 'reverse'),
     );
-    try {
-      // The pass reads the clip's EFFECTIVE source: with a
-      // pre-render applied, the reversed file is rendered from
-      // it and embodies it (the pre-render is cleared below —
-      // the chain stays one reverse + at most one pre-render).
-      final ReverseResult result = await MobileVideoNative.reverseClip(
-        sourcePath: clip.effectiveSourcePath,
-        startMs: clip.effectiveStartMs,
-        endMs: clip.effectiveEndMs,
-        operationId: operationId,
-      );
-      if (!mounted) return;
-      if (result.path.isEmpty) {
-        _showSnack(context, 'Reverse failed — no file was produced');
-        return;
-      }
-      setState(() {
-        _clips = <EditClip>[
-          for (int i = 0; i < _clips.length; i++)
-            i == target
-                ? _clips[i].copyWith(
-                    reversedPath: result.path,
-                    reversedNoAudio: !result.audioReversed,
-                    clearPreRender: true,
-                  )
-                : _clips[i],
-        ];
-      });
-      await _persistClips();
-      if (target == _currentClipIndex && !_previewingExport) {
-        await _loadClipAt(target, clip.startMs);
-      }
-      if (mounted) {
-        _showSnack(
-          context,
-          result.audioReversed
-              ? 'Clip reversed'
-              : 'Clip reversed — its sound could not be reversed, '
-                  'so the reversed clip is silent',
-        );
-      }
-    } on PlatformException catch (err) {
-      if (mounted) {
-        _showSnack(
-          context,
-          'Reverse failed: ${err.message ?? err.code}',
-        );
-      }
-    } catch (err) {
-      if (mounted) {
-        _showSnack(context, 'Reverse failed: $err');
-      }
-    } finally {
-      await _reverseSub?.cancel();
-      _reverseSub = null;
-      if (mounted) {
-        setState(() {
-          _reversing = false;
-          _reverseProgress = null;
-        });
-      }
-    }
+    await _applyChainChange(
+      target,
+      clip,
+      proposed,
+      describe: (EditClip c) {
+        final PreRenderStep? rev = c.chainStep('reverse');
+        return rev != null && rev.noAudio
+            ? 'Clip reversed — its sound could not be reversed, '
+                'so the reversed stage is silent'
+            : 'Clip reversed';
+      },
+    );
   }
 
   static String _speedLabel(double rate) {
@@ -13383,13 +13481,17 @@ class _EditorScreenState extends State<EditorScreen> {
               const SizedBox(height: 8),
               const Text(
                 'Renders the clip backwards (up to 1 minute). '
-                'Trimming the clip afterwards removes the reverse.',
+                'Reverse joins the clip\'s render chain — it '
+                'stacks with the speed curve below in the order '
+                'you apply them. Trimming the clip clears the '
+                'whole chain.',
                 style: TextStyle(
                   fontSize: 12,
                   color: VydraColors.textTertiary,
                 ),
               ),
             ],
+            _buildChainList(clip),
             const SizedBox(height: 14),
             _buildSpeedCurveSection(clip, target),
           ],
@@ -14033,141 +14135,70 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// Applies a native pre-render (Motion Blur or LockSteady)
-  /// to the target clip — the same targeting as the Speed panel
-  /// (selected clip, else the playhead's). The pass reads the
-  /// clip's EFFECTIVE source (so it composes with reverse: a
-  /// pre-render applied to a reversed clip blurs/stabilises the
-  /// reversed picture), renders a derived file for exactly the
-  /// clip's span, and stores it on the clip
-  /// ([EditClip.preRenderPath]) — from then on the clip's
-  /// effective source IS that file, like reverse. Applying one
-  /// pre-render replaces any previous one (a clip carries ONE).
-  /// The pass caps spans at 60 seconds, like reverse.
+  /// Applies a native pre-render step (Motion Blur,
+  /// LockSteady, Auto Follow or Cutout) to the target clip —
+  /// the same targeting as the Speed panel (selected clip,
+  /// else the playhead's). The step JOINS the clip's
+  /// pre-render chain (R7 fix round): appended, or replacing
+  /// the existing step of the same kind at its position, and
+  /// rendered by the shared chain builder from the steps
+  /// below it — so it composes with a reverse or a speed
+  /// curve instead of silently overwriting them. Each pass
+  /// still caps its input at 60 seconds (the builder
+  /// explains instead of rendering past it).
   Future<void> _applyPreRender(String kind) async {
-    if (_preRendering) return;
     final int target = _speedTargetIndex;
     if (target < 0 || target >= _clips.length) return;
     final EditClip clip = _clips[target];
-    // The cap is on the clip's USED span (what the pass actually
-    // renders), not the whole source file.
-    final int spanMs = clip.effectiveEndMs - clip.effectiveStartMs;
-    if (spanMs > 60000) {
-      _showSnack(
-        context,
-        'This pass works on up to 1 minute of video — this clip '
-        'uses ${_formatDuration(Duration(milliseconds: spanMs))}. '
-        'Trim it first.',
-      );
-      return;
-    }
-    HapticFeedback.selectionClick();
-    final String phase = switch (kind) {
-      'motionBlur' => 'motionblur',
-      'follow' => 'follow',
-      'cutout' => 'cutout',
-      _ => 'stabilize',
+    final int param = switch (kind) {
+      'motionBlur' => _motionShutter,
+      'follow' => switch (_followAspect) {
+          '1:1' => 11,
+          '16:9' => 169,
+          _ => 916,
+        },
+      'cutout' => _cutoutMode == 'subject' ? _cutoutColor : 0,
+      _ => 0,
     };
-    final String operationId =
-        'pre-${DateTime.now().microsecondsSinceEpoch}';
-    setState(() {
-      _preRendering = true;
-      _preRenderProgress = null;
-    });
-    _preRenderSub = _exporter.progressEvents.listen(
-      (Map<Object?, Object?> event) {
-        if (event['phase'] != phase || event['jobId'] != operationId) {
-          return;
-        }
-        final Object? progress = event['progress'];
-        if (progress is num && mounted) {
-          setState(() {
-            _preRenderProgress = progress.toDouble();
-          });
-        }
-      },
-      onError: (Object _) {},
+    final EditClip proposed = clip.withChainStep(
+      PreRenderStep(kind: kind, param: param),
     );
-    try {
-      final PreRenderResult result;
-      if (kind == 'motionBlur') {
-        result = await MobileVideoNative.motionBlurClip(
-          sourcePath: clip.effectiveSourcePath,
-          startMs: clip.effectiveStartMs,
-          endMs: clip.effectiveEndMs,
-          shutter: _motionShutter,
-          operationId: operationId,
-        );
-      } else if (kind == 'follow') {
-        final ({int w, int h}) aspect = switch (_followAspect) {
-          '1:1' => (w: 1, h: 1),
-          '16:9' => (w: 16, h: 9),
-          _ => (w: 9, h: 16),
-        };
-        result = await MobileVideoNative.followClip(
-          sourcePath: clip.effectiveSourcePath,
-          startMs: clip.effectiveStartMs,
-          endMs: clip.effectiveEndMs,
-          aspectW: aspect.w,
-          aspectH: aspect.h,
-          operationId: operationId,
-        );
-      } else if (kind == 'cutout') {
-        result = await MobileVideoNative.cutoutClip(
-          sourcePath: clip.effectiveSourcePath,
-          startMs: clip.effectiveStartMs,
-          endMs: clip.effectiveEndMs,
-          modelPath: await _finderModelPath(),
-          mode: _cutoutMode,
-          bgColorArgb: _cutoutColor,
-          operationId: operationId,
-        );
-      } else {
-        result = await MobileVideoNative.stabilizeClip(
-          sourcePath: clip.effectiveSourcePath,
-          startMs: clip.effectiveStartMs,
-          endMs: clip.effectiveEndMs,
-          operationId: operationId,
-        );
-      }
-      if (!mounted) return;
-      if (result.path.isEmpty) {
-        _showSnack(context, 'The render failed — no file was produced');
-        return;
-      }
-      if (target >= _clips.length || !_sameClip(_clips[target], clip)) {
-        // The timeline changed while the pass rendered (these
-        // passes can run a while, and the Edit tab stays live):
-        // the derived file belongs to a clip that is no longer
-        // at the index — discard it rather than stamp it onto
-        // a different clip.
-        _showSnack(
-          context,
-          'Timeline changed while rendering — render discarded',
-        );
-        return;
-      }
+    await _applyChainChange(
+      target,
+      clip,
+      proposed,
+      describe: (EditClip c) {
+        final PreRenderStep? step = c.chainStep(kind);
+        final String base = c.preChain.length > 1
+            ? '${_preRenderKindName(kind)} added — chain: '
+                '${_chainSummary(c)}'
+            : '${_preRenderKindName(kind)} applied';
+        return step != null && step.noAudio
+            ? '$base — the rendered copy has no sound (its '
+                'audio could not be copied)'
+            : base;
+      },
+    );
+  }
+
+  /// Removes ONE step of [kind] from the target clip's
+  /// chain: the chain rebuilds from the original source
+  /// without it (steps below the removed one keep their
+  /// renders; steps above re-render from their new input).
+  /// When the removed step was the only one, the clip simply
+  /// goes back to its source.
+  Future<void> _removeChainStep(String kind) async {
+    final int target = _speedTargetIndex;
+    if (target < 0 || target >= _clips.length) return;
+    final EditClip clip = _clips[target];
+    if (!clip.hasChainStep(kind)) return;
+    final EditClip proposed = clip.withoutChainStep(kind);
+    if (proposed.preChain.isEmpty) {
+      HapticFeedback.selectionClick();
       setState(() {
         _clips = <EditClip>[
           for (int i = 0; i < _clips.length; i++)
-            i == target
-                ? _clips[i].copyWith(
-                    preRenderPath: result.path,
-                    preRenderKind: kind,
-                    preRenderParam: switch (kind) {
-                      'motionBlur' => _motionShutter,
-                      'follow' => switch (_followAspect) {
-                          '1:1' => 11,
-                          '16:9' => 169,
-                          _ => 916,
-                        },
-                      'cutout' =>
-                        _cutoutMode == 'subject' ? _cutoutColor : 0,
-                      _ => 0,
-                    },
-                    preRenderNoAudio: !result.audioCopied,
-                  )
-                : _clips[i],
+            i == target ? proposed : _clips[i],
         ];
       });
       await _persistClips();
@@ -14177,54 +14208,39 @@ class _EditorScreenState extends State<EditorScreen> {
       if (mounted) {
         _showSnack(
           context,
-          result.audioCopied
-              ? '${_preRenderKindName(kind)} applied'
-              : '${_preRenderKindName(kind)} applied'
-                  ' — the rendered copy has no sound (its audio '
-                      'could not be copied)',
+          '${_preRenderKindName(kind)} removed — the clip is '
+          'back to its source',
         );
       }
-    } on PlatformException catch (err) {
-      if (mounted) {
-        _showSnack(context, 'Render failed: ${err.message ?? err.code}');
-      }
-    } catch (err) {
-      if (mounted) {
-        _showSnack(context, 'Render failed: $err');
-      }
-    } finally {
-      await _preRenderSub?.cancel();
-      _preRenderSub = null;
-      if (mounted) {
-        setState(() {
-          _preRendering = false;
-          _preRenderProgress = null;
-        });
-      }
+      return;
     }
+    await _applyChainChange(
+      target,
+      clip,
+      proposed,
+      describe: (EditClip c) =>
+          '${_preRenderKindName(kind)} removed — chain '
+          're-rendered: ${_chainSummary(c)}',
+    );
   }
 
-  /// Removes the target clip's pre-render: the clip goes back
-  /// to its previous effective source (its source, or its
-  /// reversed file). The derived file stays in the cache, so
-  /// re-applying the same settings is instant.
-  Future<void> _removePreRender() async {
+  /// Re-renders the target clip's chain as defined (the
+  /// panels' answer to a stale chain: a step's parameters or
+  /// the curve points changed since the render). Steps whose
+  /// inputs still match are reused by the builder, so this
+  /// renders only what actually changed.
+  Future<void> _rerenderChain() async {
     final int target = _speedTargetIndex;
     if (target < 0 || target >= _clips.length) return;
     final EditClip clip = _clips[target];
-    if (!clip.hasPreRender) return;
-    HapticFeedback.selectionClick();
-    setState(() {
-      _clips = <EditClip>[
-        for (int i = 0; i < _clips.length; i++)
-          i == target ? _clips[i].copyWith(clearPreRender: true) : _clips[i],
-      ];
-    });
-    await _persistClips();
-    if (target == _currentClipIndex && !_previewingExport) {
-      await _loadClipAt(target, clip.startMs);
-    }
-    if (mounted) _showSnack(context, 'Pre-render removed');
+    if (clip.preChain.isEmpty) return;
+    await _applyChainChange(
+      target,
+      clip,
+      clip,
+      describe: (EditClip c) =>
+          'Chain re-rendered: ${_chainSummary(c)}',
+    );
   }
 
   /// Smart Continuity's "Match clips": analyse each V1 clip's
@@ -15773,9 +15789,84 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The Auto Follow panel: aspect chips + the shared pre-render
-  /// Apply/Remove/progress block (the clip carries ONE
-  /// pre-render — the Phase A slot rules).
+  /// The clip's render chain as an ordered list (R7 fix
+  /// round): every step in composition order — the order the
+  /// steps were applied in — each with its own remove button,
+  /// plus the stale warning and re-render action while the
+  /// stored render no longer matches the definition. The
+  /// chain is ONE object, so every panel that can add a step
+  /// (Speed, Motion Blur / LockSteady, Auto Follow, Cutout)
+  /// shows the whole stack.
+  Widget _buildChainList(EditClip clip) {
+    if (clip.preChain.isEmpty) return const SizedBox.shrink();
+    final bool busy = _reversing || _curveRendering || _preRendering;
+    String paramNote(PreRenderStep s) {
+      return switch (s.kind) {
+        'motionBlur' => 'shutter ${s.param}',
+        'follow' => switch (s.param) {
+            11 => 'frame 1:1',
+            169 => 'frame 16:9',
+            _ => 'frame 9:16',
+          },
+        'cutout' =>
+          s.param == 0 ? 'background mode' : 'subject mode',
+        'speedCurve' => '${clip.speedCurve.length} points',
+        _ => '',
+      };
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const SizedBox(height: 10),
+        _fxNote(
+          'Render chain — steps apply in this order, each '
+          'rendered from the one before it:',
+        ),
+        const SizedBox(height: 4),
+        for (int i = 0; i < clip.preChain.length; i++) ...<Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '${i + 1}. ${_preRenderKindName(clip.preChain[i].kind)}'
+                  '${paramNote(clip.preChain[i]).isEmpty ? '' : ' · ${paramNote(clip.preChain[i])}'}'
+                  '${clip.preChain[i].path != null && clip.preChain[i].noAudio ? ' · silent' : ''}',
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, size: 16),
+                tooltip:
+                    'Remove ${_preRenderKindName(clip.preChain[i].kind)}',
+                visualDensity: VisualDensity.compact,
+                onPressed: busy
+                    ? null
+                    : () => _removeChainStep(clip.preChain[i].kind),
+              ),
+            ],
+          ),
+        ],
+        if (clip.chainStale) ...<Widget>[
+          const SizedBox(height: 4),
+          _fxNote(
+            'The chain changed since it was rendered — '
+            're-render to apply it.',
+          ),
+          const SizedBox(height: 6),
+          _panelActionChip(
+            'Re-render chain',
+            selected: false,
+            onTap: busy ? null : _rerenderChain,
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// The Auto Follow panel: aspect chips + the chain
+  /// Apply/Remove/progress block (Auto Follow is one step in
+  /// the clip's render chain — see _buildChainList).
   Widget _buildFollowCard() {
     if (_clips.isEmpty) {
       return _colorPanelCard(
@@ -15786,8 +15877,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final int target = _speedTargetIndex;
     final EditClip clip = _clips[target];
-    final bool hasThis = clip.preRenderKind == 'follow';
-    final bool hasOther = clip.hasPreRender && !hasThis;
+    final bool hasThis = clip.hasChainStep('follow');
     return _colorPanelCard(
       icon: Icons.gps_fixed,
       title: 'Auto Follow · clip ${target + 1} of ${_clips.length}',
@@ -15821,11 +15911,13 @@ class _EditorScreenState extends State<EditorScreen> {
               onTap: _preRendering ? null : () => _applyPreRender('follow'),
             ),
             const SizedBox(width: 8),
-            if (clip.hasPreRender)
+            if (hasThis)
               _panelActionChip(
                 'Remove',
                 selected: false,
-                onTap: _preRendering ? null : _removePreRender,
+                onTap: _preRendering
+                    ? null
+                    : () => _removeChainStep('follow'),
               ),
           ],
         ),
@@ -15839,19 +15931,12 @@ class _EditorScreenState extends State<EditorScreen> {
           const SizedBox(height: 6),
           _fxNote('Rendering a new copy of the clip…'),
         ],
-        if (hasOther) ...<Widget>[
+        _buildChainList(clip),
+        if (clip.preChainPath != null && clip.preChainNoAudio) ...<Widget>[
           const SizedBox(height: 8),
           _fxNote(
-            'This clip already carries a '
-            '${_preRenderKindName(clip.preRenderKind)} render — '
-            'applying this one replaces it.',
-          ),
-        ],
-        if (clip.hasPreRender && clip.preRenderNoAudio) ...<Widget>[
-          const SizedBox(height: 8),
-          _fxNote(
-            'The rendered copy has no sound — its audio could '
-            'not be copied through the render.',
+            'The rendered chain has no sound — a step\'s audio '
+            'could not be copied through its render.',
           ),
         ],
         const SizedBox(height: 8),
@@ -15884,9 +15969,11 @@ class _EditorScreenState extends State<EditorScreen> {
       );
       return;
     }
-    final String srcPath =
-        clip.preRenderPath ?? clip.reversedPath ?? clip.sourcePath;
-    final int srcIn = srcPath == clip.sourcePath ? clip.startMs : 0;
+    // The picture stage: the whole rendered chain (a rendered
+    // speed curve was refused above, so this is never the
+    // video-only curve file).
+    final String srcPath = clip.preChainPath ?? clip.sourcePath;
+    final int srcIn = clip.preChainPath != null ? 0 : clip.startMs;
     final int spanMs = clip.editDurationMs;
     int editStartMs = 0;
     for (int i = 0; i < target; i++) {
@@ -16062,8 +16149,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final int target = _speedTargetIndex;
     final EditClip clip = _clips[target];
-    final bool hasThis = clip.preRenderKind == 'cutout';
-    final bool hasOther = clip.hasPreRender && !hasThis;
+    final bool hasThis = clip.hasChainStep('cutout');
     return _colorPanelCard(
       icon: Icons.person_remove,
       title: 'Cutout · clip ${target + 1} of ${_clips.length}',
@@ -16144,11 +16230,13 @@ class _EditorScreenState extends State<EditorScreen> {
               onTap: _preRendering ? null : () => _applyPreRender('cutout'),
             ),
             const SizedBox(width: 8),
-            if (clip.hasPreRender)
+            if (hasThis)
               _panelActionChip(
                 'Remove',
                 selected: false,
-                onTap: _preRendering ? null : _removePreRender,
+                onTap: _preRendering
+                    ? null
+                    : () => _removeChainStep('cutout'),
               ),
           ],
         ),
@@ -16162,19 +16250,12 @@ class _EditorScreenState extends State<EditorScreen> {
           const SizedBox(height: 6),
           _fxNote('Rendering a new copy of the clip…'),
         ],
-        if (hasOther) ...<Widget>[
+        _buildChainList(clip),
+        if (clip.preChainPath != null && clip.preChainNoAudio) ...<Widget>[
           const SizedBox(height: 8),
           _fxNote(
-            'This clip already carries a '
-            '${_preRenderKindName(clip.preRenderKind)} render — '
-            'applying this one replaces it.',
-          ),
-        ],
-        if (clip.hasPreRender && clip.preRenderNoAudio) ...<Widget>[
-          const SizedBox(height: 8),
-          _fxNote(
-            'The rendered copy has no sound — its audio could '
-            'not be copied through the render.',
+            'The rendered chain has no sound — a step\'s audio '
+            'could not be copied through its render.',
           ),
         ],
         const SizedBox(height: 12),
@@ -18618,14 +18699,14 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The Motion Blur / LockSteady panel (one builder, [kind]
   /// picks the pass): shutter slider for motion blur, Apply /
-  /// Remove for the target clip's pre-render, progress while
-  /// rendering, and the honest cost/limits copy.
+  /// Remove for the step in the target clip's render chain,
+  /// progress while rendering, the chain list, and the honest
+  /// cost/limits copy.
   Widget _buildPreRenderCard(String kind) {
     final bool isMotion = kind == 'motionBlur';
     final int target = _speedTargetIndex;
     final EditClip clip = _clips[target];
-    final bool hasThis = clip.preRenderKind == kind;
-    final bool hasOther = clip.hasPreRender && !hasThis;
+    final bool hasThis = clip.hasChainStep(kind);
     return _colorPanelCard(
       icon: isMotion ? Icons.blur_on : Icons.center_focus_strong,
       title: isMotion
@@ -18664,11 +18745,13 @@ class _EditorScreenState extends State<EditorScreen> {
                   : () => _applyPreRender(kind),
             ),
             const SizedBox(width: 8),
-            if (clip.hasPreRender)
+            if (hasThis)
               _panelActionChip(
                 'Remove',
                 selected: false,
-                onTap: _preRendering ? null : _removePreRender,
+                onTap: _preRendering
+                    ? null
+                    : () => _removeChainStep(kind),
               ),
           ],
         ),
@@ -18688,23 +18771,12 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
         ],
-        if (hasOther) ...<Widget>[
-          const SizedBox(height: 8),
-          Text(
-            'This clip already carries a '
-            '${_preRenderKindName(clip.preRenderKind)} '
-            'render — applying this one replaces it.',
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textTertiary,
-            ),
-          ),
-        ],
-        if (clip.hasPreRender && clip.preRenderNoAudio) ...<Widget>[
+        _buildChainList(clip),
+        if (clip.preChainPath != null && clip.preChainNoAudio) ...<Widget>[
           const SizedBox(height: 8),
           const Text(
-            'The rendered copy has no sound — its audio could '
-            'not be copied through the render.',
+            'The rendered chain has no sound — a step\'s audio '
+            'could not be copied through its render.',
             style: TextStyle(
               fontSize: 12,
               color: VydraColors.textTertiary,
@@ -18717,14 +18789,18 @@ class _EditorScreenState extends State<EditorScreen> {
               ? 'Renders a new copy of the clip with neighbouring '
                   'frames blended over the shutter window. Longer '
                   'clips take longer — up to 1 minute per clip, '
-                  '1080p max. Trimming or reversing the clip '
-                  'afterwards removes the render.'
+                  '1080p max. The render joins the clip\'s chain '
+                  '(above): it stacks with Reverse and the speed '
+                  'curve instead of replacing them. Trimming the '
+                  'clip clears the whole chain.'
               : 'Renders a new copy of the clip steadied by '
                   'TRANSLATION ONLY — no rotation, scale or '
                   'rolling-shutter correction. Up to 1 minute per '
-                  'clip, 1080p max, with a slight crop. Trimming '
-                  'or reversing the clip afterwards removes the '
-                  'render.',
+                  'clip, 1080p max, with a slight crop. The render '
+                  'joins the clip\'s chain (above): it stacks '
+                  'with Reverse and the speed curve instead of '
+                  'replacing them. Trimming the clip clears the '
+                  'whole chain.',
           style: const TextStyle(
             fontSize: 12,
             color: VydraColors.textTertiary,
@@ -21729,11 +21805,17 @@ class _EditorScreenState extends State<EditorScreen> {
         reversed: false,
       );
     }
+    final PreRenderStep? revStep = clip.chainStep('reverse');
     return (
       path: effective,
       startMs: 0,
       endMs: clip.durationMs,
-      reversed: clip.reversedPath != null && effective == clip.reversedPath,
+      // The peaks read as reversed only while the effective
+      // file IS the reverse step's own render (a step above
+      // it keeps the legacy behaviour: not flagged).
+      reversed: revStep != null &&
+          revStep.path != null &&
+          effective == revStep.path,
     );
   }
 

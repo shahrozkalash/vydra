@@ -464,6 +464,119 @@ String speedCurvePointsKey(List<SpeedPoint> points) => points
     .map((SpeedPoint p) => '${p.atMs}:${p.speed.toStringAsFixed(3)}')
     .join(',');
 
+/// One step in a clip's pre-render CHAIN (Curves & Time fix
+/// round, R7): a single native pass — 'reverse', 'speedCurve',
+/// 'motionBlur', 'stabilize', 'follow' or 'cutout' — rendered
+/// from the previous step's output. The chain is ORDERED and
+/// the order is the composition: steps render in list order,
+/// each from the file the step before it produced, rooted at
+/// the clip's own source span. Reverse and the speed curve
+/// therefore compose in the order the user applied them —
+/// ramp-then-reverse and reverse-then-ramp are different
+/// results, and the chain keeps both honest.
+///
+/// [param] is the kind's knob, in the legacy slot's encoding:
+/// the motion-blur shutter 0..100 for 'motionBlur', the follow
+/// aspect code (916 = 9:16, 11 = 1:1, 169 = 16:9) for 'follow',
+/// the background colour ARGB for a subject-mode 'cutout'
+/// (0 = background mode); unused (0) for the rest. The speed
+/// curve's points are NOT stored here — they live on the clip
+/// ([EditClip.speedCurve]) as the authored data the step
+/// renders from.
+///
+/// [path] / [outMs] / [key] are the step's RENDER CACHE: the
+/// file this step produced, its duration, and the input key
+/// it was rendered from (kind + param + input file + input
+/// span + the curve points key for 'speedCurve'). A rebuild
+/// reuses a step whose key still matches its input and
+/// re-renders from the first step whose key does not — so
+/// appending a step never re-renders the steps below it.
+/// [noAudio] is the rendered outcome: true when this step's
+/// output carries no audio (the speed-curve render always;
+/// the others as their pass reported).
+class PreRenderStep {
+  const PreRenderStep({
+    required this.kind,
+    this.param = 0,
+    this.noAudio = false,
+    this.path,
+    this.outMs = 0,
+    this.key,
+  });
+
+  factory PreRenderStep.fromJson(Map<String, dynamic> json) {
+    return PreRenderStep(
+      kind: json['k'] as String? ?? 'stabilize',
+      param: (json['p'] as num?)?.toInt() ?? 0,
+      noAudio: json['na'] as bool? ?? false,
+      path: json['path'] as String?,
+      outMs: (json['out'] as num?)?.toInt() ?? 0,
+      key: json['key'] as String?,
+    );
+  }
+
+  /// 'reverse', 'speedCurve', 'motionBlur', 'stabilize',
+  /// 'follow' or 'cutout'.
+  final String kind;
+  final int param;
+  final bool noAudio;
+  final String? path;
+  final int outMs;
+  final String? key;
+
+  PreRenderStep copyWith({
+    int? param,
+    bool? noAudio,
+    String? path,
+    int? outMs,
+    String? key,
+    bool clearRender = false,
+  }) {
+    return PreRenderStep(
+      kind: kind,
+      param: param ?? this.param,
+      noAudio: clearRender ? false : (noAudio ?? this.noAudio),
+      path: clearRender ? null : (path ?? this.path),
+      outMs: clearRender ? 0 : (outMs ?? this.outMs),
+      key: clearRender ? null : (key ?? this.key),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'k': kind,
+      if (param != 0) 'p': param,
+      if (noAudio) 'na': true,
+      if (path != null) 'path': path,
+      if (path != null) 'out': outMs,
+      if (key != null) 'key': key,
+    };
+  }
+}
+
+/// The pre-render chain's cache key (see [EditClip.preChainKey]):
+/// the source span plus every step's kind and param in order,
+/// plus the curve points key when a speed-curve step is
+/// present. Two chains with the same key render to the same
+/// picture; a stored render is current exactly while its
+/// signature equals this key.
+String _chainKeyFor(
+  String sourcePath,
+  int startMs,
+  int endMs,
+  List<PreRenderStep> steps,
+  List<SpeedPoint> curvePoints,
+) {
+  final StringBuffer b = StringBuffer('src:$sourcePath|$startMs|$endMs');
+  for (final PreRenderStep s in steps) {
+    b.write('>${s.kind}:${s.param}');
+    if (s.kind == 'speedCurve') {
+      b.write(':${speedCurvePointsKey(curvePoints)}');
+    }
+  }
+  return b.toString();
+}
+
 /// One clip on the V1 timeline (multi-clip round): the half-open
 /// range [startMs, endMs) of its OWN source file. A project's V1
 /// track is a list of these, played back to back in order — the
@@ -475,13 +588,9 @@ class EditClip {
     required this.startMs,
     required this.endMs,
     this.speed = 1.0,
-    this.reversedPath,
-    this.reversedNoAudio = false,
     this.muted = false,
-    this.preRenderPath,
-    this.preRenderKind,
-    this.preRenderParam = 0,
-    this.preRenderNoAudio = false,
+    this.preChain = const <PreRenderStep>[],
+    this.preChainSignature,
     this.grade,
     this.audio = const AudioSettings(),
     this.audioRenderPath,
@@ -489,10 +598,6 @@ class EditClip {
     this.audioRenderSignature,
     this.audioSegs = const <AudioSeg>[],
     this.speedCurve = const <SpeedPoint>[],
-    this.speedCurvePath,
-    this.speedCurveOutMs = 0,
-    this.speedCurveSpanMs = 0,
-    this.speedCurveSignature,
     this.transitionAfter = 'none',
     this.transitionMs = 500,
     this.fxKind = 'none',
@@ -500,27 +605,95 @@ class EditClip {
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
+    final int startMs = (json['startMs'] as num?)?.toInt() ?? 0;
+    final int endMs = (json['endMs'] as num?)?.toInt() ?? 0;
+    final List<SpeedPoint> curvePoints = <SpeedPoint>[
+      for (final dynamic raw
+          in (json['speedCurve'] as List?) ?? const <dynamic>[])
+        if (raw is Map<String, dynamic>) SpeedPoint.fromJson(raw),
+    ];
+    // The pre-render CHAIN (R7 fix round): projects saved by
+    // this build carry 'preChain'. Older projects carry the
+    // legacy single-slot keys — a reversed file, a speed-curve
+    // render, one pre-render — which the old stack composed in
+    // the fixed order reverse → speed curve → pre-render, each
+    // embodying the stages below it. Migration rebuilds that
+    // exact stack as a chain in the same order: only the TOP
+    // stage's file survives (the lower stages' files were
+    // never stored separately — their content lives inside
+    // it), so the top step carries the stored file and the
+    // steps below it carry none; the first rebuild after a
+    // definition change re-renders them, while preview and
+    // export keep reading the migrated file untouched.
+    List<PreRenderStep> chain;
+    String? chainSignature;
+    if (json['preChain'] is List) {
+      chain = <PreRenderStep>[
+        for (final dynamic raw in json['preChain'] as List)
+          if (raw is Map<String, dynamic>) PreRenderStep.fromJson(raw),
+      ];
+      chainSignature = json['preChainSignature'] as String?;
+    } else {
+      final String? legacyReversed = json['reversedPath'] as String?;
+      final String? legacyCurve = json['speedCurvePath'] as String?;
+      final String? legacyPre = json['preRenderPath'] as String?;
+      final String? topPath = legacyPre ?? legacyCurve ?? legacyReversed;
+      final int spanMs = endMs - startMs;
+      chain = <PreRenderStep>[
+        if (legacyReversed != null)
+          PreRenderStep(
+            kind: 'reverse',
+            noAudio: json['reversedNoAudio'] as bool? ?? false,
+            path: legacyCurve == null && legacyPre == null
+                ? legacyReversed
+                : null,
+            outMs: legacyCurve == null && legacyPre == null ? spanMs : 0,
+          ),
+        if (legacyCurve != null)
+          PreRenderStep(
+            kind: 'speedCurve',
+            noAudio: true,
+            path: legacyPre == null ? legacyCurve : null,
+            outMs: legacyPre == null
+                ? ((json['speedCurveOutMs'] as num?)?.toInt() ?? spanMs)
+                : 0,
+          ),
+        if (legacyPre != null)
+          PreRenderStep(
+            kind: json['preRenderKind'] as String? ?? 'stabilize',
+            param: (json['preRenderParam'] as num?)?.toInt() ?? 0,
+            noAudio: json['preRenderNoAudio'] as bool? ?? false,
+            path: legacyPre,
+            outMs: legacyCurve != null
+                ? ((json['speedCurveOutMs'] as num?)?.toInt() ?? spanMs)
+                : spanMs,
+          ),
+      ];
+      if (topPath != null) {
+        // The migrated definition's own key, so the chain
+        // does not read as stale: the stored file IS the
+        // render of this exact stack.
+        chainSignature = _chainKeyFor(
+          json['sourcePath'] as String? ?? '',
+          startMs,
+          endMs,
+          chain,
+          curvePoints,
+        );
+      }
+    }
     return EditClip(
       sourcePath: json['sourcePath'] as String? ?? '',
-      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
-      endMs: (json['endMs'] as num?)?.toInt() ?? 0,
+      startMs: startMs,
+      endMs: endMs,
       // Projects saved before per-clip speed existed have no
       // 'speed' key: they load at normal speed.
       speed: (json['speed'] as num?)?.toDouble() ?? 1.0,
-      // Projects saved before reverse existed have no
-      // 'reversedPath' key: the clip plays forward.
-      reversedPath: json['reversedPath'] as String?,
-      reversedNoAudio: json['reversedNoAudio'] as bool? ?? false,
       // Projects saved before per-part mute existed have no
       // 'muted' key: the clip plays with sound.
       muted: json['muted'] as bool? ?? false,
-      // Projects saved before the Color & Image pre-renders
-      // (motion blur / LockSteady) existed have no 'preRenderPath'
-      // key: the clip has no pre-render.
-      preRenderPath: json['preRenderPath'] as String?,
-      preRenderKind: json['preRenderKind'] as String?,
-      preRenderParam: (json['preRenderParam'] as num?)?.toInt() ?? 0,
-      preRenderNoAudio: json['preRenderNoAudio'] as bool? ?? false,
+      preChain: chain,
+      preChainSignature: chainSignature,
       // Projects saved before Smart Continuity existed have no
       // per-clip 'grade' key: no correction for this clip.
       grade: json['grade'] == null
@@ -544,17 +717,7 @@ class EditClip {
               muted: raw['m'] as bool? ?? false,
             ),
       ],
-      // Projects saved before the speed curve existed have
-      // none of these keys: no curve, no render.
-      speedCurve: <SpeedPoint>[
-        for (final dynamic raw
-            in (json['speedCurve'] as List?) ?? const <dynamic>[])
-          if (raw is Map<String, dynamic>) SpeedPoint.fromJson(raw),
-      ],
-      speedCurvePath: json['speedCurvePath'] as String?,
-      speedCurveOutMs: (json['speedCurveOutMs'] as num?)?.toInt() ?? 0,
-      speedCurveSpanMs: (json['speedCurveSpanMs'] as num?)?.toInt() ?? 0,
-      speedCurveSignature: json['speedCurveSignature'] as String?,
+      speedCurve: curvePoints,
       // Projects saved before transitions existed have no
       // 'transitionAfter' key: a straight cut follows the clip.
       transitionAfter: json['transitionAfter'] as String? ?? 'none',
@@ -576,25 +739,6 @@ class EditClip {
   /// [durationMs].
   final double speed;
 
-  /// The pre-rendered REVERSED file for this clip's span, when
-  /// the user reversed the clip: a derived MP4 (native
-  /// `reverseClip` pass) holding exactly [startMs, endMs) of the
-  /// source played backwards. While set, the clip's EFFECTIVE
-  /// source is this file and its effective range is the file's
-  /// own [0, durationMs) — see [effectiveSourcePath],
-  /// [effectiveStartMs], [effectiveEndMs]. The original
-  /// [sourcePath] / [startMs] / [endMs] stay the clip's identity:
-  /// trimming the clip clears this (the derived file no longer
-  /// matches the range), and un-reversing just clears it too.
-  final String? reversedPath;
-
-  /// True when [reversedPath] carries NO audio: the source span
-  /// had no audio track, or its audio could not be reversed and
-  /// the native pass fell back to a video-only file (reported by
-  /// the pass, never hidden). The Speed & Reverse panel says so
-  /// while the clip is reversed.
-  final bool reversedNoAudio;
-
   /// Per-part mute: true silences THIS clip only — the preview
   /// drops the main player's volume while the playhead is inside
   /// it, and the export builds its item with the audio removed.
@@ -602,31 +746,26 @@ class EditClip {
   /// the whole track; the two compose — either one silences.
   final bool muted;
 
-  /// The ONE native pre-render this clip carries besides reverse:
-  /// a derived MP4 (native `motionBlurClip` / `stabilizeClip`
-  /// pass) holding exactly this clip's EFFECTIVE span — the pass
-  /// reads the clip's effective source at apply time, so a
-  /// pre-render applied after a reverse embodies the reverse,
-  /// and a reverse applied after a pre-render embodies the
-  /// pre-render (applying reverse clears the pre-render, which
-  /// the reversed file now contains). [preRenderKind] is
-  /// 'motionBlur', 'stabilize', 'follow' (Auto Follow reframe)
-  /// or 'cutout' (Finder cutout); [preRenderParam] is the motion
-  /// blur shutter 0..100 for motionBlur, the follow aspect code
-  /// (916 = 9:16, 11 = 1:1, 169 = 16:9) for follow, and the
-  /// background colour ARGB for a subject-mode cutout (0 for a
-  /// background-mode cutout); unused for stabilize. Trimming or
-  /// splitting the clip clears the pre-render, exactly like
-  /// reverse: the derived file no longer matches the range.
-  final String? preRenderPath;
-  final String? preRenderKind;
-  final int preRenderParam;
-
-  /// True when [preRenderPath] carries NO audio: the source had
-  /// no audio track, or its audio span could not be copied
-  /// through the pre-render. The panels say so while the
-  /// pre-render is applied, mirroring [reversedNoAudio].
-  final bool preRenderNoAudio;
+  /// The clip's pre-render CHAIN (R7 fix round): an ORDERED
+  /// list of native passes (see [PreRenderStep]) rendered one
+  /// from the next, rooted at this clip's own source span
+  /// ([sourcePath], [startMs], [endMs]). Applying a transform
+  /// appends its step — or replaces the existing step OF THE
+  /// SAME KIND in place — and removing a step rebuilds the
+  /// chain from the original source; nothing silently
+  /// overwrites anything else, so a reverse and a speed curve
+  /// (and a motion blur, and a cutout…) stack in the order the
+  /// user applied them. The chain's rendered output — the last
+  /// step's file — is the clip's effective source while the
+  /// chain is rendered (see [effectiveSourcePath]).
+  /// [preChainSignature] is the [preChainKey] the stored
+  /// render was built from: when the live key differs (a step
+  /// added, removed or re-parameterised, the curve points
+  /// edited), the render is stale and the panels offer a
+  /// re-render. Trimming or splitting the clip clears the
+  /// whole chain: the derived files no longer match the range.
+  final List<PreRenderStep> preChain;
+  final String? preChainSignature;
 
   /// This clip's Smart Continuity correction grade (M3 Color &
   /// Image): a [GradeSettings] computed to match this clip toward
@@ -645,8 +784,9 @@ class EditClip {
   /// pass), when rendered: a full clip whose video is carried
   /// through from the stage below and whose audio is the
   /// processed span. It TOPS the effective-source chain
-  /// (audioRender ?? preRender ?? reversed ?? source) because it
-  /// was rendered from that chain. [audioRenderKind] is 'custom'
+  /// (audioRender ?? pre-render chain ?? source) because it
+  /// was rendered from that chain — any change to the chain
+  /// below clears it, and export re-renders it. [audioRenderKind] is 'custom'
   /// or 'voice' (Voice Enhance). [audioRenderSignature] is the
   /// settings signature the render was baked from — when it no
   /// longer matches [audio]'s signature (plus the project
@@ -734,35 +874,18 @@ class EditClip {
   }
 
   /// The clip's speed curve (Phase B): control points over
-  /// the clip's EFFECTIVE span (the span the curve editor
-  /// shows — the source span, or the reversed file's span
-  /// when reversed). The points are the authored data; they
-  /// take effect in exports only through the applied render
-  /// ([speedCurvePath]) — the preview follows a draft curve
-  /// approximately by riding the player's rate (the Speed
-  /// panel says so).
+  /// the clip's source span. The points are the authored
+  /// data; they take effect only through the chain's
+  /// 'speedCurve' step render (a VIDEO-ONLY derived file — a
+  /// varying curve cannot retime the sound honestly, WSOLA
+  /// being constant-tempo — so that step's render drops the
+  /// clip's audio; the Speed panel states this BEFORE
+  /// applying). The step sits in [preChain] wherever the user
+  /// applied it relative to the other steps. A draft curve
+  /// (points, no applied step) is followed approximately by
+  /// the preview by riding the player's rate (the Speed panel
+  /// says so).
   final List<SpeedPoint> speedCurve;
-
-  /// The native `speedRemapClip` render of [speedCurve]: a
-  /// VIDEO-ONLY derived file (a varying curve cannot retime
-  /// the sound honestly — WSOLA is constant-tempo — so the
-  /// render drops the clip's audio; the Speed panel states
-  /// this BEFORE applying). It sits in the effective chain
-  /// ABOVE reverse and BELOW the pre-render:
-  /// audioRender ?? preRender ?? speedCurve ?? reversed ??
-  /// source — applying it clears the pre-render and the
-  /// audio render (both were rendered from the old chain),
-  /// and it embodies the reverse below it (the render reads
-  /// the effective source). [speedCurveOutMs] is the render's
-  /// own duration — the integral of the curve over
-  /// [speedCurveSpanMs], the input span it consumed;
-  /// [speedCurveSignature] is '<points key>|<input path>|<input
-  /// span>' at apply time, so editing the points afterwards
-  /// reads as a stale render the panel offers to re-apply.
-  final String? speedCurvePath;
-  final int speedCurveOutMs;
-  final int speedCurveSpanMs;
-  final String? speedCurveSignature;
 
   /// The transition INTO the next clip (Curves & Time, Phase C):
   /// the join AFTER this clip. 'none' is a straight cut; the
@@ -789,39 +912,139 @@ class EditClip {
   bool get hasFx => fxKind != 'none' && fxIntensity > 0;
 
   bool get hasSpeedCurve => speedCurve.isNotEmpty;
-  bool get hasSpeedCurveRender => speedCurvePath != null;
 
-  /// True when a curve render exists but the points have been
-  /// edited since it was rendered.
+  /// The chain step of [kind], when the chain carries one.
+  PreRenderStep? chainStep(String kind) {
+    for (final PreRenderStep s in preChain) {
+      if (s.kind == kind) return s;
+    }
+    return null;
+  }
+
+  bool hasChainStep(String kind) => chainStep(kind) != null;
+
+  /// The chain's rendered output file: the LAST step's file.
+  /// Null while the chain is empty or its last step has not
+  /// been rendered (a definition that still needs a render).
+  String? get preChainPath =>
+      preChain.isEmpty ? null : preChain.last.path;
+
+  /// The chain output's duration: the last step's output
+  /// length (the source span's length, unless a speed-curve
+  /// step inside the chain retimed it — later steps preserve
+  /// their input's duration, so the last step's length is the
+  /// chain's).
+  int get preChainOutMs => preChain.isEmpty ? 0 : preChain.last.outMs;
+
+  /// The chain's cache key: the source span plus every step's
+  /// kind and param, plus the curve points key when a
+  /// speed-curve step is present. Composes ALL steps and
+  /// their parameters — the stored render is current exactly
+  /// when [preChainSignature] equals this.
+  String get preChainKey => _chainKeyFor(
+        sourcePath,
+        startMs,
+        endMs,
+        preChain,
+        speedCurve,
+      );
+
+  /// True when the chain carries steps whose stored render no
+  /// longer matches the definition (or was never rendered).
+  bool get chainStale =>
+      preChain.isNotEmpty &&
+      (preChainPath == null || preChainSignature != preChainKey);
+
+  /// True when a speed-curve step's render is in effect: the
+  /// step exists and the chain is rendered. (The audio stage
+  /// reads this to stay off a curve-rendered clip — the curve
+  /// render dropped its sound by design.)
+  bool get hasSpeedCurveRender =>
+      hasChainStep('speedCurve') && preChainPath != null;
+
+  /// True when the chain is rendered but the definition has
+  /// moved on since — for a clip carrying a curve step this
+  /// is the Speed panel's "edited since it was rendered".
   bool get speedCurveStale =>
-      speedCurvePath != null &&
-      (speedCurveSignature == null ||
-          !speedCurveSignature!
-              .startsWith('${speedCurvePointsKey(speedCurve)}|'));
+      hasChainStep('speedCurve') &&
+      preChainPath != null &&
+      preChainSignature != preChainKey;
 
-  bool get isReversed => reversedPath != null;
-  bool get hasPreRender => preRenderPath != null;
+  /// The speed-curve step's rendered output duration (the
+  /// integral of the curve over its input span), or 0 while
+  /// no curve step is rendered.
+  int get speedCurveOutMs => chainStep('speedCurve')?.outMs ?? 0;
+
+  bool get isReversed => hasChainStep('reverse');
+
+  /// True when the reverse step's render carries NO audio:
+  /// the source span had no audio track, or its audio could
+  /// not be reversed and the pass fell back to a video-only
+  /// file (reported by the pass, never hidden). The Speed &
+  /// Reverse panel says so while the clip is reversed.
+  bool get reversedNoAudio => chainStep('reverse')?.noAudio ?? false;
+
+  /// True while the clip carries a rendered pre-render chain.
+  bool get hasPreRender => preChainPath != null;
+
+  /// True when the chain's rendered output carries NO audio:
+  /// the source had no audio track, or a step's pass could
+  /// not carry the audio through (the speed-curve step never
+  /// can). The panels say so while the chain is applied.
+  bool get preChainNoAudio =>
+      preChainPath != null &&
+      preChain.isNotEmpty &&
+      preChain.last.noAudio;
+
+  /// This clip with [step] in its chain: appended when the
+  /// chain has no step of that kind, REPLACING the existing
+  /// step of the same kind at its position when it does (the
+  /// replaced step's render cache is dropped — its parameters
+  /// may have changed; the steps around it keep theirs, and
+  /// the rebuild's key check re-renders whatever no longer
+  /// matches). The single chain API every apply path — panels
+  /// and the plan door alike — goes through.
+  EditClip withChainStep(PreRenderStep step) {
+    final List<PreRenderStep> next = <PreRenderStep>[];
+    bool placed = false;
+    for (final PreRenderStep s in preChain) {
+      if (s.kind == step.kind) {
+        next.add(step.copyWith(clearRender: true));
+        placed = true;
+      } else {
+        next.add(s);
+      }
+    }
+    if (!placed) next.add(step.copyWith(clearRender: true));
+    return copyWith(preChain: next);
+  }
+
+  /// This clip with every step of [kind] removed from its
+  /// chain. The surviving steps keep their render caches; the
+  /// rebuild re-renders from the first step whose input
+  /// changed (a removed step changes the input of every step
+  /// after it).
+  EditClip withoutChainStep(String kind) {
+    if (!hasChainStep(kind)) return this;
+    return copyWith(
+      preChain: <PreRenderStep>[
+        for (final PreRenderStep s in preChain)
+          if (s.kind != kind) s,
+      ],
+    );
+  }
 
   /// True when any derived file stands in for the source: the
   /// effective clock is then the derived file's own 0-based one.
-  bool get hasDerived =>
-      audioRenderPath != null ||
-      preRenderPath != null ||
-      speedCurvePath != null ||
-      reversedPath != null;
+  bool get hasDerived => audioRenderPath != null || preChainPath != null;
 
   /// The file the preview and the export must actually read:
-  /// the audio render when one is set (it tops the chain), else
-  /// the pre-render (rendered FROM the chain below, so it
-  /// already embodies a curve/reverse), else the speed-curve
-  /// render, else the derived reversed file while reversed,
+  /// the audio render when one is set (it tops the chain),
+  /// else the pre-render chain's output (rendered step by
+  /// step from the source span, so it embodies every step),
   /// else the source.
   String get effectiveSourcePath =>
-      audioRenderPath ??
-      preRenderPath ??
-      speedCurvePath ??
-      reversedPath ??
-      sourcePath;
+      audioRenderPath ?? preChainPath ?? sourcePath;
 
   /// The clip's in-point on its EFFECTIVE source's clock: 0 for
   /// a clip with a derived file (the derived file starts at the
@@ -829,14 +1052,37 @@ class EditClip {
   int get effectiveStartMs => hasDerived ? 0 : startMs;
 
   /// The clip's out-point on its EFFECTIVE source's clock: the
-  /// span length for a clip with a derived file (the derived
-  /// file is exactly the span long) — EXCEPT the speed-curve
-  /// render, whose length is the curve's integral
-  /// ([speedCurveOutMs]); stages above the curve preserve its
-  /// output duration, so the rule holds through the chain.
+  /// chain output's length when a chain is rendered (a
+  /// speed-curve step inside it may have retimed the span;
+  /// the audio render above the chain preserves its length),
+  /// else the span length for a clip with only an audio
+  /// render, else [endMs].
   int get effectiveEndMs => hasDerived
-      ? (speedCurvePath != null ? speedCurveOutMs : durationMs)
+      ? (preChainPath != null ? preChainOutMs : durationMs)
       : endMs;
+
+  /// The chain output as the AUDIO stage's input: the file,
+  /// in-point and out-point the audio render / separate-audio
+  /// flows read. Identical to the effective source while no
+  /// speed-curve step is rendered; when one is, the walk stops
+  /// BELOW the first curve step (its render is video-only —
+  /// there is no sound in it to process), which is the stage
+  /// the legacy fixed stack read as preRender ?? reversed ??
+  /// source.
+  ({String path, int startMs, int endMs}) get audioBase {
+    String path = sourcePath;
+    int start = startMs;
+    int end = endMs;
+    for (final PreRenderStep s in preChain) {
+      if (s.kind == 'speedCurve') break;
+      if (s.path != null) {
+        path = s.path!;
+        start = 0;
+        end = s.outMs;
+      }
+    }
+    return (path: path, startMs: start, endMs: end);
+  }
 
   /// Maps a position on the clip's ORIGINAL source clock to the
   /// effective source's clock (identity unless a derived file
@@ -863,13 +1109,9 @@ class EditClip {
     int? startMs,
     int? endMs,
     double? speed,
-    String? reversedPath,
-    bool? reversedNoAudio,
     bool? muted,
-    String? preRenderPath,
-    String? preRenderKind,
-    int? preRenderParam,
-    bool? preRenderNoAudio,
+    List<PreRenderStep>? preChain,
+    String? preChainSignature,
     GradeSettings? grade,
     AudioSettings? audio,
     String? audioRenderPath,
@@ -877,19 +1119,13 @@ class EditClip {
     String? audioRenderSignature,
     List<AudioSeg>? audioSegs,
     List<SpeedPoint>? speedCurve,
-    String? speedCurvePath,
-    int? speedCurveOutMs,
-    int? speedCurveSpanMs,
-    String? speedCurveSignature,
     String? transitionAfter,
     int? transitionMs,
     String? fxKind,
     int? fxIntensity,
-    bool clearReversedPath = false,
-    bool clearPreRender = false,
+    bool clearChain = false,
     bool clearGrade = false,
     bool clearAudioRender = false,
-    bool clearSpeedCurveRender = false,
     bool clearSpeedCurve = false,
   }) {
     return EditClip(
@@ -897,22 +1133,21 @@ class EditClip {
       startMs: startMs ?? this.startMs,
       endMs: endMs ?? this.endMs,
       speed: speed ?? this.speed,
-      reversedPath:
-          clearReversedPath ? null : (reversedPath ?? this.reversedPath),
-      reversedNoAudio: clearReversedPath
-          ? false
-          : (reversedNoAudio ?? this.reversedNoAudio),
       muted: muted ?? this.muted,
-      preRenderPath:
-          clearPreRender ? null : (preRenderPath ?? this.preRenderPath),
-      preRenderKind:
-          clearPreRender ? null : (preRenderKind ?? this.preRenderKind),
-      preRenderParam: clearPreRender
-          ? 0
-          : (preRenderParam ?? this.preRenderParam),
-      preRenderNoAudio: clearPreRender
-          ? false
-          : (preRenderNoAudio ?? this.preRenderNoAudio),
+      // Clearing the speed curve also removes its chain step:
+      // the step renders from points that no longer exist.
+      preChain: clearChain
+          ? const <PreRenderStep>[]
+          : clearSpeedCurve
+              ? <PreRenderStep>[
+                  for (final PreRenderStep s
+                      in preChain ?? this.preChain)
+                    if (s.kind != 'speedCurve') s,
+                ]
+              : (preChain ?? this.preChain),
+      preChainSignature: clearChain
+          ? null
+          : (preChainSignature ?? this.preChainSignature),
       grade: clearGrade ? null : (grade ?? this.grade),
       audio: audio ?? this.audio,
       audioRenderPath: clearAudioRender
@@ -928,18 +1163,6 @@ class EditClip {
       speedCurve: clearSpeedCurve
           ? const <SpeedPoint>[]
           : (speedCurve ?? this.speedCurve),
-      speedCurvePath: (clearSpeedCurve || clearSpeedCurveRender)
-          ? null
-          : (speedCurvePath ?? this.speedCurvePath),
-      speedCurveOutMs: (clearSpeedCurve || clearSpeedCurveRender)
-          ? 0
-          : (speedCurveOutMs ?? this.speedCurveOutMs),
-      speedCurveSpanMs: (clearSpeedCurve || clearSpeedCurveRender)
-          ? 0
-          : (speedCurveSpanMs ?? this.speedCurveSpanMs),
-      speedCurveSignature: (clearSpeedCurve || clearSpeedCurveRender)
-          ? null
-          : (speedCurveSignature ?? this.speedCurveSignature),
       transitionAfter: transitionAfter ?? this.transitionAfter,
       transitionMs: transitionMs ?? this.transitionMs,
       fxKind: fxKind ?? this.fxKind,
@@ -956,38 +1179,29 @@ class EditClip {
       // files stay byte-stable and the key's absence keeps its
       // "pre-speed project" meaning.
       if (speed != 1.0) 'speed': speed,
-      // The reverse keys follow the same rule: written only
-      // while the clip is reversed.
-      if (reversedPath != null) 'reversedPath': reversedPath,
-      if (reversedPath != null && reversedNoAudio)
-        'reversedNoAudio': true,
       // Per-part mute follows the same rule: written only while
       // the clip is muted.
       if (muted) 'muted': true,
-      // The pre-render keys follow the same rule: written only
-      // while the clip carries a pre-render.
-      if (preRenderPath != null) 'preRenderPath': preRenderPath,
-      if (preRenderPath != null && preRenderKind != null)
-        'preRenderKind': preRenderKind,
-      if (preRenderPath != null && preRenderParam != 0)
-        'preRenderParam': preRenderParam,
-      if (preRenderPath != null && preRenderNoAudio)
-        'preRenderNoAudio': true,
+      // The pre-render chain (R7 fix round): written only while
+      // the clip carries steps. The legacy single-slot keys
+      // (reversedPath / speedCurvePath / preRenderPath) are no
+      // longer written — fromJson still READS them and migrates
+      // them into a chain, so old files load forward.
+      if (preChain.isNotEmpty)
+        'preChain': <Map<String, dynamic>>[
+          for (final PreRenderStep s in preChain) s.toJson(),
+        ],
+      if (preChain.isNotEmpty && preChainSignature != null)
+        'preChainSignature': preChainSignature,
       // The Smart Continuity correction: written only while set
       // and non-neutral.
       if (grade != null && !grade!.isNeutral) 'grade': grade!.toJson(),
-      // The speed curve: points written only while the clip
-      // carries a curve; the render keys only while a render
-      // is applied.
+      // The speed curve points: written only while the clip
+      // carries a curve (the render lives in the chain above).
       if (speedCurve.isNotEmpty)
         'speedCurve': <Map<String, dynamic>>[
           for (final SpeedPoint p in speedCurve) p.toJson(),
         ],
-      if (speedCurvePath != null) 'speedCurvePath': speedCurvePath,
-      if (speedCurvePath != null) 'speedCurveOutMs': speedCurveOutMs,
-      if (speedCurvePath != null) 'speedCurveSpanMs': speedCurveSpanMs,
-      if (speedCurvePath != null && speedCurveSignature != null)
-        'speedCurveSignature': speedCurveSignature,
       // The transition after this clip: written only while a
       // real transition is set (duration only when non-default).
       if (transitionAfter != 'none') 'transitionAfter': transitionAfter,
