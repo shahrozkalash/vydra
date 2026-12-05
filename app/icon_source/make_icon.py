@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Generate the Vydra launcher-icon foreground: the word "Vydra" as BOLD
+"""SUPERSEDED (2026-12-05): the launcher icon is now Sheroz's
+supplied aperture-V art — see make_icon_raster.py. This wordmark
+generator is kept for reference only.
+
+Generate the Vydra launcher-icon foreground: the word "Vydra" as BOLD
 FILLED letterforms (Liberation Sans Bold outlines extracted with fontTools),
 laid out in the 108x108 adaptive-icon viewport, ink occupying the middle
 ~60% width, filled with a vertical chrome gradient.

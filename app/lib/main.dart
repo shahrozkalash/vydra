@@ -15,6 +15,7 @@ import 'ai_connect.dart';
 import 'ai_config.dart';
 import 'app_settings.dart';
 import 'audio_studio.dart';
+import 'icon_art.dart';
 import 'premium.dart';
 import 'premium_screen.dart';
 import 'serif_font.dart';
@@ -549,6 +550,26 @@ const List<EditorTab> kPhotoTabs = <EditorTab>[
   ),
 ];
 
+/// The tiny caption under each tab-bar label (VYDRA STUDIO
+/// round, from Sheroz's mockup): the tab's name on the first
+/// line, this hint of its contents on the second, in the
+/// mockup's parenthesised style. Keyed by tab label; a label
+/// missing here simply shows no caption.
+const Map<String, String> kTabCaptions = <String, String>{
+  'Edit': '(Trim/Split)',
+  'Color & Image': '(HSL/Scopes)',
+  'Effects & Tracking': '(3D/Cutout)',
+  'Audio': '(Vol/Env)',
+  'AI Studio': '(Vydra AI)',
+  'Export & License': '(Vydra Pass 💎)',
+  'Layers': '(Add/Stack)',
+  'Adjust': '(Blend)',
+  'Mask': '(Paint)',
+  'Text': '(Type)',
+  'Canvas': '(Frame)',
+  'Export': '(Save)',
+};
+
 void _showSnack(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(content: Text(message)),
@@ -771,6 +792,13 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   /// 0 Home, 1 Projects, 2 Premium, 3 Profile.
   int _shellTab = 0;
 
+  /// The Projects view's studio filter ('video' / 'photo' /
+  /// 'audio'), set when the editor's studio switcher lands
+  /// here (VYDRA STUDIO round); null shows every project.
+  /// Cleared from the filter chip or by tapping the
+  /// Projects nav item directly.
+  String? _projectsKindFilter;
+
   /// Branded splash (Premium Feel round): shown over the shell
   /// at cold start, fading out after ~1s. Pure presentation —
   /// the shell loads underneath it in parallel.
@@ -932,14 +960,27 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   }
 
   Future<void> _openProject(Project project) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
+    final String? result = await Navigator.of(context).push<String?>(
+      MaterialPageRoute<String?>(
         builder: (BuildContext context) => project.isAudio
             ? AudioStudioScreen(store: _store, project: project)
             : EditorScreen(store: _store, project: project),
       ),
     );
     await _reload();
+    if (!mounted) return;
+    // The editor's studio switcher (VYDRA STUDIO round) pops
+    // with a studio intent: land on that studio's project
+    // list — the Projects view filtered to the kind, with
+    // its create row on top.
+    if (result == 'studio:video' ||
+        result == 'studio:photo' ||
+        result == 'studio:audio') {
+      setState(() {
+        _shellTab = 1;
+        _projectsKindFilter = result!.substring('studio:'.length);
+      });
+    }
   }
 
   Future<void> _confirmDelete(Project project) async {
@@ -1073,7 +1114,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               child: const Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  ChromeEmblem(kind: 'logo', size: 88),
+                  VydraIconArt(size: 88),
                   SizedBox(height: 16),
                   VydraWordmark(fontSize: 38),
                   SizedBox(height: 6),
@@ -1105,7 +1146,13 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           onTap: () {
             if (_shellTab != tab) {
               VydraHaptics.tap();
-              setState(() => _shellTab = tab);
+              setState(() {
+                _shellTab = tab;
+                // A direct tap on Projects means the full
+                // list — the studio filter is the switcher's
+                // landing state, not a sticky preference.
+                if (tab == 1) _projectsKindFilter = null;
+              });
             }
           },
           child: Container(
@@ -1204,7 +1251,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            const ChromeEmblem(kind: 'logo', size: 42),
+            const VydraIconArt(size: 42),
             const SizedBox(width: 10),
             const Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1409,11 +1456,68 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   }
 
   /// PROJECTS: the full list, with the create row on top.
+  /// When the studio switcher landed here with a kind
+  /// filter, the list shows only that studio's projects
+  /// under a clearable gold chip.
   Widget _buildProjectsView() {
+    final String? filter = _projectsKindFilter;
+    final List<Project> shown = filter == null
+        ? _projects
+        : _projects
+            .where((Project p) => p.kind == filter)
+            .toList();
+    final String filterLabel = switch (filter) {
+      'photo' => 'Photo projects',
+      'audio' => 'Audio projects',
+      'video' => 'Video projects',
+      _ => '',
+    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         _viewHeader('Projects'),
+        if (filter != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: VydraColors.accentSoft,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: VydraColors.silver),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        filterLabel,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: VydraColors.silver,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      GestureDetector(
+                        onTap: () =>
+                            setState(() => _projectsKindFilter = null),
+                        child: const Icon(
+                          Icons.close,
+                          size: 13,
+                          color: VydraColors.silver,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -1424,8 +1528,20 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                     const SizedBox(height: 18),
                     if (_projects.isEmpty)
                       _buildNoProjects()
+                    else if (shown.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 24),
+                        child: Text(
+                          'No $filterLabel yet — create one above.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: VydraColors.textSecondary,
+                          ),
+                        ),
+                      )
                     else
-                      for (final Project project in _projects)
+                      for (final Project project in shown)
                         _ProjectCard(
                           project: project,
                           thumbPath: _thumbFor(project),
@@ -1484,7 +1600,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                 ),
                 child: const Row(
                   children: <Widget>[
-                    ChromeEmblem(kind: 'logo', size: 46),
+                    VydraIconArt(size: 46),
                     SizedBox(width: 12),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -6623,7 +6739,7 @@ class _EditorScreenState extends State<EditorScreen> {
               // column mid-animation and shake the stage.
               // Leaving the tab brings the strip back.
               if (_tab == 5)
-                const SizedBox(height: 96)
+                const SizedBox(height: 104)
               else
                 _buildToolsStrip(),
             ],
@@ -6669,11 +6785,20 @@ class _EditorScreenState extends State<EditorScreen> {
           child: Column(
             children: <Widget>[
               _buildEditorHeader(),
+              _buildStudioSwitcher(),
               Expanded(
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Expanded(child: _buildPreview(fill: true)),
+                    Expanded(
+                      child: Column(
+                        children: <Widget>[
+                          _buildStageNameRow(),
+                          Expanded(child: _buildPreview(fill: true)),
+                          _buildStageMetaRow(),
+                        ],
+                      ),
+                    ),
                     SizedBox(
                       width: inspectorWidth,
                       child: _buildInspector(),
@@ -6821,7 +6946,10 @@ class _EditorScreenState extends State<EditorScreen> {
         key: ValueKey<String>('tab-$_tab'),
         children: <Widget>[
           _buildEditorHeader(),
+          _buildStudioSwitcher(),
+          _buildStageNameRow(),
           _buildPreview(),
+          _buildStageMetaRow(),
           Expanded(child: _buildExportStage()),
         ],
       );
@@ -6830,6 +6958,7 @@ class _EditorScreenState extends State<EditorScreen> {
       key: ValueKey<String>('tab-$_tab'),
       children: <Widget>[
         _buildEditorHeader(),
+        _buildStudioSwitcher(),
         Expanded(
           child: Builder(
             builder: (BuildContext context) {
@@ -6842,13 +6971,20 @@ class _EditorScreenState extends State<EditorScreen> {
                   active != null && _expandedPanelId == active.id;
               return Column(
                 children: <Widget>[
+                  _buildStageNameRow(),
                   Expanded(
                     flex: panelExpanded ? 1 : 11,
                     child: _buildPreview(fill: true),
                   ),
+                  _buildStageMetaRow(),
                   if (active != null)
                     _panelSlot(active.id, active.panel, panelExpanded),
                   if (_showTimeline) _buildTimeline(),
+                  if (_tab == 0 &&
+                      active == null &&
+                      _showTimeline &&
+                      !_previewingExport)
+                    _buildQuickDock(),
                 ],
               );
             },
@@ -6945,10 +7081,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// in a lighter rounded pill.
   ///
   /// Bar geometry: 6px container padding + item (6px vertical
-  /// padding + 22px icon + 3px gap + up to two 10.5px label lines
-  /// at 1.15 ≈ 24px) ≈ 79px, plus the 10px bottom margin — an
-  /// ~89px zone at the screen's bottom edge, which the tools
-  /// strip's 96px clearance covers (see _buildToolsStrip).
+  /// padding + 21px icon + 3px gap + up to two 10.5px label lines
+  /// at 1.15 ≈ 24px + the 8px caption line) ≈ 86px, plus the
+  /// 10px bottom margin — an ~96px zone at the screen's bottom
+  /// edge, which the tools strip's 104px clearance covers (see
+  /// _buildToolsStrip).
   Widget _buildNavBar() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
@@ -6982,18 +7119,22 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// One tab in the glass bar: icon over label (always visible,
-  /// up to two lines), the selected one on a light pill.
+  /// One tab in the glass bar (VYDRA STUDIO round): a slim
+  /// GOLD line icon over a two-line label — the tab's name,
+  /// then its tiny caption (see [kTabCaptions]) — the
+  /// selected one on a light pill. Unselected icons wear the
+  /// ramp's deep bronze so the bar reads gold-on-black at
+  /// rest, brightening to full champagne when selected; the
+  /// caption sits in muted gold under the name.
   Widget _buildTabItem(int index) {
     final EditorTab tab = _activeTabs[index];
     final bool selected = index == _tab;
     final Color foreground =
         selected ? VydraColors.accent : VydraColors.textSecondary;
-    // The selected tab's ICON takes its family hue (glow-up
-    // addition); the label keeps the chrome treatment.
     final Color iconColor = selected
-        ? (kTabAccentColors[tab.label] ?? VydraColors.accent)
-        : VydraColors.textSecondary;
+        ? VydraColors.accent
+        : const Color(0xFFA68B63);
+    final String? caption = kTabCaptions[tab.label];
     return Semantics(
       button: true,
       selected: selected,
@@ -7010,7 +7151,7 @@ class _EditorScreenState extends State<EditorScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(tab.icon, size: 22, color: iconColor),
+              Icon(tab.icon, size: 21, color: iconColor),
               const SizedBox(height: 3),
               Text(
                 tab.label,
@@ -7023,6 +7164,22 @@ class _EditorScreenState extends State<EditorScreen> {
                   color: foreground,
                 ),
               ),
+              if (caption != null) ...<Widget>[
+                const SizedBox(height: 1),
+                Text(
+                  caption,
+                  maxLines: 1,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 8,
+                    height: 1.1,
+                    fontWeight: FontWeight.w500,
+                    color: selected
+                        ? VydraColors.silver
+                        : VydraColors.textTertiary,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -7300,6 +7457,14 @@ class _EditorScreenState extends State<EditorScreen> {
   /// historical behaviour). Persisted per project as a view
   /// setting (Project.timelineZoom), never in undo history.
   double? _timelinePps;
+
+  /// A1 real-peaks cache (VYDRA STUDIO stretch): native peak
+  /// buckets per clip source span, keyed 'path|startMs|endMs'.
+  /// An empty list marks a span that could not be decoded —
+  /// the lane draws its hashed styling for that span and never
+  /// retries. Mirrors the Audio Editor's peaks pattern.
+  final Map<String, List<double>> _a1Peaks = <String, List<double>>{};
+  final Set<String> _a1PeaksInFlight = <String>{};
   final ScrollController _timelineScroll = ScrollController();
   bool _timelinePinching = false;
   final Map<int, Offset> _timelinePointers = <int, Offset>{};
@@ -15752,6 +15917,60 @@ class _EditorScreenState extends State<EditorScreen> {
     _ensureFractionVisible(fraction);
   }
 
+  /// The Text lane's tap (VYDRA STUDIO): selects the text
+  /// item under the tap on the edit clock (clearing the clip /
+  /// overlay / A1 selections, like every other lane's
+  /// selection) and seeks — the lanes' shared tap behaviour.
+  /// Tapping empty lane space clears the text selection.
+  void _onTextLaneTap(double fraction) {
+    if (_timelinePinching) return;
+    if (!_previewingExport && _editDurationMs > 0) {
+      final int editMs =
+          (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
+      TextItem? found;
+      for (final TextItem t in _texts) {
+        if (editMs >= t.startMs && editMs < t.endMs) {
+          found = t;
+          break;
+        }
+      }
+      setState(() {
+        _selectedTextId = found?.id;
+        if (found != null) {
+          _selectedClip = null;
+          _selectedOverlay = null;
+          _a1Sel = null;
+        }
+      });
+    }
+    _seekToFraction(fraction);
+  }
+
+  /// A completed TAP on the Text lane: tapping the already
+  /// selected text again deselects it (the other lanes' rule);
+  /// anything else selects like [_onTextLaneTap].
+  void _onTextLaneTapUp(double fraction) {
+    if (_timelinePinching) return;
+    if (!_previewingExport && _editDurationMs > 0) {
+      final int editMs =
+          (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
+      for (final TextItem t in _texts) {
+        if (editMs >= t.startMs &&
+            editMs < t.endMs &&
+            t.id == _selectedTextId) {
+          setState(() {
+            _selectedTextId = null;
+          });
+          _seekToFraction(fraction);
+          _ensureFractionVisible(fraction);
+          return;
+        }
+      }
+    }
+    _onTextLaneTap(fraction);
+    _ensureFractionVisible(fraction);
+  }
+
   /// When the timeline is zoomed and [fraction] sits outside
   /// the visible window, scroll so it lands mid-window. A no-op
   /// at fit zoom — the whole edit is always visible there.
@@ -16246,19 +16465,69 @@ class _EditorScreenState extends State<EditorScreen> {
   /// timeline space — deselects.) The selection may be a V1
   /// clip or an extra-track entry —
   /// the row serves whichever is live.
-  Widget _buildSegmentActionRow() {
+  /// Zooms the timeline so the given edit-clock span fills
+  /// the lane width (the floating bar's Zoom action), then
+  /// scrolls the span into view. Never zooms out past fit —
+  /// a span as wide as the edit simply returns to Fit.
+  void _zoomToSelection(int startMs, int endMs) {
+    final int totalMs = _editDurationMs;
+    if (totalMs <= 0 || endMs <= startMs || _tlLaneWidth <= 0) return;
+    final double fitPps = _tlLaneWidth / (totalMs / 1000);
+    final double targetPps =
+        (_tlLaneWidth / ((endMs - startMs) / 1000)).clamp(0.0, 300.0);
+    setState(() {
+      _timelinePps = targetPps <= fitPps * 1.01 ? null : targetPps;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_timelineScroll.hasClients) return;
+      final double pps = _timelinePps ?? fitPps;
+      final double contentWidth = totalMs / 1000 * pps;
+      final double x = startMs / 1000 * pps;
+      _timelineScroll.jumpTo(
+        (x - 8)
+            .clamp(0.0, math.max(0.0, contentWidth - _tlLaneWidth))
+            .toDouble(),
+      );
+    });
+  }
+
+  /// One action in the floating clip bar: a compact icon
+  /// button; [danger] paints it in the delete red.
+  Widget _barAction(
+    IconData icon,
+    String tooltip,
+    VoidCallback? onPressed, {
+    bool danger = false,
+  }) {
+    return IconButton(
+      icon: Icon(
+        icon,
+        size: 18,
+        color: danger ? VydraColors.error : VydraColors.textPrimary,
+      ),
+      tooltip: tooltip,
+      onPressed: onPressed,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+      visualDensity: VisualDensity.compact,
+    );
+  }
+
+  /// The floating clip bar (VYDRA STUDIO): a glass pill above
+  /// the timeline naming the current selection and carrying
+  /// its contextual actions — Split, Delete (red), Speed,
+  /// Reverse, Zoom-to-selection, plus the per-part mute and
+  /// Separate-audio actions for sound selections and Edit for
+  /// text. It replaces the old flat action row; every action
+  /// is the same real handler the row used.
+  Widget _buildFloatingClipBar() {
     final int? selected = _validSelectedClip;
-    final EditClip? clip =
-        selected != null ? _clips[selected] : null;
-    final ({bool video, int track, int index})? overlay =
-        _selectedOverlay;
+    final EditClip? clip = selected != null ? _clips[selected] : null;
+    final ({bool video, int track, int index})? overlay = _selectedOverlay;
     final List<OverlayClip>? overlayEntries = (overlay != null &&
             overlay.track >= 0 &&
-            overlay.track <
-                (overlay.video ? _vTracks : _aTracks).length)
-        ? (overlay.video
-            ? _vTracks[overlay.track]
-            : _aTracks[overlay.track])
+            overlay.track < (overlay.video ? _vTracks : _aTracks).length)
+        ? (overlay.video ? _vTracks[overlay.track] : _aTracks[overlay.track])
         : null;
     final OverlayClip? overlayClip = (overlayEntries != null &&
             overlay!.index >= 0 &&
@@ -16266,9 +16535,17 @@ class _EditorScreenState extends State<EditorScreen> {
         ? overlayEntries[overlay.index]
         : null;
     final ({int clip, int seg})? a1 = _validA1Sel;
-    final ({int startMs, int endMs, bool muted})? a1Seg = a1 == null
-        ? null
-        : _clips[a1.clip].resolvedAudioSegs()[a1.seg];
+    final ({int startMs, int endMs, bool muted})? a1Seg =
+        a1 == null ? null : _clips[a1.clip].resolvedAudioSegs()[a1.seg];
+    TextItem? selText;
+    if (_selectedTextId != null) {
+      for (final TextItem t in _texts) {
+        if (t.id == _selectedTextId) {
+          selText = t;
+          break;
+        }
+      }
+    }
     final String label;
     if (a1 != null && a1Seg != null) {
       label = 'Audio (A1) · part ${a1.seg + 1} of '
@@ -16284,6 +16561,12 @@ class _EditorScreenState extends State<EditorScreen> {
           ' · '
           '${_formatDuration(Duration(milliseconds: overlayClip.durationMs))}'
           ' long';
+    } else if (selText != null) {
+      label = 'Text · starts '
+          '${_formatDuration(Duration(milliseconds: selText.startMs))}'
+          ' · '
+          '${_formatDuration(Duration(milliseconds: selText.endMs - selText.startMs))}'
+          ' long';
     } else if (clip != null) {
       label = 'Clip ${selected! + 1} of ${_clips.length} · '
           '${_formatDuration(Duration(milliseconds: clip.editDurationMs))}'
@@ -16293,240 +16576,702 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+        decoration: BoxDecoration(
+          gradient: VydraColors.glassSheen,
+          color: VydraColors.glassSurface,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ),
+            if (a1 != null && a1Seg != null) ...<Widget>[
+              // A1 segment actions: Split cuts the segment at
+              // the playhead (the split action routes to the
+              // audio-segment split when A1 is selected);
+              // Separate lifts this stretch of sound onto an
+              // A-track; the speaker toggles THIS segment's
+              // mute; the dustbin silences it (the picture
+              // keeps playing — see _silenceSelectedAudioSeg).
+              _barAction(Icons.content_cut, 'Split at playhead',
+                  _splitAtPlayhead),
+              _barAction(Icons.call_split, 'Separate audio', _separateAudio),
+              _barAction(
+                a1Seg.muted ? Icons.volume_off : Icons.volume_up,
+                a1Seg.muted ? 'Unmute part' : 'Mute part',
+                _toggleSelectedAudioSegMuted,
+              ),
+              _barAction(
+                Icons.zoom_in,
+                'Zoom to selection',
+                () {
+                  final EditClip c = _clips[a1.clip];
+                  final double rate = c.speed > 0 ? c.speed : 1.0;
+                  _zoomToSelection(
+                    _clipStartOffset(a1.clip) +
+                        (a1Seg.startMs / rate).round(),
+                    _clipStartOffset(a1.clip) +
+                        (a1Seg.endMs / rate).round(),
+                  );
+                },
+              ),
+              _DeleteIconButton(onPressed: _silenceSelectedAudioSeg),
+            ] else if (overlayClip != null) ...<Widget>[
+              if (!overlay!.video)
+                _barAction(
+                  overlayClip.muted ? Icons.volume_off : Icons.volume_up,
+                  overlayClip.muted ? 'Unmute part' : 'Mute part',
+                  _toggleSelectedOverlayMuted,
+                ),
+              _barAction(
+                Icons.zoom_in,
+                'Zoom to selection',
+                () => _zoomToSelection(
+                  overlayClip.startOffsetMs,
+                  overlayClip.startOffsetMs + overlayClip.durationMs,
+                ),
+              ),
+              _DeleteIconButton(onPressed: _deleteSelectedOverlay),
+            ] else if (selText != null) ...<Widget>[
+              _barAction(Icons.edit, 'Edit text', _toggleTextPanel),
+              _barAction(
+                Icons.zoom_in,
+                'Zoom to selection',
+                () => _zoomToSelection(selText!.startMs, selText!.endMs),
+              ),
+              _DeleteIconButton(onPressed: _deleteSelectedText),
+            ] else if (clip != null) ...<Widget>[
+              _barAction(Icons.content_cut, 'Split at playhead',
+                  _splitAtPlayhead),
+              _barAction(Icons.call_split, 'Separate audio', _separateAudio),
+              _barAction(Icons.speed, 'Speed', _toggleSpeedPanel),
+              if (Platform.isAndroid)
+                _barAction(Icons.swap_horiz, 'Reverse', _toggleReverse),
+              _barAction(
+                clip.muted ? Icons.volume_off : Icons.volume_up,
+                clip.muted ? 'Unmute part' : 'Mute part',
+                _toggleSelectedClipMuted,
+              ),
+              _barAction(
+                Icons.zoom_in,
+                'Zoom to selection',
+                () => _zoomToSelection(
+                  _clipStartOffset(selected!),
+                  _clipStartOffset(selected) + clip.editDurationMs,
+                ),
+              ),
+              _DeleteIconButton(onPressed: _deleteSelectedClip),
+            ],
+            if (_hasCuts)
+              TextButton(
+                onPressed: _resetClips,
+                child: const Text('Reset'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Opens a panel on another tab (quick-dock shortcuts):
+  /// switch first — [_onTabSelected] applies synchronously —
+  /// then run the panel toggle, which the tab's own resolver
+  /// picks up.
+  void _dockGo(int tab, VoidCallback open) {
+    if (_tab != tab) _onTabSelected(tab);
+    open();
+  }
+
+  /// One quick-dock shortcut: gold line icon over a tiny
+  /// label; [pass] appends the Pass diamond.
+  Widget _dockItem(
+    IconData icon,
+    String label,
+    VoidCallback onTap, {
+    bool pass = false,
+  }) {
+    return Expanded(
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        borderRadius: BorderRadius.circular(10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon, size: 20, color: VydraColors.accent),
+            const SizedBox(height: 3),
+            Text(
+              pass ? '$label 💎' : label,
+              maxLines: 2,
+              textAlign: TextAlign.center,
               style: const TextStyle(
-                fontSize: 12,
+                fontSize: 8,
+                fontWeight: FontWeight.w600,
                 color: VydraColors.textSecondary,
               ),
             ),
-          ),
-          if (a1 != null && a1Seg != null) ...<Widget>[
-            // A1 segment actions: Separate lifts this stretch
-            // of sound onto an A-track; the speaker toggles
-            // THIS segment's mute; the dustbin silences it
-            // (the picture keeps playing — see
-            // _silenceSelectedAudioSeg).
-            IconButton(
-              icon: const Icon(Icons.call_split, size: 18),
-              tooltip: 'Separate audio',
-              onPressed: _separateAudio,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(
-                minWidth: 34,
-                minHeight: 34,
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// One row inside a sub-dock card: slim gold icon, label,
+  /// chevron — the row opens the real panel it names.
+  Widget _dockRow(
+    IconData icon,
+    String label,
+    VoidCallback onTap, {
+    bool pass = false,
+  }) {
+    return InkWell(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          children: <Widget>[
+            Icon(icon, size: 15, color: VydraColors.silver),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                pass ? '$label 💎' : label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: VydraColors.textPrimary,
+                ),
               ),
-              visualDensity: VisualDensity.compact,
             ),
-            _HistoryButton(
-              icon: a1Seg.muted ? Icons.volume_off : Icons.volume_up,
-              tooltip: a1Seg.muted ? 'Unmute part' : 'Mute part',
-              onPressed: _toggleSelectedAudioSegMuted,
-            ),
-            const SizedBox(width: 4),
-            _DeleteIconButton(onPressed: _silenceSelectedAudioSeg),
-          ] else if (overlayClip != null) ...<Widget>[
-            _DeleteIconButton(onPressed: _deleteSelectedOverlay),
-            const SizedBox(width: 4),
-            if (!overlay!.video) ...<Widget>[
-              _HistoryButton(
-                icon: overlayClip.muted
-                    ? Icons.volume_off
-                    : Icons.volume_up,
-                tooltip:
-                    overlayClip.muted ? 'Unmute part' : 'Mute part',
-                onPressed: _toggleSelectedOverlayMuted,
-              ),
-              const SizedBox(width: 4),
-            ],
-          ] else if (clip != null) ...<Widget>[
-            // Separate audio also lives here: the whole clip's
-            // sound lifts onto an A-track (the A1 segment
-            // branch above separates just one segment).
-            IconButton(
-              icon: const Icon(Icons.call_split, size: 18),
-              tooltip: 'Separate audio',
-              onPressed: _separateAudio,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(
-                minWidth: 34,
-                minHeight: 34,
-              ),
-              visualDensity: VisualDensity.compact,
-            ),
-            _DeleteIconButton(onPressed: _deleteSelectedClip),
-            const SizedBox(width: 4),
-            _HistoryButton(
-              icon: clip.muted ? Icons.volume_off : Icons.volume_up,
-              tooltip: clip.muted ? 'Unmute part' : 'Mute part',
-              onPressed: _toggleSelectedClipMuted,
+            const Icon(
+              Icons.chevron_right,
+              size: 14,
+              color: VydraColors.textTertiary,
             ),
           ],
-          if (_hasCuts)
-            TextButton(
-              onPressed: _resetClips,
-              child: const Text('Reset'),
+        ),
+      ),
+    );
+  }
+
+  /// A categorised sub-dock card in the mockup's style: glass
+  /// surface, tiny gold caps header, real shortcuts inside.
+  Widget _dockCard(String title, List<Widget> children) {
+    return Container(
+      width: 218,
+      margin: const EdgeInsets.only(right: 10),
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+      decoration: BoxDecoration(
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.6,
+              color: VydraColors.accent,
             ),
+          ),
+          const SizedBox(height: 6),
+          ...children,
         ],
       ),
     );
   }
 
-  /// The timeline block's transport header: one slim row directly
-  /// above the lanes, spanning the block's full width (over the
-  /// lane-header column too) — play/pause, the live timecode, and
-  /// on the right the undo/redo pair. (Mute is NOT here: every
-  /// audio lane carries its own, on its header chip.) Playback
-  /// controls live WITH the timeline because this is an editing
-  /// tool, not a player: nothing overlays the picture, and there
-  /// is no seek slider here — scrubbing happens on the lanes
-  /// themselves.
-  ///
-  /// The timecode runs on the EDIT's clock on the source preview:
-  /// the position is the kept time elapsed at the playhead (whole
-  /// clips before it plus its place in the current clip) and the
-  /// total is the edit's duration, so the pair always agrees with
-  /// the lanes' scale. On the export preview it is the player's
-  /// own position and duration — the file IS the edit, so its raw
-  /// values are already edit time.
-  Widget _buildTransportHeader() {
-    final VideoPlayerController controller = _controller!;
-    return SizedBox(
-      height: 36,
-      child: ValueListenableBuilder<VideoPlayerValue>(
-        valueListenable: controller,
-        builder: (
-          BuildContext context,
-          VideoPlayerValue value,
-          Widget? child,
-        ) {
-          final bool editClock = !_previewingExport && _clips.isNotEmpty;
-          final int positionMs = editClock
-              ? _editPositionMs(value.position.inMilliseconds)
-              : value.position.inMilliseconds;
-          final int totalMs = editClock
-              ? _editDurationMs
-              : value.duration.inMilliseconds;
-          return Row(
+  /// One visual mini-tile in the Adjust card: a small glass
+  /// square carrying an iconic glyph (drawn, never fake data)
+  /// over its label.
+  Widget _dockMiniTile(String label, Widget glyph, VoidCallback onTap) {
+    return Expanded(
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        borderRadius: BorderRadius.circular(10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              height: 40,
+              decoration: BoxDecoration(
+                color: VydraColors.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: VydraColors.border),
+              ),
+              child: Center(child: glyph),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 8.5,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The quick dock (VYDRA STUDIO): a slim shortcut row under
+  /// the timeline plus the categorised sub-dock cards. Shown
+  /// only in the Edit tab's no-panel state (a panel opening
+  /// replaces it, per the panel rules). The sub-dock is a
+  /// horizontally swipeable card row — three stacked cards
+  /// would overflow real phone heights; swiping keeps every
+  /// card full-size. Every shortcut opens the real panel or
+  /// runs the real action it names; Pass features keep their
+  /// 💎 and their gating inside their own panels.
+  Widget _buildQuickDock() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              IconButton(
-                icon: Icon(
-                  value.isPlaying ? Icons.pause : Icons.play_arrow,
-                  size: 20,
-                  color: VydraColors.textPrimary,
-                ),
-                tooltip: value.isPlaying ? 'Pause' : 'Play',
-                onPressed: _togglePlay,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(
-                  minWidth: 36,
-                  minHeight: 36,
-                ),
-                visualDensity: VisualDensity.compact,
+              _dockItem(Icons.cut, 'Cut', _toggleTrim),
+              _dockItem(Icons.content_cut, 'Split', _splitAtPlayhead),
+              _dockItem(Icons.speed, 'Speed', _toggleSpeedPanel),
+              _dockItem(
+                Icons.blur_on,
+                'Motion Blur',
+                () => _dockGo(1, () => _toggleColorPanel('motion')),
               ),
-              const SizedBox(width: 4),
-              Text.rich(
-                TextSpan(
-                  children: <TextSpan>[
-                    TextSpan(
-                      text: _formatDuration(
-                        Duration(milliseconds: positionMs),
-                      ),
-                    ),
-                    const TextSpan(
-                      text: ' / ',
-                      style: TextStyle(color: VydraColors.textSecondary),
-                    ),
-                    TextSpan(
-                      text: _formatDuration(
-                        Duration(milliseconds: totalMs),
-                      ),
-                      style: const TextStyle(
-                        color: VydraColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: VydraColors.textPrimary,
-                  fontFeatures: <FontFeature>[
-                    FontFeature.tabularFigures(),
-                  ],
-                ),
+              _dockItem(
+                Icons.gps_fixed,
+                'Tracking',
+                () => _dockGo(2, () => _toggleFxPanel('track')),
               ),
-              const Spacer(),
-              // Timeline zoom (Phase 5): − / scale / + for the
-              // lanes below; a two-finger pinch on the lanes
-              // does the same, anchored at the pinch.
-              _HistoryButton(
-                icon: Icons.remove,
-                tooltip: 'Zoom timeline out',
-                onPressed:
-                    totalMs > 0 ? () => _zoomTimelineBy(1 / 1.5) : null,
+              _dockItem(
+                Icons.graphic_eq,
+                'Beat Grid',
+                () => _dockGo(3, () => _toggleAudioPanel('grid')),
               ),
-              const SizedBox(width: 2),
-              // The zoom scale as a small text chip (Premium
-              // Feel slimming): tapping it fits the whole edit.
-              GestureDetector(
-                onTap: _timelinePps == null ? null : _resetTimelineZoom,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    gradient: VydraColors.glassSheen,
-                    color: VydraColors.glassSurface,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: VydraColors.border),
-                  ),
-                  child: Text(
-                    _timelinePps == null
-                        ? 'Fit'
-                        : '${_timelinePps!.toStringAsFixed(0)} px/s',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      color: _timelinePps == null
-                          ? VydraColors.textTertiary
-                          : VydraColors.silver,
-                    ),
-                  ),
-                ),
+              _dockItem(
+                Icons.show_chart,
+                'Envelope',
+                () => _dockGo(3, () => _toggleAudioPanel('envelope')),
+                pass: true,
               ),
-              const SizedBox(width: 2),
-              _HistoryButton(
-                icon: Icons.add,
-                tooltip: 'Zoom timeline in',
-                onPressed:
-                    totalMs > 0 ? () => _zoomTimelineBy(1.5) : null,
-              ),
-              const SizedBox(width: 6),
-              // THE undo/redo pair — its one home (Premium Feel
-              // dedupe): always visible here in the transport
-              // header, so it also serves right after a delete,
-              // when the selection row may have closed.
-              _HistoryButton(
-                icon: Icons.undo,
-                tooltip: 'Undo',
-                onPressed: _undoStack.isEmpty ? null : _undo,
-              ),
-              const SizedBox(width: 4),
-              _HistoryButton(
-                icon: Icons.redo,
-                tooltip: 'Redo',
-                onPressed: _redoStack.isEmpty ? null : _redo,
+              _dockItem(
+                Icons.volume_up,
+                'Sound',
+                () => _dockGo(3, () => _toggleAudioPanel('tools')),
               ),
             ],
-          );
-        },
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 158,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: <Widget>[
+                _dockCard(
+                  'ADJUST',
+                  <Widget>[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        _dockMiniTile(
+                          'Curves',
+                          CustomPaint(
+                            size: const Size(30, 24),
+                            painter: _MiniCurvePainter(),
+                          ),
+                          () => _dockGo(1, () => _openGradePanelAt('tools')),
+                        ),
+                        const SizedBox(width: 8),
+                        _dockMiniTile(
+                          'Scopes',
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: <Widget>[
+                              for (final double h in <double>[8, 15, 11, 19, 13])
+                                Container(
+                                  width: 3,
+                                  height: h,
+                                  margin:
+                                      const EdgeInsets.symmetric(horizontal: 1),
+                                  color: VydraColors.accent,
+                                ),
+                            ],
+                          ),
+                          () => _dockGo(1, () => _toggleColorPanel('scopes')),
+                        ),
+                        const SizedBox(width: 8),
+                        _dockMiniTile(
+                          'HSL',
+                          Container(
+                            width: 30,
+                            height: 14,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(3),
+                              gradient: const LinearGradient(
+                                colors: <Color>[
+                                  Color(0xFFE74C3C),
+                                  Color(0xFFF1C40F),
+                                  Color(0xFF2ECC71),
+                                  Color(0xFF3498DB),
+                                  Color(0xFF9B59B6),
+                                ],
+                              ),
+                            ),
+                          ),
+                          () => _dockGo(1, () => _openGradePanelAt('tools')),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    _dockRow(
+                      Icons.tune,
+                      'Grade tools',
+                      () => _dockGo(1, () => _openGradePanelAt('tools')),
+                    ),
+                    _dockRow(
+                      Icons.blur_circular,
+                      'Mask blur',
+                      () => _dockGo(1, () => _toggleColorPanel('mask')),
+                    ),
+                  ],
+                ),
+                _dockCard(
+                  'FX & BEAT',
+                  <Widget>[
+                    _dockRow(
+                      Icons.auto_fix_high,
+                      'FX overlays',
+                      () => _dockGo(2, () => _toggleFxPanel('overlays')),
+                    ),
+                    _dockRow(
+                      Icons.view_in_ar,
+                      '3D Track',
+                      () => _dockGo(2, () => _toggleFxPanel('track')),
+                    ),
+                    _dockRow(
+                      Icons.brush,
+                      'Brush Tracker',
+                      () => _onTabSelected(4),
+                    ),
+                    _dockRow(
+                      Icons.music_note,
+                      'Beat Pump',
+                      () => _dockGo(3, () => _toggleAudioPanel('pump')),
+                      pass: true,
+                    ),
+                    _dockRow(
+                      Icons.album,
+                      'DJ Blend',
+                      () => _dockGo(3, () => _toggleAudioPanel('blend')),
+                      pass: true,
+                    ),
+                    _dockRow(
+                      Icons.record_voice_over,
+                      'Voice Enhance',
+                      () => _dockGo(3, () => _toggleAudioPanel('voice')),
+                    ),
+                  ],
+                ),
+                _dockCard(
+                  'AI SESSION',
+                  <Widget>[
+                    _dockRow(
+                      Icons.chat_bubble_outline,
+                      'Describe your edit',
+                      () => _dockGo(4, () => _toggleAiPanel('session')),
+                      pass: true,
+                    ),
+                    _dockRow(
+                      Icons.copy_all_outlined,
+                      'Match This Edit',
+                      () => _dockGo(4, () => _toggleAiPanel('match')),
+                      pass: true,
+                    ),
+                    _dockRow(
+                      Icons.key,
+                      'Connect API key',
+                      () => _dockGo(4, () => _toggleAiPanel('connect')),
+                    ),
+                    _dockRow(
+                      Icons.image_search,
+                      'Best Thumbnail',
+                      () => _dockGo(4, () => _toggleAiPanel('thumb')),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
+    );
+  }
+  /// Seeks to the previous / next clip boundary on the edit
+  /// clock (the transport's skip buttons). Boundaries are the
+  /// clip start offsets plus 0 and the total duration; a small
+  /// dead zone keeps "previous" from sticking on the boundary
+  /// the playhead just crossed.
+  void _seekToBoundary(bool next, int positionMs) {
+    if (_clips.isEmpty) return;
+    final List<int> bounds = <int>[
+      0,
+      for (int i = 0; i < _clips.length; i++) _clipStartOffset(i),
+      _editDurationMs,
+    ]..sort();
+    int? target;
+    if (next) {
+      for (final int b in bounds) {
+        if (b > positionMs + 30) {
+          target = b;
+          break;
+        }
+      }
+      target ??= _editDurationMs;
+    } else {
+      for (final int b in bounds.reversed) {
+        if (b < positionMs - 300) {
+          target = b;
+          break;
+        }
+      }
+      if (target == null) {
+        // Within the first 300 ms of a clip: its own start.
+        for (final int b in bounds.reversed) {
+          if (b <= positionMs) {
+            target = b;
+            break;
+          }
+        }
+      }
+      target ??= 0;
+    }
+    _seekToEditMs(target);
+  }
+
+  /// One aspect chip in the transport (9:16 / 16:9 / 1:1),
+  /// wired to the project's export preset — the same value
+  /// the Export card's preset picker writes. Tapping the
+  /// active chip returns the preset to Source.
+  Widget _aspectChip(String id, String label) {
+    final bool active = widget.project.exportPreset == id;
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        setState(() {
+          widget.project.exportPreset = active ? 'source' : id;
+        });
+        widget.store.update(widget.project);
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          gradient: active ? VydraColors.silverGradient : null,
+          color: active ? null : VydraColors.glassSurface,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: active ? Colors.transparent : VydraColors.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            color: active ? const Color(0xFF1A1409) : VydraColors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The VYDRA STUDIO transport (design phase): two slim gold
+  /// rows docked in the timeline block. Row 1: play, previous /
+  /// next clip boundary, the timeline zoom group, and THE
+  /// undo/redo pair at right (its one home). Row 2: the rotary
+  /// SPEED dial as hero control (0.25x – 4x, drag vertically,
+  /// double-tap resets to 1x; it sets the selected / current
+  /// clip's speed through the same [_applySpeed] the Speed
+  /// panel uses) and the aspect chips wired to the export
+  /// preset. No seek slider — the lanes seek, tapping the
+  /// stage toggles play, and the timecode lives in the stage
+  /// meta row under the preview.
+  Widget _buildTransportHeader() {
+    final VideoPlayerController controller = _controller!;
+    return ValueListenableBuilder<VideoPlayerValue>(
+      valueListenable: controller,
+      builder: (
+        BuildContext context,
+        VideoPlayerValue value,
+        Widget? child,
+      ) {
+        final bool editClock = !_previewingExport && _clips.isNotEmpty;
+        final int positionMs = editClock
+            ? _editPositionMs(value.position.inMilliseconds)
+            : value.position.inMilliseconds;
+        final int totalMs = editClock
+            ? _editDurationMs
+            : value.duration.inMilliseconds;
+        final int speedTarget = _speedTargetIndex;
+        final double dialSpeed =
+            speedTarget >= 0 && speedTarget < _clips.length
+                ? _clips[speedTarget].speed
+                : 1.0;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SizedBox(
+              height: 36,
+              child: Row(
+                children: <Widget>[
+                  IconButton(
+                    icon: Icon(
+                      value.isPlaying ? Icons.pause : Icons.play_arrow,
+                      size: 20,
+                      color: VydraColors.accent,
+                    ),
+                    tooltip: value.isPlaying ? 'Pause' : 'Play',
+                    onPressed: _togglePlay,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 36,
+                      minHeight: 36,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  _HistoryButton(
+                    icon: Icons.skip_previous,
+                    tooltip: 'Previous clip',
+                    onPressed: editClock
+                        ? () => _seekToBoundary(false, positionMs)
+                        : null,
+                  ),
+                  const SizedBox(width: 2),
+                  _HistoryButton(
+                    icon: Icons.skip_next,
+                    tooltip: 'Next clip',
+                    onPressed: editClock
+                        ? () => _seekToBoundary(true, positionMs)
+                        : null,
+                  ),
+                  const SizedBox(width: 6),
+                  // Timeline zoom: − / scale / + for the lanes
+                  // below; a two-finger pinch on the lanes does
+                  // the same, anchored at the pinch.
+                  _HistoryButton(
+                    icon: Icons.remove,
+                    tooltip: 'Zoom timeline out',
+                    onPressed:
+                        totalMs > 0 ? () => _zoomTimelineBy(1 / 1.5) : null,
+                  ),
+                  const SizedBox(width: 2),
+                  GestureDetector(
+                    onTap: _timelinePps == null ? null : _resetTimelineZoom,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        gradient: VydraColors.glassSheen,
+                        color: VydraColors.glassSurface,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: VydraColors.border),
+                      ),
+                      child: Text(
+                        _timelinePps == null
+                            ? 'Fit'
+                            : '${_timelinePps!.toStringAsFixed(0)} px/s',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: _timelinePps == null
+                              ? VydraColors.textTertiary
+                              : VydraColors.silver,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  _HistoryButton(
+                    icon: Icons.add,
+                    tooltip: 'Zoom timeline in',
+                    onPressed:
+                        totalMs > 0 ? () => _zoomTimelineBy(1.5) : null,
+                  ),
+                  const Spacer(),
+                  // THE undo/redo pair — its one home (Premium
+                  // Feel dedupe): always visible here in the
+                  // transport header, so it also serves right
+                  // after a delete, when the selection row may
+                  // have closed.
+                  _HistoryButton(
+                    icon: Icons.undo,
+                    tooltip: 'Undo',
+                    onPressed: _undoStack.isEmpty ? null : _undo,
+                  ),
+                  const SizedBox(width: 4),
+                  _HistoryButton(
+                    icon: Icons.redo,
+                    tooltip: 'Redo',
+                    onPressed: _redoStack.isEmpty ? null : _redo,
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(
+              height: 50,
+              child: Row(
+                children: <Widget>[
+                  const SizedBox(width: 2),
+                  _SpeedDial(
+                    speed: dialSpeed,
+                    enabled: _clips.isNotEmpty && !_previewingExport,
+                    onApply: _applySpeed,
+                  ),
+                  const Spacer(),
+                  _aspectChip('reels', '9:16'),
+                  const SizedBox(width: 6),
+                  _aspectChip('youtube', '16:9'),
+                  const SizedBox(width: 6),
+                  _aspectChip('square', '1:1'),
+                  const SizedBox(width: 2),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -16788,8 +17533,9 @@ class _EditorScreenState extends State<EditorScreen> {
               (selectedClip != null ||
                   selectedOverlay != null ||
                   _validA1Sel != null ||
+                  _selectedTextId != null ||
                   _partsMode))
-            _buildSegmentActionRow(),
+            _buildFloatingClipBar(),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final double laneWidth =
@@ -16864,6 +17610,18 @@ class _EditorScreenState extends State<EditorScreen> {
                 onLongPress: null,
                 onHeaderTap: null,
               ));
+              if (!_previewingExport)
+                lanes.add((
+                  label: 'Text',
+                  height: 30,
+                  muted: false,
+                  muteControl: false,
+                  track: _buildTextTrack(contentWidth, totalMs),
+                  onTap: _onTextLaneTap,
+                  onTapUp: _onTextLaneTapUp,
+                  onLongPress: null,
+                  onHeaderTap: null,
+                ));
               lanes.add((
                 label: 'A1',
                 height: laneHeight,
@@ -17693,16 +18451,184 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The source span [clip]'s A1 peaks are decoded from: the
+  /// raw source file at its kept range, or — when the clip's
+  /// effective source is a derived render (reversed / pre-
+  /// rendered / audio-rendered) — that file's own full span,
+  /// since a render file holds exactly the clip's kept range.
+  ({String path, int startMs, int endMs, bool reversed}) _a1PeaksSpan(
+    EditClip clip,
+  ) {
+    final String effective = clip.effectiveSourcePath;
+    if (effective == clip.sourcePath) {
+      return (
+        path: effective,
+        startMs: clip.startMs,
+        endMs: clip.startMs + clip.durationMs,
+        reversed: false,
+      );
+    }
+    return (
+      path: effective,
+      startMs: 0,
+      endMs: clip.durationMs,
+      reversed: clip.reversedPath != null && effective == clip.reversedPath,
+    );
+  }
+
+  String _a1PeaksKey(EditClip clip) {
+    final ({String path, int startMs, int endMs, bool reversed}) span =
+        _a1PeaksSpan(clip);
+    return '${span.path}|${span.startMs}|${span.endMs}';
+  }
+
+  /// Lazily fetches [clip]'s A1 peaks (240 buckets, the Audio
+  /// Editor's density) and caches them; failures cache an
+  /// empty list so the span keeps its fallback styling without
+  /// retrying on every build.
+  void _ensureA1Peaks(EditClip clip) {
+    final String key = _a1PeaksKey(clip);
+    if (_a1Peaks.containsKey(key) || _a1PeaksInFlight.contains(key)) {
+      return;
+    }
+    _a1PeaksInFlight.add(key);
+    final ({String path, int startMs, int endMs, bool reversed}) span =
+        _a1PeaksSpan(clip);
+    computePeaksNative(
+      sourcePath: span.path,
+      startMs: span.startMs,
+      endMs: span.endMs,
+      buckets: 240,
+    ).then((List<double> peaks) {
+      _a1PeaksInFlight.remove(key);
+      if (!mounted) return;
+      setState(() {
+        // A reversed clip's render plays its span backwards:
+        // flip the buckets so bar order matches the picture.
+        _a1Peaks[key] =
+            span.reversed ? peaks.reversed.toList() : peaks;
+      });
+    }).catchError((Object _) {
+      _a1PeaksInFlight.remove(key);
+      if (!mounted) return;
+      setState(() {
+        _a1Peaks[key] = const <double>[];
+      });
+    });
+  }
+
+  /// One clip's span of A1 bars: real peak heights when the
+  /// span's peaks are cached, the hashed styling otherwise.
+  Widget _a1ClipBars(int clipIndex, double clipWidth, {bool muted = false}) {
+    final EditClip clip = _clips[clipIndex];
+    _ensureA1Peaks(clip);
+    final List<double>? peaks = _a1Peaks[_a1PeaksKey(clip)];
+    final int barCount = (clipWidth / 4).floor();
+    if (barCount <= 0) return const SizedBox.shrink();
+    final Color barColor =
+        muted ? const Color(0xFF55486E) : const Color(0xFF9A7BD0);
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        for (int j = 0; j < barCount; j++)
+          Container(
+            width: 2,
+            height: (peaks != null && peaks.isNotEmpty)
+                ? 2.0 +
+                    (peaks[(j * peaks.length ~/ barCount)
+                                .clamp(0, peaks.length - 1)]
+                            .clamp(0.0, 1.0) *
+                        26.0)
+                : _waveBarHeight(j + clipIndex * 131),
+            color: barColor,
+          ),
+      ],
+    );
+  }
+
+  /// The Text lane's track (VYDRA STUDIO): the project's text
+  /// items as violet blocks on the edit clock, labelled with
+  /// their words; the selected text wears a gold frame. An
+  /// empty lane carries a plain hint — it is a hint, not data.
+  Widget _buildTextTrack(double width, int totalMs) {
+    double xFor(int ms) => totalMs > 0
+        ? (ms / totalMs * width).clamp(0.0, width).toDouble()
+        : 0.0;
+    return Container(
+      height: 30,
+      decoration: BoxDecoration(
+        color: const Color(0xFF1B1530),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: Stack(
+          children: <Widget>[
+            if (_texts.isEmpty)
+              const Center(
+                child: Text(
+                  'Text items appear here',
+                  style: TextStyle(
+                    fontSize: 9,
+                    color: VydraColors.textTertiary,
+                  ),
+                ),
+              ),
+            if (totalMs > 0)
+              for (final TextItem t in _texts)
+                Positioned(
+                  left: xFor(t.startMs),
+                  width: math.max(xFor(t.endMs) - xFor(t.startMs), 24.0),
+                  top: 4,
+                  bottom: 4,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF4A3F78),
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(
+                        color: t.id == _selectedTextId
+                            ? VydraColors.accent
+                            : const Color(0xFF8E7CC3),
+                        width: t.id == _selectedTextId ? 1.4 : 0.8,
+                      ),
+                    ),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        t.text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 9,
+                          color: Color(0xFFF2EDFF),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// The A1 audio lane's track: the V1 clips' own audio, linked
   /// to V1 — same clips, same joins (marked with a darker line at
   /// every clip boundary). A muted CLIP's span is shaded with a
   /// speaker-off glyph (per-part mute); [muted] here is A1's
   /// track-level mute, which dims every bar.
   ///
-  /// HONESTY NOTE: the plugin exposes no audio samples, so this
-  /// waveform is decorative styling only — bar heights are a
-  /// deterministic hash of the bar index (the same shape on every
-  /// build), NOT the clips' real audio levels.
+  /// WAVEFORM: real peaks (VYDRA STUDIO stretch, shipped).
+  /// Each clip's span draws the native decoder's per-bucket
+  /// peak levels for the clip's effective source — the same
+  /// computePeaks route the Audio Editor uses — fetched lazily
+  /// and cached per source span ([_ensureA1Peaks]). A span
+  /// whose peaks have not arrived yet, or whose source cannot
+  /// be decoded, draws the older hashed bar styling as a
+  /// silent fallback, so the lane never blocks on the decoder.
   Widget _buildAudioTrack(
     double width,
     int totalMs, {
@@ -17710,7 +18636,6 @@ class _EditorScreenState extends State<EditorScreen> {
   }) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
-    final int barCount = (width / 4).floor();
     return Container(
       height: 34,
       decoration: BoxDecoration(
@@ -17722,28 +18647,51 @@ class _EditorScreenState extends State<EditorScreen> {
         borderRadius: BorderRadius.circular(6),
         child: Stack(
           children: <Widget>[
-            // The faux waveform (see the honesty note above): a
-            // row of bars whose heights are hashed from the bar
-            // index.
-            Positioned.fill(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: <Widget>[
-                  for (int i = 0; i < barCount; i++)
-                    Container(
-                      width: 2,
-                      height: _waveBarHeight(i),
-                      // Muted projects draw the waveform dimmed —
-                      // the lane is decoration, but its state is
-                      // honest.
-                      color: muted
-                          ? const Color(0xFF55486E)
-                          : const Color(0xFF9A7BD0),
-                    ),
-                ],
+            // Export preview (or an empty edit): the lane does
+            // not map to _clips spans, so it keeps the plain
+            // hashed styling fill.
+            if (_previewingExport || _clips.isEmpty)
+              Positioned.fill(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    for (int i = 0; i < (width / 4).floor(); i++)
+                      Container(
+                        width: 2,
+                        height: _waveBarHeight(i),
+                        color: muted
+                            ? const Color(0xFF55486E)
+                            : const Color(0xFF9A7BD0),
+                      ),
+                  ],
+                ),
               ),
-            ),
+            // The waveform bars, one span per V1 clip: real
+            // peak heights once the span's peaks are cached,
+            // the hashed styling until then (see the note
+            // above _buildAudioTrack).
+            if (totalMs > 0)
+              for (int i = 0; i < _clips.length; i++)
+                Positioned(
+                  left: xFor(_clipStartOffset(i) / totalMs),
+                  width: xFor(
+                        (_clipStartOffset(i) + _clips[i].editDurationMs) /
+                            totalMs,
+                      ) -
+                      xFor(_clipStartOffset(i) / totalMs),
+                  top: 0,
+                  bottom: 0,
+                  child: _a1ClipBars(
+                    i,
+                    xFor(
+                          (_clipStartOffset(i) + _clips[i].editDurationMs) /
+                              totalMs,
+                        ) -
+                        xFor(_clipStartOffset(i) / totalMs),
+                    muted: muted,
+                  ),
+                ),
             // Per-part mute: a muted clip's span on A1 draws
             // dimmed under a translucent shade, with a tiny
             // speaker-off glyph at its start. (The track-level
@@ -18097,7 +19045,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ),
-          SizedBox(height: reserveNavSpace ? 96 : 6),
+          SizedBox(height: reserveNavSpace ? 104 : 6),
         ],
       ),
     );
@@ -21706,43 +22654,94 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The editor header: large project name with the import status
   /// line under it, and the settings gear at the top-right.
+  /// The editor header (VYDRA STUDIO round, from Sheroz's
+  /// mockup): back chevron + the open studio's name in small
+  /// caps at the left; the serif VYDRA STUDIO wordmark
+  /// centred, with the REAL AI connection status under it —
+  /// the live provider's name when one is connected, "Not
+  /// connected" otherwise, never a faked status; at the
+  /// right, the gold-filled Export & License / VYDRA Pass
+  /// pill (it selects the Export tab, exactly as the old
+  /// Export pill did) and the settings gear. The project
+  /// name moved down to the stage (see _buildStageNameRow),
+  /// and the import state rides the stage meta row.
   Widget _buildEditorHeader() {
+    final AiProvider? provider = _aiProvider;
+    final bool connected = provider != null;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 8, 2),
+      padding: const EdgeInsets.fromLTRB(2, 8, 6, 2),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
+          IconButton(
+            icon: const Icon(
+              Icons.arrow_back_ios_new,
+              size: 17,
+              color: VydraColors.textPrimary,
+            ),
+            tooltip: 'Back',
+            onPressed: () => Navigator.of(context).pop(),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+          ),
+          SizedBox(
+            width: 56,
+            child: Text(
+              widget.project.isPhoto ? 'PHOTO\nEDITOR' : 'VIDEO\nEDITOR',
+              style: const TextStyle(
+                fontSize: 8.5,
+                height: 1.3,
+                letterSpacing: 1.5,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
           Expanded(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Text(
-                  widget.project.name,
+                const Text(
+                  'VYDRA STUDIO',
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 22,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontFamily: 'Playfair Display',
+                    fontSize: 18,
                     fontWeight: FontWeight.w700,
+                    letterSpacing: 2.2,
                     color: VydraColors.textPrimary,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 2),
                 Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     Container(
-                      width: 7,
-                      height: 7,
+                      width: 6,
+                      height: 6,
                       decoration: BoxDecoration(
-                        color: _importStateColor,
                         shape: BoxShape.circle,
+                        color: connected
+                            ? const Color(0xFF58D68A)
+                            : VydraColors.textTertiary,
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      _importStateLabel,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: VydraColors.textSecondary,
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        connected
+                            ? 'Connected · ${provider.displayName}'
+                            : 'Not connected',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w500,
+                          color: connected
+                              ? const Color(0xFF58D68A)
+                              : VydraColors.textTertiary,
+                        ),
                       ),
                     ),
                   ],
@@ -21750,45 +22749,301 @@ class _EditorScreenState extends State<EditorScreen> {
               ],
             ),
           ),
-          // Export as a filled gold pill (Premium Feel round):
-          // the primary action wears the metal in the header.
-          // It just selects the Export tab — the strip-hide
-          // rule and the export card there are unchanged.
-          if (!_photoMode) ...<Widget>[
-            GestureDetector(
-              onTap: () => _onTabSelected(5),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  gradient: VydraColors.silverGradient,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: const Text(
-                  'Export',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF09090B),
+          GestureDetector(
+            onTap: () => _onTabSelected(5),
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 11,
+                vertical: 6,
+              ),
+              decoration: BoxDecoration(
+                gradient: VydraColors.silverGradient,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    'Export & License',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      height: 1.15,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF09090B),
+                    ),
                   ),
-                ),
+                  Text(
+                    'VYDRA Pass 💎',
+                    style: TextStyle(
+                      fontSize: 9,
+                      height: 1.15,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF09090B),
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 4),
-          ],
+          ),
           IconButton(
             icon: const Icon(
               Icons.settings_outlined,
+              size: 21,
               color: VydraColors.textSecondary,
             ),
             tooltip: 'Settings',
             onPressed: _openSettings,
+            visualDensity: VisualDensity.compact,
           ),
         ],
       ),
     );
+  }
+
+  /// The stage's name row (VYDRA STUDIO round): the project
+  /// name centred above the preview, in the mockup's small
+  /// letter-spaced caps.
+  Widget _buildStageNameRow() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+      child: Text(
+        widget.project.name.toUpperCase(),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        style: const TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 1.8,
+          color: VydraColors.textSecondary,
+        ),
+      ),
+    );
+  }
+
+  /// The stage's meta row (VYDRA STUDIO round): directly
+  /// under the preview — the full timecode pair centred (the
+  /// mockup's "00:09 / 00:14"), and at the right the current
+  /// source's file name with the export frame's aspect icon.
+  /// Without a live controller (empty project, photo mode)
+  /// it carries the import state instead — real information
+  /// either way, nothing decorative.
+  Widget _buildStageMetaRow() {
+    final VideoPlayerController? controller = _controller;
+    if (controller == null || !_videoReady || _photoMode) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 5, 16, 0),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: _importStateColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              _importStateLabel,
+              style: const TextStyle(
+                fontSize: 11,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    final String fileName = _clips.isEmpty
+        ? ''
+        : _clips[_currentClipIndex]
+            .sourcePath
+            .split('/')
+            .last;
+    final String preset = widget.project.exportPreset;
+    final ({int width, int height})? frame = _presetFrames[preset];
+    final IconData aspectIcon = frame == null
+        ? Icons.crop_free
+        : (frame.width > frame.height
+            ? Icons.crop_landscape
+            : frame.width < frame.height
+                ? Icons.crop_portrait
+                : Icons.crop_square);
+    final String aspectLabel = switch (preset) {
+      'reels' => '9:16',
+      'youtube' => '16:9',
+      'square' => '1:1',
+      _ => 'Source',
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 5, 16, 0),
+      child: Stack(
+        alignment: Alignment.center,
+        children: <Widget>[
+          ValueListenableBuilder<VideoPlayerValue>(
+            valueListenable: controller,
+            builder: (
+              BuildContext context,
+              VideoPlayerValue value,
+              Widget? child,
+            ) {
+              final bool editClock =
+                  !_previewingExport && _clips.isNotEmpty;
+              final int positionMs = editClock
+                  ? _editPositionMs(value.position.inMilliseconds)
+                  : value.position.inMilliseconds;
+              final int totalMs = editClock
+                  ? _editDurationMs
+                  : value.duration.inMilliseconds;
+              return Text(
+                '${_formatDuration(Duration(milliseconds: positionMs))}'
+                ' / '
+                '${_formatDuration(Duration(milliseconds: totalMs))}',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.silver,
+                  fontFeatures: <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              );
+            },
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 90),
+                  child: Text(
+                    fileName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10,
+                      color: VydraColors.textTertiary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(aspectIcon, size: 13, color: VydraColors.silver),
+                const SizedBox(width: 2),
+                Text(
+                  aspectLabel,
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textTertiary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The studio switcher (VYDRA STUDIO round): the mockup's
+  /// segmented VIDEO / PHOTO / AUDIO / AI STUDIO row. Real
+  /// navigation only: VIDEO / PHOTO / AUDIO leave this
+  /// editor for that studio's project list (the shell lands
+  /// on the Projects view filtered to the kind); AI STUDIO
+  /// jumps to this editor's AI Studio tab. Leaving loses
+  /// nothing — every edit in this app persists as it is
+  /// made, the app's existing leave behaviour (the back
+  /// chevron pops the same way). In a photo project the AI
+  /// segment explains itself instead of jumping: the AI
+  /// Studio lives in the video editor.
+  Widget _buildStudioSwitcher() {
+    final String current = _photoMode ? 'photo' : 'video';
+    Widget segment(String id, IconData icon, String label) {
+      final bool active =
+          id == current || (id == 'ai' && !_photoMode && _tab == 4);
+      return Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _switchStudio(id),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            decoration: BoxDecoration(
+              color:
+                  active ? VydraColors.glassSelected : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Icon(
+                  icon,
+                  size: 15,
+                  color: active
+                      ? VydraColors.accent
+                      : VydraColors.textSecondary,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    letterSpacing: 1.1,
+                    fontWeight:
+                        active ? FontWeight.w700 : FontWeight.w500,
+                    color: active
+                        ? VydraColors.textPrimary
+                        : VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          gradient: VydraColors.glassSheen,
+          color: VydraColors.glassSurface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: Row(
+          children: <Widget>[
+            segment('video', Icons.movie_outlined, 'VIDEO'),
+            segment('photo', Icons.image_outlined, 'PHOTO'),
+            segment('audio', Icons.audiotrack, 'AUDIO'),
+            segment('ai', Icons.smart_toy_outlined, 'AI STUDIO'),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _switchStudio(String id) {
+    if (id == 'ai') {
+      if (_photoMode) {
+        _showSnack(
+          context,
+          'AI Studio is part of the Video Editor — it lives on '
+          'video projects',
+        );
+        return;
+      }
+      _onTabSelected(4);
+      return;
+    }
+    final String current = _photoMode ? 'photo' : 'video';
+    if (id == current) return;
+    HapticFeedback.selectionClick();
+    _controller?.pause();
+    Navigator.of(context).pop('studio:$id');
   }
 
   /// The preview frame dressing (Premium Feel round, from the
@@ -23722,6 +24977,179 @@ class _WheelPainter extends CustomPainter {
 /// Drag vertically to turn it (up = more), double-tap resets.
 /// The value itself lives in GradeSettings; the dial only
 /// renders and reports, like the wheels.
+/// The transport's rotary SPEED dial (VYDRA STUDIO design):
+/// a 44 px gold-ring dial on a log scale from 0.25x to 4x.
+/// Drag vertically to sweep (the centre label follows the
+/// drag), release to apply through the same speed path the
+/// Speed panel uses, double-tap to return to 1x. Beside it,
+/// the range caption from the mockup ("0.25x – 4x").
+class _SpeedDial extends StatefulWidget {
+  const _SpeedDial({
+    required this.speed,
+    required this.enabled,
+    required this.onApply,
+  });
+
+  final double speed;
+  final bool enabled;
+  final ValueChanged<double> onApply;
+
+  @override
+  State<_SpeedDial> createState() => _SpeedDialState();
+}
+
+class _SpeedDialState extends State<_SpeedDial> {
+  double? _dragSpeed;
+
+  static double _tOf(double s) =>
+      (math.log(s) - math.log(0.25)) / (math.log(4) - math.log(0.25));
+
+  static double _speedOf(double t) => math.exp(
+        math.log(0.25) + t.clamp(0.0, 1.0) * (math.log(4) - math.log(0.25)),
+      );
+
+  static String _label(double s) {
+    if ((s - s.roundToDouble()).abs() < 0.005) return '${s.round()}×';
+    return '${s.toStringAsFixed(2)}×';
+  }
+
+  double get _shown => _dragSpeed ?? widget.speed;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget dial = GestureDetector(
+      onVerticalDragStart: widget.enabled
+          ? (_) => setState(() => _dragSpeed = widget.speed)
+          : null,
+      onVerticalDragUpdate: widget.enabled
+          ? (DragUpdateDetails d) {
+              final double t = _tOf(_dragSpeed ?? widget.speed) -
+                  d.delta.dy * 0.005;
+              setState(() => _dragSpeed = _speedOf(t));
+            }
+          : null,
+      onVerticalDragEnd: widget.enabled
+          ? (_) {
+              final double? s = _dragSpeed;
+              setState(() => _dragSpeed = null);
+              if (s != null) {
+                // Snap home to exactly 1x when close — the
+                // neutral rate should be easy to land on.
+                widget.onApply((s - 1.0).abs() < 0.04 ? 1.0 : s);
+              }
+            }
+          : null,
+      onDoubleTap: widget.enabled ? () => widget.onApply(1.0) : null,
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: CustomPaint(
+          painter: _DialPainter(fraction: _tOf(_shown)),
+          child: Center(
+            child: Text(
+              _label(_shown),
+              style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: VydraColors.silver,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    return Opacity(
+      opacity: widget.enabled ? 1 : 0.35,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          dial,
+          const SizedBox(width: 7),
+          const Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                'SPEED',
+                style: TextStyle(
+                  fontSize: 8,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.4,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+              SizedBox(height: 1),
+              Text(
+                '0.25x – 4x',
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The Adjust card's Curves mini-glyph: a tiny grid with a
+/// gold S-curve — an icon, not data.
+class _MiniCurvePainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Paint grid = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.6
+      ..color = VydraColors.border;
+    canvas.drawRect(
+      Rect.fromLTWH(0.5, 0.5, size.width - 1, size.height - 1),
+      grid,
+    );
+    canvas.drawLine(
+      Offset(size.width / 2, 0),
+      Offset(size.width / 2, size.height),
+      grid,
+    );
+    canvas.drawLine(
+      Offset(0, size.height / 2),
+      Offset(size.width, size.height / 2),
+      grid,
+    );
+    final Path curve = Path()
+      ..moveTo(1, size.height - 1)
+      ..cubicTo(
+        size.width * 0.35,
+        size.height - 1,
+        size.width * 0.4,
+        size.height * 0.45,
+        size.width / 2,
+        size.height / 2,
+      )
+      ..cubicTo(
+        size.width * 0.6,
+        size.height * 0.55,
+        size.width * 0.65,
+        1,
+        size.width - 1,
+        1,
+      );
+    canvas.drawPath(
+      curve,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round
+        ..color = VydraColors.accent,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_MiniCurvePainter oldDelegate) => false;
+}
+
 class _DialControl extends StatelessWidget {
   const _DialControl({
     required this.label,
