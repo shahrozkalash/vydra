@@ -2293,6 +2293,7 @@ class TextItem {
     this.anim = const AnimSpec(),
     this.trackId,
     this.kf = const KfTrack(),
+    this.behindOverlays = false,
   });
 
   factory TextItem.fromJson(Map<String, dynamic> json) {
@@ -2311,6 +2312,9 @@ class TextItem {
       anim: AnimSpec.fromJson(json['anim'] as Map<String, dynamic>?),
       trackId: json['trackId'] as String?,
       kf: KfTrack.fromJson(json['kf']),
+      // Projects saved before the layer option existed have no
+      // 'behindOverlays' key: the text sits on top, as it did.
+      behindOverlays: json['behindOverlays'] as bool? ?? false,
     );
   }
 
@@ -2342,6 +2346,15 @@ class TextItem {
   /// 'opacity' 0..1 (texts have no base opacity field).
   final KfTrack kf;
 
+  /// Layer choice (Phase A fix): false (the default, and the
+  /// only behaviour before this field existed) paints the text
+  /// on top of everything; true paints it over the base picture
+  /// but UNDER the video overlays — in the stage preview and in
+  /// the export's composite list at the same relative position
+  /// — so a transparent-cutout copy of the subject on an
+  /// overlay track passes in front of the words.
+  final bool behindOverlays;
+
   TextItem copyWith({
     String? text,
     int? startMs,
@@ -2355,6 +2368,7 @@ class TextItem {
     String? trackId,
     bool clearTrack = false,
     KfTrack? kf,
+    bool? behindOverlays,
   }) {
     return TextItem(
       id: id,
@@ -2369,6 +2383,7 @@ class TextItem {
       anim: anim ?? this.anim,
       trackId: clearTrack ? null : (trackId ?? this.trackId),
       kf: kf ?? this.kf,
+      behindOverlays: behindOverlays ?? this.behindOverlays,
     );
   }
 
@@ -2386,6 +2401,9 @@ class TextItem {
       if (!anim.isNone) 'anim': anim.toJson(),
       if (trackId != null) 'trackId': trackId,
       if (kf.isNotEmpty) 'kf': kf.toJson(),
+      // Written only while on, so untouched texts keep their
+      // old JSON shape.
+      if (behindOverlays) 'behindOverlays': true,
     };
   }
 }

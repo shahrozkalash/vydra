@@ -6930,6 +6930,56 @@ class _EditorScreenState extends State<EditorScreen> {
       if (compositeNeeded) {
         final int baseW = presetFrame?.width ?? config.profile.width;
         final int baseH = presetFrame?.height ?? config.profile.height;
+        // Appends the text specs of ONE layer group to
+        // compositeSpecs, in _texts order within the group: the
+        // behind group (behindOverlays) goes in BEFORE the video
+        // overlays, the normal group AFTER the image overlays —
+        // the preview's stacking exactly (base -> behind texts
+        // -> video overlays -> image overlays -> normal texts).
+        // The native pass renders each text to a bitmap and
+        // evaluates its animation AND keyframes per frame, so a
+        // behind text keeps its full animation wiring in its new
+        // position. (The split partner's index is resolved while
+        // its own spec is appended below, so the behind texts
+        // shifting the list cannot stale it.)
+        void addTextSpecs(bool behind) {
+          for (final TextItem item in _texts) {
+            if (item.behindOverlays != behind) continue;
+            if (item.startMs >= editDuration || item.endMs <= 0) {
+              continue;
+            }
+            final int start =
+                item.startMs.clamp(0, editDuration).toInt();
+            final int end = item.endMs.clamp(0, editDuration).toInt();
+            if (end <= start) continue;
+            compositeSpecs.add(
+              CompositeOverlay(
+                kind: 'text',
+                sourcePath: '',
+                startOffset: Duration(milliseconds: start),
+                duration: Duration(milliseconds: end - start),
+                sourceIn: Duration.zero,
+                x: item.x,
+                y: item.y,
+                width: 0,
+                height: 0,
+                animPreset: item.anim.preset,
+                animDurationMs: item.anim.durationMs,
+                trackPath: exportTrackPath(item),
+                kf: _kfToMaps(item.kf),
+                text: item.text,
+                textSize: item.size * 0.07,
+                colorArgb: item.colorArgb,
+                bold: item.bold,
+              ),
+            );
+          }
+        }
+
+        // Behind texts FIRST: over the base picture, under the
+        // video overlays — so a transparent-cutout copy of the
+        // subject on an overlay track paints over the words.
+        addTextSpecs(true);
         for (final ({OverlayClip entry, int track}) item
             in overlayEntries) {
           Size? size = _sourceSizes[item.entry.sourcePath];
@@ -7080,43 +7130,14 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           );
         }
-        // Texts, LAST in the list — the preview's stacking
-        // (texts over images over PiP insets), which also ends
-        // the old preview/export stacking mismatch: exports
-        // used to draw images OVER texts (the Media3 text path
-        // ran before the composite pass). The native pass
-        // renders each text to a bitmap and evaluates its
-        // animation AND keyframes per frame — smooth, like
-        // the preview.
-        for (final TextItem item in _texts) {
-          if (item.startMs >= editDuration || item.endMs <= 0) {
-            continue;
-          }
-          final int start = item.startMs.clamp(0, editDuration).toInt();
-          final int end = item.endMs.clamp(0, editDuration).toInt();
-          if (end <= start) continue;
-          compositeSpecs.add(
-            CompositeOverlay(
-              kind: 'text',
-              sourcePath: '',
-              startOffset: Duration(milliseconds: start),
-              duration: Duration(milliseconds: end - start),
-              sourceIn: Duration.zero,
-              x: item.x,
-              y: item.y,
-              width: 0,
-              height: 0,
-              animPreset: item.anim.preset,
-              animDurationMs: item.anim.durationMs,
-              trackPath: exportTrackPath(item),
-              kf: _kfToMaps(item.kf),
-              text: item.text,
-              textSize: item.size * 0.07,
-              colorArgb: item.colorArgb,
-              bold: item.bold,
-            ),
-          );
-        }
+        // Normal texts, LAST in the list — the preview's
+        // stacking (texts over images over PiP insets), which
+        // also ends the old preview/export stacking mismatch:
+        // exports used to draw images OVER texts (the Media3
+        // text path ran before the composite pass). The behind
+        // group was appended before the video overlays above
+        // (see addTextSpecs).
+        addTextSpecs(false);
         // Particle layers in composite form (windows clamped
         // to the edit like the overlays').
         for (final ParticleLayer p in _particles) {
@@ -15054,6 +15075,49 @@ class _EditorScreenState extends State<EditorScreen> {
                   ),
                 ),
               ],
+            ),
+            Row(
+              children: <Widget>[
+                const SizedBox(
+                  width: 52,
+                  child: Text(
+                    'Layer',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ),
+                Switch(
+                  value: selected.behindOverlays,
+                  onChanged: (bool v) => _updateText(
+                    selected.id,
+                    (TextItem item) =>
+                        item.copyWith(behindOverlays: v),
+                  ),
+                ),
+                const Expanded(
+                  child: Text(
+                    'Behind video overlays',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.only(left: 52, bottom: 4),
+              child: Text(
+                'On: the words sit under video overlays — put a '
+                'cut-out copy of yourself on a track above and '
+                'the words pass behind you.',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
             ),
             Row(
               children: <Widget>[
@@ -27750,6 +27814,262 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// One text layer of the stage preview: the texts whose
+  /// window holds the playhead and whose layer choice matches
+  /// [behind] — behind texts (behindOverlays) paint over the
+  /// base picture but UNDER the video overlays; normal texts
+  /// paint on top of everything, as they always have. Each
+  /// text evaluates its animation, keyframes and tracked-point
+  /// attachment at the playhead, exactly as the export's
+  /// composite pass evaluates them per frame — the two layer
+  /// positions use this same builder, so a behind text keeps
+  /// its full animation wiring in its new position.
+  Widget _buildTextLayer(
+    VideoPlayerController controller,
+    BoxConstraints constraints, {
+    required bool behind,
+  }) {
+    return ValueListenableBuilder<VideoPlayerValue>(
+    valueListenable: controller,
+    builder: (
+      BuildContext context,
+      VideoPlayerValue value,
+      Widget? child,
+    ) {
+      if (_previewingExport || _texts.isEmpty) {
+        return const SizedBox.shrink();
+      }
+      final int editMs = _editPositionMs(
+        value.position.inMilliseconds,
+      );
+      final List<TextItem> visible = _texts
+          .where(
+            (TextItem t) =>
+                editMs >= t.startMs &&
+                editMs < t.endMs &&
+                t.behindOverlays == behind,
+          )
+          .toList();
+      if (visible.isEmpty) {
+        return const SizedBox.shrink();
+      }
+      return Positioned.fill(
+        child: Stack(
+          children: <Widget>[
+            for (final TextItem item in visible)
+              Positioned.fill(
+                child: Align(
+                  // The evaluated centre: the
+                  // keyframed centre (driven
+                  // channels replace the authored
+                  // one) plus the tracked-point
+                  // offset and the animation's
+                  // slide offset at the playhead.
+                  // The preview and the export's
+                  // composite pass evaluate the
+                  // same composition, smoothly.
+                  alignment: Alignment(
+                    ((_trackedCentre(
+                              item.trackId,
+                              item.kf.value(
+                                    'x',
+                                    editMs - item.startMs,
+                                  ) ??
+                                  item.x,
+                              item.kf.value(
+                                    'y',
+                                    editMs - item.startMs,
+                                  ) ??
+                                  item.y,
+                              editMs,
+                            ).x +
+                            evaluateAnim(
+                              item.anim,
+                              editMs,
+                              item.startMs,
+                              item.endMs,
+                            ).dx) *
+                            2 -
+                        1),
+                    ((_trackedCentre(
+                              item.trackId,
+                              item.kf.value(
+                                    'x',
+                                    editMs - item.startMs,
+                                  ) ??
+                                  item.x,
+                              item.kf.value(
+                                    'y',
+                                    editMs - item.startMs,
+                                  ) ??
+                                  item.y,
+                              editMs,
+                            ).y +
+                            evaluateAnim(
+                              item.anim,
+                              editMs,
+                              item.startMs,
+                              item.endMs,
+                            ).dy) *
+                            2 -
+                        1),
+                  ),
+                  child: Opacity(
+                    opacity: ((item.kf.value(
+                              'opacity',
+                              editMs - item.startMs,
+                            ) ??
+                            1.0) *
+                        evaluateAnim(
+                          item.anim,
+                          editMs,
+                          item.startMs,
+                          item.endMs,
+                        ).opacityMul)
+                        .clamp(0.0, 1.0)
+                        .toDouble(),
+                    child: Transform.rotate(
+                      angle: (evaluateAnim(
+                                item.anim,
+                                editMs,
+                                item.startMs,
+                                item.endMs,
+                              ).rotationDegAdd +
+                              (item.kf.value(
+                                    'rot',
+                                    editMs - item.startMs,
+                                  ) ??
+                                  0.0)) *
+                          0.017453292519943295,
+                      child: Transform.scale(
+                        scale: evaluateAnim(
+                          item.anim,
+                          editMs,
+                          item.startMs,
+                          item.endMs,
+                        ).scaleMul *
+                            (item.kf.value(
+                                  'scale',
+                                  editMs - item.startMs,
+                                ) ??
+                                1.0),
+                        child: GestureDetector(
+                    onTap: () {
+                      setState(() {
+                        _selectedTextId = item.id;
+                        _textOpen = true;
+                        _trimOpen = false;
+                        _speedOpen = false;
+                      });
+                    },
+                    onPanStart: (_) {
+                      _overlayDragActive = true;
+                    },
+                    onPanCancel: () {
+                      _overlayDragActive = false;
+                    },
+                    onPanUpdate: (
+                      DragUpdateDetails details,
+                    ) {
+                      // Drag from the EVALUATED
+                      // centre (keyframed when
+                      // driven), not the base
+                      // fields.
+                      final int localMs =
+                          editMs - item.startMs;
+                      final double curX =
+                          item.kf.value('x', localMs) ??
+                              item.x;
+                      final double curY =
+                          item.kf.value('y', localMs) ??
+                              item.y;
+                      final double nx = (curX +
+                              details.delta.dx /
+                                  constraints.maxWidth)
+                          .clamp(0.0, 1.0)
+                          .toDouble();
+                      final double ny = (curY +
+                              details.delta.dy /
+                                  constraints.maxHeight)
+                          .clamp(0.0, 1.0)
+                          .toDouble();
+                      if (item.kf.value('x', localMs) !=
+                              null ||
+                          item.kf.value('y', localMs) !=
+                              null ||
+                          _kfArmed) {
+                        // The position is
+                        // keyframed — or
+                        // auto-keyframe is armed:
+                        // the drag edits the
+                        // keyframe at the
+                        // playhead (CapCut
+                        // behaviour).
+                        _kfDragText(item, localMs, nx, ny);
+                      } else {
+                        _updateText(
+                          item.id,
+                          (TextItem t) => t.copyWith(
+                            x: nx,
+                            y: ny,
+                          ),
+                          persist: false,
+                        );
+                      }
+                    },
+                    onPanEnd: (_) {
+                      _overlayDragActive = false;
+                      _persistTexts();
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color:
+                              _selectedTextId == item.id
+                                  ? VydraColors.silver
+                                  : Colors.transparent,
+                          width: 1,
+                        ),
+                        borderRadius:
+                            BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        item.text,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: item.size *
+                              constraints.maxHeight *
+                              0.07,
+                          color: Color(item.colorArgb),
+                          fontWeight: item.bold
+                              ? FontWeight.bold
+                              : FontWeight.normal,
+                          shadows: const <Shadow>[
+                            Shadow(
+                              color: Color(0x8A000000),
+                              blurRadius: 4,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    },
+    );
+  }
+
   Widget _buildPreviewContent() {
     if (widget.project.isPhoto) return _buildPhotoPreviewContent();
     final VideoPlayerController? controller = _controller;
@@ -27869,6 +28189,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
                   ..._maskStageLayers(constraints),
+                  _buildTextLayer(controller, constraints, behind: true),
                   ValueListenableBuilder<VideoPlayerValue>(
                     valueListenable: controller,
                     builder: (
@@ -28322,251 +28643,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       );
                     },
                   ),
-                  // The text overlays, over the picture (and over
-                  // the PiP insets): the ones whose window holds
-                  // the playhead, centred at their (x, y) frame
-                  // fractions — the same centre anchor the export
-                  // uses. Tapping one selects it and opens its
-                  // panel; dragging moves it. While an export is
-                  // previewed the texts are IN the file already,
-                  // so the layer hides rather than doubling them.
-                  ValueListenableBuilder<VideoPlayerValue>(
-                    valueListenable: controller,
-                    builder: (
-                      BuildContext context,
-                      VideoPlayerValue value,
-                      Widget? child,
-                    ) {
-                      if (_previewingExport || _texts.isEmpty) {
-                        return const SizedBox.shrink();
-                      }
-                      final int editMs = _editPositionMs(
-                        value.position.inMilliseconds,
-                      );
-                      final List<TextItem> visible = _texts
-                          .where(
-                            (TextItem t) =>
-                                editMs >= t.startMs && editMs < t.endMs,
-                          )
-                          .toList();
-                      if (visible.isEmpty) {
-                        return const SizedBox.shrink();
-                      }
-                      return Positioned.fill(
-                        child: Stack(
-                          children: <Widget>[
-                            for (final TextItem item in visible)
-                              Positioned.fill(
-                                child: Align(
-                                  // The evaluated centre: the
-                                  // keyframed centre (driven
-                                  // channels replace the authored
-                                  // one) plus the tracked-point
-                                  // offset and the animation's
-                                  // slide offset at the playhead.
-                                  // The preview and the export's
-                                  // composite pass evaluate the
-                                  // same composition, smoothly.
-                                  alignment: Alignment(
-                                    ((_trackedCentre(
-                                              item.trackId,
-                                              item.kf.value(
-                                                    'x',
-                                                    editMs - item.startMs,
-                                                  ) ??
-                                                  item.x,
-                                              item.kf.value(
-                                                    'y',
-                                                    editMs - item.startMs,
-                                                  ) ??
-                                                  item.y,
-                                              editMs,
-                                            ).x +
-                                            evaluateAnim(
-                                              item.anim,
-                                              editMs,
-                                              item.startMs,
-                                              item.endMs,
-                                            ).dx) *
-                                            2 -
-                                        1),
-                                    ((_trackedCentre(
-                                              item.trackId,
-                                              item.kf.value(
-                                                    'x',
-                                                    editMs - item.startMs,
-                                                  ) ??
-                                                  item.x,
-                                              item.kf.value(
-                                                    'y',
-                                                    editMs - item.startMs,
-                                                  ) ??
-                                                  item.y,
-                                              editMs,
-                                            ).y +
-                                            evaluateAnim(
-                                              item.anim,
-                                              editMs,
-                                              item.startMs,
-                                              item.endMs,
-                                            ).dy) *
-                                            2 -
-                                        1),
-                                  ),
-                                  child: Opacity(
-                                    opacity: ((item.kf.value(
-                                              'opacity',
-                                              editMs - item.startMs,
-                                            ) ??
-                                            1.0) *
-                                        evaluateAnim(
-                                          item.anim,
-                                          editMs,
-                                          item.startMs,
-                                          item.endMs,
-                                        ).opacityMul)
-                                        .clamp(0.0, 1.0)
-                                        .toDouble(),
-                                    child: Transform.rotate(
-                                      angle: (evaluateAnim(
-                                                item.anim,
-                                                editMs,
-                                                item.startMs,
-                                                item.endMs,
-                                              ).rotationDegAdd +
-                                              (item.kf.value(
-                                                    'rot',
-                                                    editMs - item.startMs,
-                                                  ) ??
-                                                  0.0)) *
-                                          0.017453292519943295,
-                                      child: Transform.scale(
-                                        scale: evaluateAnim(
-                                          item.anim,
-                                          editMs,
-                                          item.startMs,
-                                          item.endMs,
-                                        ).scaleMul *
-                                            (item.kf.value(
-                                                  'scale',
-                                                  editMs - item.startMs,
-                                                ) ??
-                                                1.0),
-                                        child: GestureDetector(
-                                    onTap: () {
-                                      setState(() {
-                                        _selectedTextId = item.id;
-                                        _textOpen = true;
-                                        _trimOpen = false;
-                                        _speedOpen = false;
-                                      });
-                                    },
-                                    onPanStart: (_) {
-                                      _overlayDragActive = true;
-                                    },
-                                    onPanCancel: () {
-                                      _overlayDragActive = false;
-                                    },
-                                    onPanUpdate: (
-                                      DragUpdateDetails details,
-                                    ) {
-                                      // Drag from the EVALUATED
-                                      // centre (keyframed when
-                                      // driven), not the base
-                                      // fields.
-                                      final int localMs =
-                                          editMs - item.startMs;
-                                      final double curX =
-                                          item.kf.value('x', localMs) ??
-                                              item.x;
-                                      final double curY =
-                                          item.kf.value('y', localMs) ??
-                                              item.y;
-                                      final double nx = (curX +
-                                              details.delta.dx /
-                                                  constraints.maxWidth)
-                                          .clamp(0.0, 1.0)
-                                          .toDouble();
-                                      final double ny = (curY +
-                                              details.delta.dy /
-                                                  constraints.maxHeight)
-                                          .clamp(0.0, 1.0)
-                                          .toDouble();
-                                      if (item.kf.value('x', localMs) !=
-                                              null ||
-                                          item.kf.value('y', localMs) !=
-                                              null ||
-                                          _kfArmed) {
-                                        // The position is
-                                        // keyframed — or
-                                        // auto-keyframe is armed:
-                                        // the drag edits the
-                                        // keyframe at the
-                                        // playhead (CapCut
-                                        // behaviour).
-                                        _kfDragText(item, localMs, nx, ny);
-                                      } else {
-                                        _updateText(
-                                          item.id,
-                                          (TextItem t) => t.copyWith(
-                                            x: nx,
-                                            y: ny,
-                                          ),
-                                          persist: false,
-                                        );
-                                      }
-                                    },
-                                    onPanEnd: (_) {
-                                      _overlayDragActive = false;
-                                      _persistTexts();
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        border: Border.all(
-                                          color:
-                                              _selectedTextId == item.id
-                                                  ? VydraColors.silver
-                                                  : Colors.transparent,
-                                          width: 1,
-                                        ),
-                                        borderRadius:
-                                            BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        item.text,
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                          fontSize: item.size *
-                                              constraints.maxHeight *
-                                              0.07,
-                                          color: Color(item.colorArgb),
-                                          fontWeight: item.bold
-                                              ? FontWeight.bold
-                                              : FontWeight.normal,
-                                          shadows: const <Shadow>[
-                                            Shadow(
-                                              color: Color(0x8A000000),
-                                              blurRadius: 4,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
+                  _buildTextLayer(controller, constraints, behind: false),
                   // The point-track tap layer (Phase C): while
                   // the 3D Track panel's tap mode is on, a tap
                   // anywhere on the stage is the point to track
