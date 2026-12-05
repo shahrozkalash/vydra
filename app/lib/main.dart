@@ -6234,7 +6234,41 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  /// Test connection: one tiny real request with the pasted
+  /// Paste button (Phase 8S): reads the clipboard ONLY when
+  /// tapped — never in the background, never on resume. If
+  /// the clipboard holds something that looks like a key (one
+  /// long line, no spaces), the connection test runs straight
+  /// away: on success the key is saved and the chat appears;
+  /// on failure the pasted text stays in the field to fix.
+  /// Anything else just fills the field.
+  Future<void> _pasteAiKey() async {
+    if (_aiConnectBusy) return;
+    final ClipboardData? data =
+        await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final String text = (data?.text ?? '').trim();
+    if (text.isEmpty) {
+      setState(() => _aiConnectNote =
+          'Nothing to paste — copy your key in Google AI '
+          'Studio first, then come back and tap Paste.');
+      return;
+    }
+    _aiKeyController.text = text;
+    _aiKeyController.selection =
+        TextSelection.collapsed(offset: text.length);
+    final bool looksLikeKey =
+        text.length >= 20 && !text.contains(RegExp(r'\s'));
+    if (looksLikeKey) {
+      await _testAiConnection();
+    } else {
+      setState(() => _aiConnectNote =
+          'That doesn\'t look like a key — a key is one long '
+          'line with no spaces. Copy it again, or fix it here '
+          'and tap Test & Connect.');
+    }
+  }
+
+  /// Test & Connect: one tiny real request with the pasted
   /// key. Only on success is the key stored and the chat
   /// unlocked — a bad key is never saved.
   Future<void> _testAiConnection() async {
@@ -7616,10 +7650,72 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  /// The Connect AI card (Phase 8 revised): connector-style
-  /// BYOK. Unconnected it is the connect screen (guide, key
-  /// paste field, Test connection); connected it becomes the
-  /// chat box. The key is never shown again once saved.
+  /// The Connect AI step card (Phase 8S): five short numbered
+  /// steps in plain words, so nobody has to figure anything
+  /// out — open Google, copy the key, come back, Paste.
+  Widget _connectStepCard() {
+    const List<String> steps = <String>[
+      'Tap "Get my free key" below — Google opens.',
+      'Sign in with your Google account.',
+      'Tap "Create API key" and copy the key Google shows you.',
+      'Come back here and tap Paste.',
+      'Typed it yourself? Tap "Test & Connect" — done, the '
+          'chat box appears.',
+    ];
+    return Container(
+      decoration: BoxDecoration(
+        color: VydraColors.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: VydraColors.border),
+      ),
+      padding:
+          const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          for (int i = 0; i < steps.length; i++) ...<Widget>[
+            if (i > 0) const SizedBox(height: 7),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Container(
+                  width: 18,
+                  height: 18,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: VydraColors.silver),
+                  ),
+                  child: Text(
+                    '${i + 1}',
+                    style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: VydraColors.silver),
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    steps[i],
+                    style: const TextStyle(
+                        fontSize: 12,
+                        color: VydraColors.textSecondary),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// The Connect AI card (Phase 8 revised, 8S guide):
+  /// connector-style BYOK. Unconnected it is the connect
+  /// screen (step card, key field with Paste, Test &
+  /// Connect); connected it becomes the chat box. The key is
+  /// never shown again once saved.
   Widget _buildConnectCard() {
     if (!_aiConnected) {
       return _aiCardShell(
@@ -7677,16 +7773,7 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
           const SizedBox(height: 10),
-          const Text(
-            '1. Get a free key — the button opens Google AI '
-            'Studio. Sign in, tap "Create API key", and copy '
-            'the key.\n'
-            '2. Paste the key here and tap Test connection. '
-            'Vydra makes one tiny request to check it works — '
-            'only then is the key saved.',
-            style: TextStyle(
-                fontSize: 12, color: VydraColors.textSecondary),
-          ),
+          _connectStepCard(),
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
@@ -7704,7 +7791,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 }
               },
               icon: const Icon(Icons.open_in_browser, size: 15),
-              label: const Text('Get a free key from Google AI Studio'),
+              label: const Text('Get my free key'),
             ),
           ),
           const SizedBox(height: 10),
@@ -7734,6 +7821,10 @@ class _EditorScreenState extends State<EditorScreen> {
                 borderSide:
                     const BorderSide(color: VydraColors.border),
               ),
+              suffixIcon: TextButton(
+                onPressed: _aiConnectBusy ? null : _pasteAiKey,
+                child: const Text('Paste'),
+              ),
             ),
           ),
           const SizedBox(height: 8),
@@ -7743,7 +7834,7 @@ class _EditorScreenState extends State<EditorScreen> {
               onPressed: _aiConnectBusy ? null : _testAiConnection,
               icon: const Icon(Icons.wifi_tethering, size: 16),
               label: Text(
-                  _aiConnectBusy ? 'Testing…' : 'Test connection'),
+                  _aiConnectBusy ? 'Testing…' : 'Test & Connect'),
             ),
           ),
           if (_aiConnectNote != null) ...<Widget>[
