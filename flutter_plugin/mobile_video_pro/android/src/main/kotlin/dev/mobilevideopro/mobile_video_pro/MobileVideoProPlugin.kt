@@ -43,6 +43,8 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -70,11 +72,17 @@ import kotlin.math.roundToLong
  *    metadata tags, 10-bit SDR, ProRes/PCM output) fails with a precise
  *    typed error instead of producing a lesser file.
  */
-class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
+class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChannel.StreamHandler, ActivityAware {
     private lateinit var methods: MethodChannel
     private lateinit var events: EventChannel
     private lateinit var appContext: Context
     private var sink: EventChannel.EventSink? = null
+
+    /** Simple Door (Phase 8): the latest `vydra://plan` link a
+     *  VIEW intent carried, held until Dart takes it via
+     *  `takePendingPlanLink`. The stash survives the Dart side
+     *  not being ready (cold start, no editor open yet). */
+    private var pendingPlanLink: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private class ExportJob(
@@ -397,12 +405,82 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "analyzeScopes" -> analyzeScopes(call, result)
             "publishToGallery" -> publishToGallery(call.argument<String>("path"), result)
             "shareFile" -> shareFile(call.argument<String>("path"), result)
+            "shareText" -> shareText(call.argument<String>("text"), result)
+            "takePendingPlanLink" -> {
+                val link = pendingPlanLink
+                pendingPlanLink = null
+                result.success(link)
+            }
             else -> result.notImplemented()
         }
     }
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) { sink = events }
     override fun onCancel(arguments: Any?) { sink = null }
+
+    // ------------------------------------------------------------------
+    // Simple Door deep links (Phase 8): capture vydra:// VIEW
+    // intents — the launching intent on attach, fresh intents
+    // while running — into [pendingPlanLink], and nudge Dart
+    // with an `onPlanLink` call so an open editor can consume
+    // the stash right away.
+    // ------------------------------------------------------------------
+
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        capturePlanLink(binding.activity.intent)
+        binding.addOnNewIntentListener { intent ->
+            if (capturePlanLink(intent)) {
+                try {
+                    methods.invokeMethod("onPlanLink", pendingPlanLink)
+                } catch (ignored: Exception) {
+                    // Dart not ready: the stash still holds the
+                    // link for the next takePendingPlanLink call.
+                }
+            }
+            false
+        }
+    }
+
+    override fun onDetachedFromActivity() {}
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
+        onAttachedToActivity(binding)
+    }
+
+    override fun onDetachedFromActivityForConfigChanges() {}
+
+    /** Stashes [intent]'s data when it is a `vydra://` VIEW
+     *  intent. Returns true when a link was captured. */
+    private fun capturePlanLink(intent: Intent?): Boolean {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) {
+            return false
+        }
+        val data = intent.data ?: return false
+        if (data.scheme != "vydra") return false
+        pendingPlanLink = data.toString()
+        return true
+    }
+
+    /** ACTION_SEND chooser carrying plain text — the Simple
+     *  Door's "Ask my AI" hand-off. */
+    private fun shareText(text: String?, result: MethodChannel.Result) {
+        if (text.isNullOrBlank()) {
+            result.error("share_failed", "There is no text to share.", null)
+            return
+        }
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            val chooser = Intent.createChooser(send, null).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(chooser)
+            result.success(null)
+        } catch (e: Exception) {
+            result.error("share_failed", e.message, null)
+        }
+    }
 
     // ------------------------------------------------------------------
     // Capabilities — every value below is probed at runtime.

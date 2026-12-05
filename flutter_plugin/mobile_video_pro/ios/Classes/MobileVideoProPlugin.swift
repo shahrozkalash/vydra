@@ -261,6 +261,14 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
         case "shareFile":
             let args = call.arguments as? [String: Any]
             shareFile(path: args?["path"] as? String, result: result)
+        case "shareText":
+            let args = call.arguments as? [String: Any]
+            shareText(text: args?["text"] as? String, result: result)
+        case "takePendingPlanLink":
+            // Simple Door deep links arrive with the iOS build;
+            // the Dart side treats nil as "no link", never an
+            // error.
+            result(nil)
         default:
             result(FlutterMethodNotImplemented)
         }
@@ -1290,6 +1298,36 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
         DispatchQueue.main.async {
             let url = URL(fileURLWithPath: path)
             let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            guard let presenter = Self.topViewController() else {
+                result(FlutterError(code: "share_failed",
+                                    message: "No view controller is available to present the share sheet.",
+                                    details: nil))
+                return
+            }
+            if let popover = activity.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(
+                    x: presenter.view.bounds.midX, y: presenter.view.bounds.midY,
+                    width: 0, height: 0)
+                popover.permittedArrowDirections = []
+            }
+            presenter.present(activity, animated: true) {
+                result(nil)
+            }
+        }
+    }
+
+    /// Simple Door "Ask my AI" hand-off: the share sheet
+    /// carrying plain text (mirrors shareFile's presenter).
+    private func shareText(text: String?, result: @escaping FlutterResult) {
+        guard let text = text, !text.isEmpty else {
+            result(FlutterError(code: "share_failed",
+                                message: "There is no text to share.",
+                                details: nil))
+            return
+        }
+        DispatchQueue.main.async {
+            let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)
             guard let presenter = Self.topViewController() else {
                 result(FlutterError(code: "share_failed",
                                     message: "No view controller is available to present the share sheet.",

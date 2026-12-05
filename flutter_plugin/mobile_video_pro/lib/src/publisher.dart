@@ -49,4 +49,46 @@ class MobileVideoPublisher {
   /// user picks a destination.
   Future<void> shareFile(String path) =>
       _methods.invokeMethod<void>('shareFile', {'path': path});
+
+  /// Presents the platform share sheet carrying plain [text]
+  /// (ACTION_SEND on Android, UIActivityViewController on iOS).
+  /// The Simple Door's "Ask my AI" hand-off: the text is a fixed
+  /// instruction plus the user's own words, addressed to whatever
+  /// AI app the user picks in the sheet.
+  Future<void> shareText(String text) =>
+      _methods.invokeMethod<void>('shareText', {'text': text});
+
+  /// Takes (and clears) the pending `vydra://plan` link the
+  /// platform captured from a VIEW intent, if any. Android only:
+  /// the plugin stashes the launching / new intent's data; iOS
+  /// returns null (deep links arrive with the iOS build). Never
+  /// throws — a missing plugin or platform error reads as "no
+  /// link", so callers can poll this freely.
+  Future<String?> takePendingPlanLink() async {
+    try {
+      return await _methods.invokeMethod<String>('takePendingPlanLink');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Registers [handler] to be nudged when a `vydra://plan` link
+  /// arrives while the app is running (Android onNewIntent). The
+  /// handler should call [takePendingPlanLink] to consume the
+  /// link — the stash is the single source of truth, so a nudge
+  /// that lands while no editor is open is not lost: the link
+  /// stays pending until some editor takes it. Pass null to
+  /// unregister.
+  void setPlanLinkHandler(void Function()? handler) {
+    if (handler == null) {
+      _methods.setMethodCallHandler(null);
+      return;
+    }
+    _methods.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'onPlanLink') handler();
+      return null;
+    });
+  }
 }

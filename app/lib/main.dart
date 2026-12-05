@@ -1415,6 +1415,17 @@ class _EditorScreenState extends State<EditorScreen> {
     _photoDoc = widget.project.photoDoc;
     _prepareAndLoad();
     _loadJobs();
+    // Simple Door (Phase 8): a vydra://plan link that launched
+    // the app is waiting in the plugin's stash — take it once
+    // the first frame is up; links that arrive while this
+    // editor is open nudge through the handler instead. Either
+    // way the link loads in AI Studio's plan preview.
+    MobileVideoPublisher().setPlanLinkHandler(() {
+      if (mounted) _takePendingPlanLink();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _takePendingPlanLink();
+    });
   }
 
   /// The app's own media directory, <app documents>/media.
@@ -1623,6 +1634,8 @@ class _EditorScreenState extends State<EditorScreen> {
     _preRenderSub?.cancel();
     _trackSub?.cancel();
     _planTextController.dispose();
+    _askAiController.dispose();
+    MobileVideoPublisher().setPlanLinkHandler(null);
     _timelineScroll.dispose();
     _gradeStillTimer?.cancel();
     _photoPreviewTimer?.cancel();
@@ -5664,6 +5677,17 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _planBusy = false;
   String? _planNote;
 
+  /// Simple Door (Phase 8): when a plan arrives from a Quick
+  /// Edit card or a vydra:// link, the paste box hides and this
+  /// carries its plain-words title instead — the JSON never
+  /// reaches the screen in those flows.
+  String? _simplePlanTitle;
+
+  /// The Describe-your-edit box (Phase 8): the user's own
+  /// words, shared to their AI app with a fixed instruction.
+  final TextEditingController _askAiController =
+      TextEditingController();
+
   // ------------------------------------------------------------------
   // Photo Editor (Phase 6): the layer document mirror, the
   // selected layer, the open photo panel, and the composite
@@ -5892,6 +5916,258 @@ class _EditorScreenState extends State<EditorScreen> {
       _planEnv = null;
       _planNote = 'Plan pasted — check it before applying.';
     });
+  }
+
+  // ------------------------------------------------------------------
+  // Simple Door (Phase 8): the plan JSON stays invisible to
+  // normal users. Quick Edit cards and vydra:// links both load
+  // a plan into the SAME checker the paste flow uses — the user
+  // sees the plain-words preview and taps Apply; one Undo
+  // reverses the whole plan, exactly like a pasted plan.
+  // ------------------------------------------------------------------
+
+  /// Loads [planJson] as a simple plan titled [title] and runs
+  /// the shared checker. The paste box hides while a simple
+  /// plan is loaded (see [_simplePlanTitle]).
+  Future<void> _loadSimplePlan(String title, String planJson) async {
+    setState(() {
+      _simplePlanTitle = title;
+      _planTextController.text = planJson;
+      _planCheck = null;
+      _planEnv = null;
+      _planNote = null;
+    });
+    await _checkPlan();
+  }
+
+  /// Backs out of a simple plan to the paste box, untouched.
+  void _clearSimplePlan() {
+    setState(() {
+      _simplePlanTitle = null;
+      _planTextController.clear();
+      _planCheck = null;
+      _planEnv = null;
+      _planNote = null;
+    });
+  }
+
+  /// Consumes a pending vydra://plan link from the plugin's
+  /// stash, if one is waiting, and shows it in the AI Studio
+  /// session panel.
+  Future<void> _takePendingPlanLink() async {
+    final String? link =
+        await MobileVideoPublisher().takePendingPlanLink();
+    if (link == null || !mounted) return;
+    _loadPlanLink(link);
+  }
+
+  /// Decodes a vydra://plan?d=... link into plan JSON and loads
+  /// it through the same checker as every other plan. Any
+  /// problem lands as a plain note in the panel — never a
+  /// crash, never a silent drop.
+  void _loadPlanLink(String link) {
+    String? json;
+    String? problem;
+    try {
+      final Uri uri = Uri.parse(link.trim());
+      final String? d = uri.queryParameters['d'];
+      if (uri.scheme != 'vydra' || uri.host != 'plan') {
+        problem = 'That link is not a Vydra edit link.';
+      } else if (d == null || d.isEmpty) {
+        problem = 'That edit link is missing its edit.';
+      } else if (d.length > 16384) {
+        problem = 'That edit link is too long to trust — ask '
+            'your AI to keep the plan shorter.';
+      } else {
+        // base64url, padding optional; tolerate a standard
+        // base64 alphabet and stray whitespace too.
+        String padded = d
+            .replaceAll(RegExp(r'\s'), '')
+            .replaceAll('+', '-')
+            .replaceAll('/', '_');
+        while (padded.length % 4 != 0) {
+          padded += '=';
+        }
+        json = utf8.decode(base64Url.decode(padded));
+      }
+    } catch (_) {
+      problem = 'That link did not contain a readable edit.';
+    }
+    setState(() {
+      _tab = 4;
+      _aiPanel = 'session';
+    });
+    if (json == null) {
+      setState(() {
+        _planNote = '$problem If your AI sent a block of text '
+            'instead of a link, copy the whole reply and use '
+            'Paste a plan below.';
+      });
+      return;
+    }
+    _loadSimplePlan('An edit from your AI', json);
+  }
+
+  /// One plan step in the door's format.
+  Map<String, dynamic> _doorStep(
+          String action, Map<String, dynamic> args) =>
+      <String, dynamic>{
+        'action': action,
+        'args': args,
+        'reason': 'Quick edit',
+      };
+
+  /// A set_grade step for every clip on V1 — quick edits work
+  /// on the whole video, not just the first clip.
+  List<Map<String, dynamic>> _allClipsGrade(
+          Map<String, dynamic> grade) =>
+      <Map<String, dynamic>>[
+        for (int i = 0; i < _clips.length; i++)
+          _doorStep('set_grade', <String, dynamic>{
+            'index': i,
+            'grade': grade,
+          }),
+      ];
+
+  /// Runs a Quick Edit card: build its plan from the clips as
+  /// they are right now, then load it through the checker.
+  void _runQuickEdit(
+      String title, List<Map<String, dynamic>> Function() build) {
+    if (_planBusy) return;
+    if (_clips.isEmpty) {
+      _showSnack(context,
+          'Add a clip first — quick edits work on your video.');
+      return;
+    }
+    final List<Map<String, dynamic>> steps = build();
+    if (steps.isEmpty) {
+      _showSnack(context, 'That edit needs a longer clip.');
+      return;
+    }
+    _loadSimplePlan(
+        title, jsonEncode(<String, dynamic>{'steps': steps}));
+  }
+
+  /// "Title at the start": the project name as a caption over
+  /// the opening seconds (clamped to the edit's length so the
+  /// checker never has to refuse it on a short video).
+  List<Map<String, dynamic>> _titleSteps() {
+    final int totalMs =
+        _clips.fold<int>(0, (int a, EditClip c) => a + c.durationMs);
+    if (totalMs <= 0) return const <Map<String, dynamic>>[];
+    final double endSec = totalMs < 3000 ? totalMs / 1000.0 : 3.0;
+    final String name = widget.project.name.trim();
+    return <Map<String, dynamic>>[
+      _doorStep('add_text', <String, dynamic>{
+        'text': name.isEmpty ? 'My Video' : name,
+        'start': 0,
+        'end': endSec,
+        'position': 'center',
+        'font_size': 64,
+        'color': '#FFFFFF',
+      }),
+    ];
+  }
+
+  /// "Warm + fade in/out": a warm grade on every clip, the
+  /// sound easing in on the first clip and out on the last.
+  List<Map<String, dynamic>> _warmFadeSteps() {
+    final List<Map<String, dynamic>> steps =
+        _allClipsGrade(<String, dynamic>{
+      'temperature': 0.3,
+      'vibrance': 0.2,
+      'saturation': 1.05,
+    });
+    if (_clips.length == 1) {
+      steps.add(_doorStep('set_fades', <String, dynamic>{
+        'index': 0,
+        'fade_in_ms': 600,
+        'fade_out_ms': 900,
+      }));
+    } else if (_clips.length > 1) {
+      steps.add(_doorStep('set_fades', <String, dynamic>{
+        'index': 0,
+        'fade_in_ms': 600,
+        'fade_out_ms': 0,
+      }));
+      steps.add(_doorStep('set_fades', <String, dynamic>{
+        'index': _clips.length - 1,
+        'fade_in_ms': 0,
+        'fade_out_ms': 900,
+      }));
+    }
+    return steps;
+  }
+
+  /// "Calm and quiet": muted colours on every clip, softer
+  /// sound on every clip.
+  List<Map<String, dynamic>> _calmSteps() {
+    return <Map<String, dynamic>>[
+      ..._allClipsGrade(<String, dynamic>{
+        'saturation': 0.55,
+        'contrast': 0.92,
+      }),
+      for (int i = 0; i < _clips.length; i++)
+        _doorStep('set_volume', <String, dynamic>{
+          'index': i,
+          'volume': 0.7,
+        }),
+    ];
+  }
+
+  /// Describe-your-edit: share a fixed instruction plus the
+  /// user's words to whichever AI app they pick. The
+  /// instruction asks for ONLY a vydra:// plan link back, and
+  /// states the plan format and its limits plainly (the AI
+  /// cannot see the video, so per-clip steps use index 0 and
+  /// text stays inside the first 3 seconds; Vydra's checker
+  /// shows the user every step before anything applies).
+  Future<void> _askMyAi() async {
+    final String ask = _askAiController.text.trim();
+    if (ask.isEmpty) {
+      _showSnack(context, 'First say what you want to change');
+      return;
+    }
+    final String text = 'You are helping me edit a video in '
+        'the Vydra app. Turn my request below into a Vydra '
+        'edit plan.\n\n'
+        'Reply with ONLY a link in exactly this form, and '
+        'nothing else:\n'
+        'vydra://plan?d=<DATA>\n'
+        '<DATA> is the plan JSON encoded as base64url '
+        '(URL-safe alphabet, no padding needed).\n\n'
+        'The plan JSON is a list of steps: '
+        '[{"action": "...", "args": {...}, "reason": "..."}]\n'
+        'Keep it to at most 6 steps, with the fewest steps '
+        'that do the job. You cannot see my video: you do not '
+        'know how many clips it has or how long it is, so use '
+        'index 0 for per-clip steps and keep any text inside '
+        'the first 3 seconds.\n\n'
+        'Actions you may use:\n'
+        '- set_grade: args {"index": 0, "grade": {...}}. Grade '
+        'keys: exposure (-3 to 3), contrast (0 to 2, 1 = '
+        'unchanged), saturation (0 to 3, 1 = unchanged), '
+        'temperature, tint, highlights, shadows, whites, '
+        'blacks, vibrance, brilliance (all -1 to 1), fade, '
+        'vignette, grain (0 to 1).\n'
+        '- set_fades: args {"index": 0, "fade_in_ms": 600, '
+        '"fade_out_ms": 900} — audio fades in milliseconds.\n'
+        '- add_text: args {"text": "...", "start": 0, '
+        '"end": 3, "position": "bottom", "font_size": 56, '
+        '"color": "#FFFFFF"} — start and end in seconds; '
+        'position is top, center or bottom.\n'
+        '- set_normalize: args {"enabled": true} — evens out '
+        'the loudness.\n'
+        '- set_volume: args {"index": 0, "volume": 1.2} — '
+        '0 to 2, 1 = unchanged.\n'
+        '- set_speed: args {"index": 0, "speed": 1.25} — '
+        '0.25 to 4.\n\n'
+        'My request: $ask';
+    try {
+      await MobileVideoPublisher().shareText(text);
+    } catch (e) {
+      _showSnack(context, 'Sharing failed — $e');
+    }
   }
 
   /// Checks the plan text end to end (the door's propose_plan):
@@ -6985,6 +7261,80 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
+  /// A plain-words section header inside the AI Edit Session
+  /// card (Simple Door, Phase 8).
+  Widget _doorSectionHeader(String text) {
+    return Text(
+      text,
+      style: const TextStyle(
+        fontSize: 11,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 0.8,
+        color: VydraColors.textTertiary,
+      ),
+    );
+  }
+
+  /// One Quick Edit card (Phase 8): plain words, one tap, and
+  /// the plan it carries goes through the same check preview
+  /// as every other plan before anything applies.
+  Widget _quickEditTile({
+    required IconData icon,
+    required String title,
+    required String blurb,
+    required List<Map<String, dynamic>> Function() build,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: VydraColors.surface,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap:
+              _planBusy ? null : () => _runQuickEdit(title, build),
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: VydraColors.border),
+            ),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            child: Row(
+              children: <Widget>[
+                Icon(icon, size: 19, color: VydraColors.silver),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        title,
+                        style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: VydraColors.textPrimary),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        blurb,
+                        style: const TextStyle(
+                            fontSize: 11.5,
+                            color: VydraColors.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.arrow_forward_ios,
+                    size: 12, color: VydraColors.textTertiary),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildSessionCard() {
     final PlanCheck? check = _planCheck;
     return _aiCardShell(
@@ -6992,28 +7342,108 @@ class _EditorScreenState extends State<EditorScreen> {
       icon: Icons.psychology_outlined,
       children: <Widget>[
         const Text(
-          'Your AI writes the edit — Vydra checks it first. Ask '
-          'the AI app on this phone for an edit plan (the JSON '
-          'format from the plan guide), paste it here, and check '
-          'it. Nothing changes until you apply, and one Undo '
-          'reverses a whole plan.',
+          'Change your video with words. Pick a ready-made edit '
+          'below, or describe your own and let the AI app on '
+          'this phone plan it. Vydra shows you exactly what '
+          'will change before anything happens — and one Undo '
+          'reverses the whole edit.',
           style: TextStyle(
               fontSize: 12, color: VydraColors.textSecondary),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
+        _doorSectionHeader('QUICK EDITS'),
+        const SizedBox(height: 8),
+        _quickEditTile(
+          icon: Icons.movie_filter_outlined,
+          title: 'Make it cinematic',
+          blurb: 'Deeper shadows, softer colours, a gentle '
+              'dark edge — the film look.',
+          build: () => _allClipsGrade(<String, dynamic>{
+            'contrast': 1.18,
+            'saturation': 0.85,
+            'temperature': -0.08,
+            'tint': 0.05,
+            'shadows': -0.2,
+            'highlights': -0.1,
+            'vignette': 0.3,
+          }),
+        ),
+        _quickEditTile(
+          icon: Icons.wb_sunny_outlined,
+          title: 'Warm + fade in/out',
+          blurb: 'Golden warmth, and the sound eases in and '
+              'out at the ends.',
+          build: _warmFadeSteps,
+        ),
+        _quickEditTile(
+          icon: Icons.title,
+          title: 'Title at the start',
+          blurb: 'Your project name over the first seconds.',
+          build: _titleSteps,
+        ),
+        _quickEditTile(
+          icon: Icons.graphic_eq,
+          title: 'Loud and even audio',
+          blurb: 'Levels the sound out to a strong, even '
+              'loudness.',
+          build: () => <Map<String, dynamic>>[
+            _doorStep('set_normalize', <String, dynamic>{
+              'enabled': true,
+            }),
+          ],
+        ),
+        _quickEditTile(
+          icon: Icons.light_mode_outlined,
+          title: 'Brighten it up',
+          blurb: 'Lifts dark, dull footage.',
+          build: () => _allClipsGrade(<String, dynamic>{
+            'exposure': 0.35,
+            'brilliance': 0.25,
+            'shadows': 0.2,
+          }),
+        ),
+        _quickEditTile(
+          icon: Icons.cloud_outlined,
+          title: 'Soft and dreamy',
+          blurb: 'Gentle faded tones, like an old photograph.',
+          build: () => _allClipsGrade(<String, dynamic>{
+            'fade': 0.35,
+            'saturation': 0.9,
+            'temperature': 0.12,
+            'highlights': 0.15,
+          }),
+        ),
+        _quickEditTile(
+          icon: Icons.palette_outlined,
+          title: 'Bold colours',
+          blurb: 'Colours that pop — made for social feeds.',
+          build: () => _allClipsGrade(<String, dynamic>{
+            'saturation': 1.45,
+            'vibrance': 0.35,
+            'contrast': 1.1,
+          }),
+        ),
+        _quickEditTile(
+          icon: Icons.nightlight_outlined,
+          title: 'Calm and quiet',
+          blurb: 'Muted colours and softer sound.',
+          build: _calmSteps,
+        ),
+        const SizedBox(height: 6),
+        _doorSectionHeader('DESCRIBE YOUR EDIT'),
+        const SizedBox(height: 8),
         TextField(
-          controller: _planTextController,
-          minLines: 4,
-          maxLines: 8,
+          controller: _askAiController,
+          minLines: 2,
+          maxLines: 3,
           style: const TextStyle(
-            fontSize: 12,
+            fontSize: 12.5,
             color: VydraColors.textPrimary,
-            fontFamily: 'monospace',
           ),
           decoration: InputDecoration(
-            hintText: '{"steps": [{"action": "…", "args": {…}}]}',
+            hintText: 'What do you want to change?',
             hintStyle: const TextStyle(
-                fontSize: 12, color: VydraColors.textTertiary),
+                fontSize: 12.5, color: VydraColors.textTertiary),
             filled: true,
             fillColor: VydraColors.surface,
             border: OutlineInputBorder(
@@ -7027,31 +7457,120 @@ class _EditorScreenState extends State<EditorScreen> {
                   const BorderSide(color: VydraColors.border),
             ),
           ),
-          onChanged: (_) {
-            if (_planCheck != null) {
-              setState(() {
-                _planCheck = null;
-                _planEnv = null;
-              });
-            }
-          },
         ),
         const SizedBox(height: 8),
-        Row(
-          children: <Widget>[
-            OutlinedButton.icon(
-              onPressed: _planBusy ? null : _pastePlan,
-              icon: const Icon(Icons.content_paste, size: 15),
-              label: const Text('Paste'),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton.icon(
-              onPressed: _planBusy ? null : _checkPlan,
-              icon: const Icon(Icons.fact_check_outlined, size: 15),
-              label: const Text('Check plan'),
-            ),
-          ],
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: _planBusy ? null : _askMyAi,
+            icon: const Icon(Icons.smart_toy_outlined, size: 16),
+            label: const Text('Ask my AI'),
+          ),
         ),
+        const SizedBox(height: 6),
+        const Text(
+          'Pick the AI app you already use (Gemini, ChatGPT…) '
+          'in the share sheet. It replies with a link — tap it '
+          'and Vydra opens here with the edit ready to check. '
+          'If it replies with a block of text instead of a '
+          'link, copy the whole reply and use Paste a plan '
+          'below.',
+          style: TextStyle(
+              fontSize: 11, color: VydraColors.textTertiary),
+        ),
+        const SizedBox(height: 14),
+        _doorSectionHeader('PASTE A PLAN (FOR AI ASSISTANTS)'),
+        const SizedBox(height: 8),
+        if (_simplePlanTitle != null) ...<Widget>[
+          Container(
+            decoration: BoxDecoration(
+              color: VydraColors.surface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: VydraColors.border),
+            ),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Row(
+              children: <Widget>[
+                const Icon(Icons.auto_awesome,
+                    size: 16, color: VydraColors.silver),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _simplePlanTitle!,
+                    style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: VydraColors.textPrimary),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _planBusy ? null : _clearSimplePlan,
+                  child: const Text('Start over'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Here is what this edit will do — nothing changes '
+            'until you tap Apply below.',
+            style: TextStyle(
+                fontSize: 11.5, color: VydraColors.textSecondary),
+          ),
+        ] else ...<Widget>[
+          TextField(
+            controller: _planTextController,
+            minLines: 4,
+            maxLines: 8,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textPrimary,
+              fontFamily: 'monospace',
+            ),
+            decoration: InputDecoration(
+              hintText: '{"steps": [{"action": "…", "args": {…}}]}',
+              hintStyle: const TextStyle(
+                  fontSize: 12, color: VydraColors.textTertiary),
+              filled: true,
+              fillColor: VydraColors.surface,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide:
+                    const BorderSide(color: VydraColors.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide:
+                    const BorderSide(color: VydraColors.border),
+              ),
+            ),
+            onChanged: (_) {
+              if (_planCheck != null) {
+                setState(() {
+                  _planCheck = null;
+                  _planEnv = null;
+                });
+              }
+            },
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              OutlinedButton.icon(
+                onPressed: _planBusy ? null : _pastePlan,
+                icon: const Icon(Icons.content_paste, size: 15),
+                label: const Text('Paste'),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: _planBusy ? null : _checkPlan,
+                icon: const Icon(Icons.fact_check_outlined, size: 15),
+                label: const Text('Check plan'),
+              ),
+            ],
+          ),
+        ],
         if (_planNote != null) ...<Widget>[
           const SizedBox(height: 8),
           Text(
