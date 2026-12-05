@@ -45,10 +45,12 @@ void main() {
 /// A2, A3, …), which all export: audio tracks through the Media3
 /// composition, overlay videos through the native composite pass.
 /// Per-clip speed and reverse (a native pre-render) round out the
-/// Edit tab. Projects come in two kinds —
-/// video, and photo (a single still: import and framed display for now;
-/// photo tools land later). The remaining tools stay placeholders
-/// for later M2 slices, M3 and M4.
+/// Edit tab. Projects come in three kinds — video, photo (a
+/// full layer workspace since Phase 6) and audio (the Audio
+/// Studio). Since the strip honesty sweep (2026-12-05) every
+/// tile in the strip is a real tool; the only tiles that
+/// cannot run yet are the two AI Studio brains still in
+/// training, and they say so in plain words when tapped.
 class VydraApp extends StatelessWidget {
   const VydraApp({super.key});
 
@@ -67,12 +69,18 @@ class VydraApp extends StatelessWidget {
 
 /// One tool inside a tab: user-facing name, its own icon, and whether it
 /// belongs to Vydra Pass (premium items carry the accent chip).
+/// [note] is set only on a tile that is shown before its feature
+/// can run (the two AI Studio brains still in training): tapping
+/// the tile explains, in plain words, exactly what it is waiting
+/// for. A tile with no real handler and no honest note does not
+/// belong in the strip at all (strip honesty sweep, 2026-12-05).
 class EditorTool {
-  const EditorTool(this.name, this.icon, {this.premium = false});
+  const EditorTool(this.name, this.icon, {this.premium = false, this.note});
 
   final String name;
   final IconData icon;
   final bool premium;
+  final String? note;
 }
 
 /// One editor tab: label and icon for the bottom navigation, plus the
@@ -95,7 +103,6 @@ class EditorTab {
 /// Internal names map as: color_grade -> Color Studio,
 /// clarity_tools -> Clarity & Sharpen, stabilize_v2 -> LockSteady,
 /// follow_cam -> Auto Follow, camera_track_3d -> 3D Track,
-/// keyframe_codec_tools -> Clean Cut (I-frame),
 /// reference_mode -> Match This Edit, editor_session -> AI Edit Session,
 /// audio_layers -> Audio Split, premium_tools -> Vydra Pass.
 const List<EditorTab> kEditorTabs = <EditorTab>[
@@ -103,14 +110,18 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
     label: 'Edit',
     icon: Icons.content_cut,
     tagline: 'The timeline and the everyday cuts.',
+    // Only real tools are listed (strip honesty sweep,
+    // 2026-12-05): the everyday edit actions (Split, Import,
+    // trim, per-part mute…) live in the timeline action row,
+    // and the strip carries the two panel tools. The umbrella
+    // tiles that used to sit here (Video Tools, Editor Core)
+    // and the unbuilt features (Keyframes, Clean Cut
+    // (I-frame), Multicam, Nested Sequences) were removed
+    // rather than left as dead labels — the four genuine
+    // features are recorded as named future work in the
+    // product plan.
     tools: <EditorTool>[
-      EditorTool('Video Tools', Icons.movie),
-      EditorTool('Editor Core', Icons.tune),
       EditorTool('Speed', Icons.speed),
-      EditorTool('Keyframes', Icons.timeline),
-      EditorTool('Clean Cut (I-frame)', Icons.content_cut),
-      EditorTool('Multicam', Icons.switch_video),
-      EditorTool('Nested Sequences', Icons.layers),
       EditorTool('Text Editor', Icons.text_fields),
     ],
   ),
@@ -167,8 +178,18 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
     tools: <EditorTool>[
       EditorTool('Match This Edit', Icons.compare_arrows, premium: true),
       EditorTool('AI Edit Session', Icons.smart_toy, premium: true),
-      EditorTool('Brush Tracker', Icons.brush, premium: true),
-      EditorTool('Object Remover', Icons.auto_fix_high, premium: true),
+      EditorTool(
+        'Brush Tracker',
+        Icons.brush,
+        premium: true,
+        note: 'Brush Tracker arrives when its AI brain finishes training',
+      ),
+      EditorTool(
+        'Object Remover',
+        Icons.auto_fix_high,
+        premium: true,
+        note: 'Object Remover arrives when its AI brain finishes training',
+      ),
       EditorTool('Best Thumbnail', Icons.image_search),
       EditorTool('Connect AI', Icons.key_outlined),
     ],
@@ -851,10 +872,17 @@ class _NameProjectDialogState extends State<_NameProjectDialog> {
 /// or null when cancelled. Blank input is returned as-is; the
 /// caller decides what blank means (add: ignore; edit: delete).
 class _TextContentDialog extends StatefulWidget {
-  const _TextContentDialog({required this.title, this.initial = ''});
+  const _TextContentDialog({
+    required this.title,
+    this.initial = '',
+    this.label = 'Text',
+    this.hint = 'What should it say?',
+  });
 
   final String title;
   final String initial;
+  final String label;
+  final String? hint;
 
   @override
   State<_TextContentDialog> createState() => _TextContentDialogState();
@@ -883,9 +911,9 @@ class _TextContentDialogState extends State<_TextContentDialog> {
         autofocus: true,
         textInputAction: TextInputAction.done,
         onSubmitted: (_) => _submit(),
-        decoration: const InputDecoration(
-          labelText: 'Text',
-          hintText: 'What should it say?',
+        decoration: InputDecoration(
+          labelText: widget.label,
+          hintText: widget.hint,
         ),
       ),
       actions: <Widget>[
@@ -15801,8 +15829,12 @@ class _EditorScreenState extends State<EditorScreen> {
     ];
   }
 
-  /// One placeholder tool as a strip tile: tapping it keeps the
-  /// "arrives in a later milestone" snackbar.
+  /// One not-yet-runnable tool as a strip tile. Since the
+  /// strip honesty sweep (2026-12-05) the only tiles that
+  /// reach here are the two AI Studio brains still in
+  /// training, and each carries its own plain-words reason
+  /// (EditorTool.note) — the tap explains what the feature is
+  /// waiting for instead of promising a milestone.
   Widget _toolTile(EditorTool tool) {
     return _DockTile(
       icon: tool.icon,
@@ -15810,7 +15842,7 @@ class _EditorScreenState extends State<EditorScreen> {
       premium: tool.premium,
       onTap: () => _showSnack(
         context,
-        '${tool.name} arrives in a later milestone',
+        tool.note ?? '${tool.name} is not available in this build',
       ),
     );
   }
@@ -18931,8 +18963,12 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// Placeholder settings sheet behind the header gear: a few inert
-  /// rows for now (real project settings land in later slices).
+  /// Settings sheet behind the header gear. Every row does
+  /// something real (strip honesty sweep, 2026-12-05): Rename
+  /// renames the open project through the store, About shows
+  /// this project's actual facts. The old "Help & feedback"
+  /// row was removed — there is no help destination in the
+  /// app yet, so the row could only ever have been a stub.
   void _openSettings() {
     showModalBottomSheet<void>(
       context: context,
@@ -18942,11 +18978,6 @@ class _EditorScreenState extends State<EditorScreen> {
             BorderRadius.vertical(top: Radius.circular(VydraRadii.sheet)),
       ),
       builder: (BuildContext sheetContext) {
-        void inert(String label) {
-          Navigator.of(sheetContext).pop();
-          _showSnack(context, '$label arrives in a later milestone');
-        }
-
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
@@ -18977,21 +19008,81 @@ class _EditorScreenState extends State<EditorScreen> {
                 _SettingsRow(
                   icon: Icons.drive_file_rename_outline,
                   label: 'Rename project',
-                  onTap: () => inert('Rename project'),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    _renameProject();
+                  },
                 ),
                 _SettingsRow(
                   icon: Icons.info_outline,
                   label: 'About this project',
-                  onTap: () => inert('Project details'),
-                ),
-                _SettingsRow(
-                  icon: Icons.help_outline,
-                  label: 'Help & feedback',
-                  onTap: () => inert('Help & feedback'),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    _showProjectDetails();
+                  },
                 ),
               ],
             ),
           ),
+        );
+      },
+    );
+  }
+
+  /// Rename the open project (Settings sheet): the name
+  /// dialog prefilled with the current name. A cancelled,
+  /// blank or unchanged name keeps the old one; a real change
+  /// persists through the store like every other project edit
+  /// and refreshes the header.
+  Future<void> _renameProject() async {
+    final String? text = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => _TextContentDialog(
+        title: 'Rename project',
+        initial: widget.project.name,
+        label: 'Project name',
+        hint: null,
+      ),
+    );
+    if (text == null || !mounted) return;
+    final String name = text.trim();
+    if (name.isEmpty || name == widget.project.name) return;
+    setState(() {
+      widget.project.name = name;
+    });
+    await widget.store.update(widget.project);
+  }
+
+  /// The open project's actual facts (Settings sheet): name,
+  /// kind, creation date and the current edit's shape, all
+  /// read from the live project and editor state — nothing
+  /// canned.
+  void _showProjectDetails() {
+    final Project p = widget.project;
+    final PhotoDoc? doc = _photoDoc;
+    final List<String> lines = <String>[
+      'Name: ${p.name}',
+      'Type: ${p.isPhoto ? 'Photo project' : 'Video project'}',
+      'Created: ${_formatDate(p.createdAt)}',
+      if (!p.isPhoto)
+        'Edit: ${_clips.length} '
+            'clip${_clips.length == 1 ? '' : 's'} · '
+            '${_formatDuration(Duration(milliseconds: _editDurationMs))}',
+      if (p.isPhoto && doc != null)
+        'Layers: ${doc.layers.length}',
+    ];
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('About this project'),
+          content: Text(lines.join('\n')),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Done'),
+            ),
+          ],
         );
       },
     );
@@ -21064,7 +21155,7 @@ class _DockTile extends StatelessWidget {
   }
 }
 
-/// One inert row in the placeholder settings sheet.
+/// One row in the editor's settings sheet.
 class _SettingsRow extends StatelessWidget {
   const _SettingsRow({
     required this.icon,
