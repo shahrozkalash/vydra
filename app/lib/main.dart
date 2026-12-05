@@ -1252,25 +1252,33 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            const VydraIconArt(size: 42),
-            const SizedBox(width: 10),
-            const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                VydraWordmark(fontSize: 25),
-                Text(
-                  'Edit • Create • Inspire',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    letterSpacing: 1.2,
-                    color: VydraColors.textSecondary,
-                  ),
-                ),
-              ],
-            ),
-            const Spacer(),
-            _buildPassPill(),
+            const VydraIconArt(size: 36),
             const SizedBox(width: 8),
+            // The wordmark column flexes (layout rescue): at
+            // 360dp the old fixed row — icon 42 + wordmark +
+            // pill + gear — overflowed right by 37px. The
+            // pill and gear now keep their size; the brand
+            // text truncates instead.
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  VydraWordmark(fontSize: 22),
+                  Text(
+                    'Edit • Create • Inspire',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      letterSpacing: 1.1,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            _buildPassPill(),
+            const SizedBox(width: 6),
             _glassCircleButton(
               Icons.settings_outlined,
               () => setState(() => _shellTab = 3),
@@ -1369,7 +1377,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         return GestureDetector(
           onTap: () => setState(() => _shellTab = 2),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
             decoration: BoxDecoration(
               gradient: VydraColors.glassSheen,
               color: VydraColors.glassSurface,
@@ -1381,14 +1389,14 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               children: <Widget>[
                 const Icon(
                   Icons.workspace_premium,
-                  size: 15,
+                  size: 13,
                   color: Color(0xFFD9BB8E),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 5),
                 Text(
                   label,
                   style: const TextStyle(
-                    fontSize: 12,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w600,
                     color: VydraColors.textPrimary,
                   ),
@@ -1396,7 +1404,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                 const SizedBox(width: 2),
                 const Icon(
                   Icons.chevron_right,
-                  size: 14,
+                  size: 12,
                   color: VydraColors.textSecondary,
                 ),
               ],
@@ -1412,15 +1420,15 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 38,
-        height: 38,
+        width: 34,
+        height: 34,
         decoration: BoxDecoration(
           gradient: VydraColors.glassSheen,
           color: VydraColors.glassSurface,
           shape: BoxShape.circle,
           border: Border.all(color: VydraColors.border),
         ),
-        child: Icon(icon, size: 19, color: VydraColors.textPrimary),
+        child: Icon(icon, size: 17, color: VydraColors.textPrimary),
       ),
     );
   }
@@ -1835,34 +1843,53 @@ class _StudioCard extends StatelessWidget {
                     ],
                   ),
                 )
-              : Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      ChromeEmblem(kind: emblem, size: 66),
-                      const SizedBox(height: 12),
-                      Text(
-                        name,
-                        style: const TextStyle(
-                          fontSize: 16.5,
-                          fontWeight: FontWeight.w700,
-                          color: VydraColors.textPrimary,
+              : LayoutBuilder(
+                  builder:
+                      (BuildContext context, BoxConstraints constraints) {
+                    // Layout rescue: the emblem scales with
+                    // the card's width and the whole column
+                    // sits in a scale-down FittedBox, so the
+                    // card's content can never overflow its
+                    // AspectRatio height (it did by 27px at
+                    // 360dp with the fixed 66px emblem).
+                    final double emblemSize =
+                        (constraints.maxWidth * 0.34).clamp(44.0, 58.0);
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            ChromeEmblem(kind: emblem, size: emblemSize),
+                            const SizedBox(height: 8),
+                            Text(
+                              name,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: VydraColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              tagline,
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: VydraColors.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            _arrowButton(),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 3),
-                      Text(
-                        tagline,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: VydraColors.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      _arrowButton(),
-                    ],
-                  ),
+                    );
+                  },
                 ),
         ),
       ),
@@ -6888,7 +6915,7 @@ class _EditorScreenState extends State<EditorScreen> {
               // column mid-animation and shake the stage.
               // Leaving the tab brings the strip back.
               if (_tab == 5)
-                const SizedBox(height: 104)
+                const SizedBox(height: 96)
               else
                 _buildToolsStrip(),
             ],
@@ -7059,6 +7086,47 @@ class _EditorScreenState extends State<EditorScreen> {
     return null;
   }
 
+  /// Whether any tool panel is open — the flag-only mirror
+  /// of [_activePanel] (builds no widgets), for layout
+  /// budgeting in [_buildCenterSection].
+  bool get _panelOpenCheap {
+    if (_photoMode) return _photoPanel != null;
+    if (_tab == 0 && _canTrim) {
+      return _trimOpen || _speedOpen || _textOpen;
+    }
+    if (_tab == 1) return _colorPanel != null || _gradeOpen;
+    if (_tab == 2) return _fxPanel != null;
+    if (_tab == 3) return _audioPanel != null;
+    if (_tab == 4) return _aiPanel != null;
+    return false;
+  }
+
+  /// The portrait timeline's total height under the layout
+  /// budget tiers, mirroring [_buildTimeline]'s own maths
+  /// (lane heights by tier, the lane-scale guard included) —
+  /// the center section uses it to decide whether the quick
+  /// dock's cards fit under the protected stage share.
+  double _timelineEstimate({required bool slim, required bool mini}) {
+    final double v1 = (_filmstripOpen && !_previewingExport)
+        ? (mini ? 40 : (slim ? 44 : 48))
+        : (mini ? 32 : 34);
+    final double text = mini ? 24 : (slim ? 27 : 30);
+    final double a1 = mini ? 30 : (slim ? 32 : 34);
+    final double extra = mini ? 30 : (slim ? 32 : 34);
+    final double gap = (mini || slim) ? 3 : 4;
+    double lanes = v1 + a1;
+    int laneCount = 2;
+    if (!_previewingExport) {
+      lanes += text + extra * (_vTracks.length + _aTracks.length);
+      laneCount += 1 + _vTracks.length + _aTracks.length;
+    }
+    lanes += gap * (laneCount - 1);
+    final double allowance =
+        MediaQuery.sizeOf(context).longestSide * 0.40;
+    if (lanes > allowance) lanes = allowance;
+    return (mini ? 10 : 12) + 46 + lanes + (mini ? 26 : 28);
+  }
+
   /// One open tool panel in its shell, sized by FLEX SHARE
   /// (panel layout round + addendum, 2026-12-05): the slot
   /// and the stage split the space above the timeline by
@@ -7096,12 +7164,50 @@ class _EditorScreenState extends State<EditorScreen> {
         children: <Widget>[
           _buildEditorHeader(),
           _buildStudioSwitcher(),
-          _buildStageNameRow(),
           _buildPreview(),
-          _buildStageMetaRow(),
+          _buildStageInfoRow(),
           Expanded(child: _buildExportStage()),
         ],
       );
+    }
+    // THE LAYOUT BUDGET (layout rescue, 2026-12-05): every
+    // zone in the portrait column has a fixed, known height
+    // except the stage, which takes what is left — and the
+    // budget protects it. The quick dock's cards are the
+    // flexible zone: they render only when, after every fixed
+    // zone is paid for, the stage still keeps at least ~28%
+    // of the body height; otherwise the dock collapses to its
+    // icon row and the stage takes the difference. Height
+    // tiers (by screen height): slim under 790, mini under
+    // 690 — the header, switcher, lanes and dock all slim
+    // themselves on the same tiers.
+    final double screenH = MediaQuery.sizeOf(context).height;
+    final double bodyH = screenH - MediaQuery.paddingOf(context).top;
+    final bool mini = screenH < 690;
+    final bool slim = screenH < 790;
+    final bool dockWanted = _tab == 0 &&
+        _showTimeline &&
+        !_previewingExport &&
+        !_panelOpenCheap;
+    double cardsHeight = 0;
+    if (dockWanted) {
+      final double headerH = mini ? 43 : 47;
+      final double switcherH = mini ? 33 : (slim ? 37 : 41);
+      const double infoH = 20;
+      const double stripH = 170; // 6 gap + 68 bar + 96 nav clearance
+      final double dockIconH = mini ? 45 : 47;
+      final double fixed = headerH +
+          switcherH +
+          infoH +
+          stripH +
+          dockIconH +
+          _timelineEstimate(slim: slim, mini: mini);
+      // The cards grow the dock by 125 (5 gap + 120 cards);
+      // they show only if the stage keeps its protected
+      // share after paying for them.
+      if (bodyH - fixed - 125 >= bodyH * 0.28) {
+        cardsHeight = 120;
+      }
     }
     return Column(
       key: ValueKey<String>('tab-$_tab'),
@@ -7120,20 +7226,17 @@ class _EditorScreenState extends State<EditorScreen> {
                   active != null && _expandedPanelId == active.id;
               return Column(
                 children: <Widget>[
-                  _buildStageNameRow(),
                   Expanded(
                     flex: panelExpanded ? 1 : 11,
                     child: _buildPreview(fill: true),
                   ),
-                  _buildStageMetaRow(),
+                  _buildStageInfoRow(),
                   if (active != null)
                     _panelSlot(active.id, active.panel, panelExpanded),
-                  if (_showTimeline) _buildTimeline(),
-                  if (_tab == 0 &&
-                      active == null &&
-                      _showTimeline &&
-                      !_previewingExport)
-                    _buildQuickDock(),
+                  if (_showTimeline)
+                    _buildTimeline(slim: slim, mini: mini),
+                  if (dockWanted && active == null)
+                    _buildQuickDock(cardsHeight: cardsHeight),
                 ],
               );
             },
@@ -7614,6 +7717,15 @@ class _EditorScreenState extends State<EditorScreen> {
   /// retries. Mirrors the Audio Editor's peaks pattern.
   final Map<String, List<double>> _a1Peaks = <String, List<double>>{};
   final Set<String> _a1PeaksInFlight = <String>{};
+
+  /// Extra A-track entries' real-peaks cache (layout rescue):
+  /// the same lazy native peaks as A1's, keyed the same way,
+  /// so A2/A3 entries draw real mint waveforms inside their
+  /// blocks instead of plain fills. Shares [_a1Peaks]' failure
+  /// convention: an empty list means undecodable, hashed
+  /// styling forever, no retries.
+  final Map<String, List<double>> _entryPeaks = <String, List<double>>{};
+  final Set<String> _entryPeaksInFlight = <String>{};
   final ScrollController _timelineScroll = ScrollController();
   bool _timelinePinching = false;
   final Map<int, Offset> _timelinePointers = <int, Offset>{};
@@ -16767,8 +16879,10 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The floating clip bar (VYDRA STUDIO): a glass pill above
-  /// the timeline naming the current selection and carrying
+  /// The floating clip bar (VYDRA STUDIO): a glass pill that
+  /// floats ON the timeline at the selection (layout rescue:
+  /// it no longer takes a row of its own), naming the current
+  /// selection and carrying
   /// its contextual actions — Split, Delete (red), Speed,
   /// Reverse, Zoom-to-selection, plus the per-part mute and
   /// Separate-audio actions for sound selections and Edit for
@@ -16828,16 +16942,21 @@ class _EditorScreenState extends State<EditorScreen> {
     } else {
       label = '${_clips.length} clips — tap a clip to select it';
     }
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
-        decoration: BoxDecoration(
-          gradient: VydraColors.glassSheen,
-          color: VydraColors.glassSurface,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: VydraColors.border),
-        ),
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+      decoration: BoxDecoration(
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: VydraColors.border),
+        boxShadow: const <BoxShadow>[
+          BoxShadow(
+            color: Color(0x66000000),
+            blurRadius: 10,
+            offset: Offset(0, 3),
+          ),
+        ],
+      ),
         child: Row(
           children: <Widget>[
             Expanded(
@@ -16935,7 +17054,6 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
           ],
         ),
-      ),
     );
   }
 
@@ -16999,18 +17117,18 @@ class _EditorScreenState extends State<EditorScreen> {
       },
       borderRadius: BorderRadius.circular(8),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.symmetric(vertical: 2),
         child: Row(
           children: <Widget>[
-            Icon(icon, size: 15, color: VydraColors.silver),
-            const SizedBox(width: 8),
+            Icon(icon, size: 13, color: VydraColors.silver),
+            const SizedBox(width: 6),
             Expanded(
               child: Text(
                 pass ? '$label 💎' : label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 10.5,
                   color: VydraColors.textPrimary,
                 ),
               ),
@@ -17030,9 +17148,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// surface, tiny gold caps header, real shortcuts inside.
   Widget _dockCard(String title, List<Widget> children) {
     return Container(
-      width: 218,
-      margin: const EdgeInsets.only(right: 10),
-      padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+      padding: const EdgeInsets.fromLTRB(10, 7, 10, 6),
       decoration: BoxDecoration(
         gradient: VydraColors.glassSheen,
         color: VydraColors.glassSurface,
@@ -17051,7 +17167,7 @@ class _EditorScreenState extends State<EditorScreen> {
               color: VydraColors.accent,
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 3),
           ...children,
         ],
       ),
@@ -17073,7 +17189,7 @@ class _EditorScreenState extends State<EditorScreen> {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Container(
-              height: 40,
+              height: 26,
               decoration: BoxDecoration(
                 color: VydraColors.surface,
                 borderRadius: BorderRadius.circular(10),
@@ -17081,7 +17197,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
               child: Center(child: glyph),
             ),
-            const SizedBox(height: 3),
+            const SizedBox(height: 2),
             Text(
               label,
               style: const TextStyle(
@@ -17099,15 +17215,19 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The quick dock (VYDRA STUDIO): a slim shortcut row under
   /// the timeline plus the categorised sub-dock cards. Shown
   /// only in the Edit tab's no-panel state (a panel opening
-  /// replaces it, per the panel rules). The sub-dock is a
-  /// horizontally swipeable card row — three stacked cards
-  /// would overflow real phone heights; swiping keeps every
-  /// card full-size. Every shortcut opens the real panel or
-  /// runs the real action it names; Pass features keep their
-  /// 💎 and their gating inside their own panels.
-  Widget _buildQuickDock() {
+  /// replaces it, per the panel rules). Layout rescue: the
+  /// cards sit in ONE row of three compact cards at a fixed
+  /// height the layout budget approved ([cardsHeight] > 0);
+  /// on shorter screens the budget passes 0 and the dock is
+  /// just the icon row, so the zone can never overflow the
+  /// column — every card destination stays reachable through
+  /// the tools strip either way. Every shortcut opens the
+  /// real panel or runs the real action it names; Pass
+  /// features keep their 💎 and their gating inside their
+  /// own panels.
+  Widget _buildQuickDock({double cardsHeight = 0}) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      padding: const EdgeInsets.fromLTRB(16, 3, 16, 3),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -17145,148 +17265,175 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 158,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: <Widget>[
-                _dockCard(
-                  'ADJUST',
-                  <Widget>[
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        _dockMiniTile(
-                          'Curves',
-                          CustomPaint(
-                            size: const Size(30, 24),
-                            painter: _MiniCurvePainter(),
-                          ),
-                          () => _dockGo(1, () => _openGradePanelAt('tools')),
-                        ),
-                        const SizedBox(width: 8),
-                        _dockMiniTile(
-                          'Scopes',
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: <Widget>[
-                              for (final double h in <double>[8, 15, 11, 19, 13])
-                                Container(
-                                  width: 3,
-                                  height: h,
-                                  margin:
-                                      const EdgeInsets.symmetric(horizontal: 1),
-                                  color: VydraColors.accent,
-                                ),
-                            ],
-                          ),
-                          () => _dockGo(1, () => _toggleColorPanel('scopes')),
-                        ),
-                        const SizedBox(width: 8),
-                        _dockMiniTile(
-                          'HSL',
-                          Container(
-                            width: 30,
-                            height: 14,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(3),
-                              gradient: const LinearGradient(
-                                colors: <Color>[
-                                  Color(0xFFE74C3C),
-                                  Color(0xFFF1C40F),
-                                  Color(0xFF2ECC71),
-                                  Color(0xFF3498DB),
-                                  Color(0xFF9B59B6),
+          if (cardsHeight > 0) ...<Widget>[
+            const SizedBox(height: 5),
+            // The three sub-dock cards in ONE row (the
+            // mockup's arrangement), at a fixed compact
+            // height the layout budget approved — the zone
+            // never grows the column; on shorter screens the
+            // budget collapses the dock to the icon row
+            // above and every card destination stays one
+            // tap away through the tools strip.
+            SizedBox(
+              height: cardsHeight,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Expanded(
+                    child: _dockCard(
+                      'ADJUST',
+                      <Widget>[
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            _dockMiniTile(
+                              'Curves',
+                              CustomPaint(
+                                size: const Size(26, 17),
+                                painter: _MiniCurvePainter(),
+                              ),
+                              () => _dockGo(
+                                  1, () => _openGradePanelAt('tools')),
+                            ),
+                            const SizedBox(width: 6),
+                            _dockMiniTile(
+                              'Scopes',
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.end,
+                                children: <Widget>[
+                                  for (final double h in <double>[
+                                    5,
+                                    10,
+                                    7,
+                                    13,
+                                    9
+                                  ])
+                                    Container(
+                                      width: 3,
+                                      height: h,
+                                      margin: const EdgeInsets.symmetric(
+                                          horizontal: 1),
+                                      color: VydraColors.accent,
+                                    ),
                                 ],
                               ),
+                              () => _dockGo(
+                                  1, () => _toggleColorPanel('scopes')),
                             ),
-                          ),
+                            const SizedBox(width: 6),
+                            _dockMiniTile(
+                              'HSL',
+                              Container(
+                                width: 26,
+                                height: 11,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(3),
+                                  gradient: const LinearGradient(
+                                    colors: <Color>[
+                                      Color(0xFFE74C3C),
+                                      Color(0xFFF1C40F),
+                                      Color(0xFF2ECC71),
+                                      Color(0xFF3498DB),
+                                      Color(0xFF9B59B6),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              () => _dockGo(
+                                  1, () => _openGradePanelAt('tools')),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        _dockRow(
+                          Icons.tune,
+                          'Grade tools',
                           () => _dockGo(1, () => _openGradePanelAt('tools')),
+                        ),
+                        _dockRow(
+                          Icons.blur_circular,
+                          'Mask blur',
+                          () => _dockGo(1, () => _toggleColorPanel('mask')),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    _dockRow(
-                      Icons.tune,
-                      'Grade tools',
-                      () => _dockGo(1, () => _openGradePanelAt('tools')),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _dockCard(
+                      'FX & BEAT',
+                      <Widget>[
+                        _dockRow(
+                          Icons.auto_fix_high,
+                          'FX overlays',
+                          () => _dockGo(2, () => _toggleFxPanel('overlays')),
+                        ),
+                        _dockRow(
+                          Icons.view_in_ar,
+                          '3D Track',
+                          () => _dockGo(2, () => _toggleFxPanel('track')),
+                        ),
+                        _dockRow(
+                          Icons.music_note,
+                          'Beat Pump',
+                          () => _dockGo(3, () => _toggleAudioPanel('pump')),
+                          pass: true,
+                        ),
+                        _dockRow(
+                          Icons.album,
+                          'DJ Blend',
+                          () => _dockGo(3, () => _toggleAudioPanel('blend')),
+                          pass: true,
+                        ),
+                        _dockRow(
+                          Icons.record_voice_over,
+                          'Voice Enhance',
+                          () => _dockGo(3, () => _toggleAudioPanel('voice')),
+                        ),
+                      ],
                     ),
-                    _dockRow(
-                      Icons.blur_circular,
-                      'Mask blur',
-                      () => _dockGo(1, () => _toggleColorPanel('mask')),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _dockCard(
+                      'AI SESSION',
+                      <Widget>[
+                        _dockRow(
+                          Icons.chat_bubble_outline,
+                          'Describe your edit',
+                          () => _dockGo(4, () => _toggleAiPanel('session')),
+                          pass: true,
+                        ),
+                        _dockRow(
+                          Icons.copy_all_outlined,
+                          'Match This Edit',
+                          () => _dockGo(4, () => _toggleAiPanel('match')),
+                          pass: true,
+                        ),
+                        _dockRow(
+                          Icons.key,
+                          'Connect API key',
+                          () => _dockGo(4, () => _toggleAiPanel('connect')),
+                        ),
+                        _dockRow(
+                          Icons.image_search,
+                          'Best Thumbnail',
+                          () => _dockGo(4, () => _toggleAiPanel('thumb')),
+                        ),
+                        _dockRow(
+                          Icons.brush,
+                          'Brush Tracker',
+                          () => _onTabSelected(4),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                _dockCard(
-                  'FX & BEAT',
-                  <Widget>[
-                    _dockRow(
-                      Icons.auto_fix_high,
-                      'FX overlays',
-                      () => _dockGo(2, () => _toggleFxPanel('overlays')),
-                    ),
-                    _dockRow(
-                      Icons.view_in_ar,
-                      '3D Track',
-                      () => _dockGo(2, () => _toggleFxPanel('track')),
-                    ),
-                    _dockRow(
-                      Icons.brush,
-                      'Brush Tracker',
-                      () => _onTabSelected(4),
-                    ),
-                    _dockRow(
-                      Icons.music_note,
-                      'Beat Pump',
-                      () => _dockGo(3, () => _toggleAudioPanel('pump')),
-                      pass: true,
-                    ),
-                    _dockRow(
-                      Icons.album,
-                      'DJ Blend',
-                      () => _dockGo(3, () => _toggleAudioPanel('blend')),
-                      pass: true,
-                    ),
-                    _dockRow(
-                      Icons.record_voice_over,
-                      'Voice Enhance',
-                      () => _dockGo(3, () => _toggleAudioPanel('voice')),
-                    ),
-                  ],
-                ),
-                _dockCard(
-                  'AI SESSION',
-                  <Widget>[
-                    _dockRow(
-                      Icons.chat_bubble_outline,
-                      'Describe your edit',
-                      () => _dockGo(4, () => _toggleAiPanel('session')),
-                      pass: true,
-                    ),
-                    _dockRow(
-                      Icons.copy_all_outlined,
-                      'Match This Edit',
-                      () => _dockGo(4, () => _toggleAiPanel('match')),
-                      pass: true,
-                    ),
-                    _dockRow(
-                      Icons.key,
-                      'Connect API key',
-                      () => _dockGo(4, () => _toggleAiPanel('connect')),
-                    ),
-                    _dockRow(
-                      Icons.image_search,
-                      'Best Thumbnail',
-                      () => _dockGo(4, () => _toggleAiPanel('thumb')),
-                    ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -17369,17 +17516,19 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The VYDRA STUDIO transport (design phase): two slim gold
-  /// rows docked in the timeline block. Row 1: play, previous /
-  /// next clip boundary, the timeline zoom group, and THE
-  /// undo/redo pair at right (its one home). Row 2: the rotary
-  /// SPEED dial as hero control (0.25x – 4x, drag vertically,
+  /// The VYDRA STUDIO transport (design phase; layout rescue
+  /// revision): ONE slim gold row docked in the timeline
+  /// block — play, previous / next clip boundary, the rotary
+  /// SPEED dial inline (0.25x – 4x, drag vertically,
   /// double-tap resets to 1x; it sets the selected / current
   /// clip's speed through the same [_applySpeed] the Speed
-  /// panel uses) and the aspect chips wired to the export
-  /// preset. No seek slider — the lanes seek, tapping the
-  /// stage toggles play, and the timecode lives in the stage
-  /// meta row under the preview.
+  /// panel uses), and THE undo/redo pair at right (its one
+  /// home). The Phase 1 two-row split (a second row for the
+  /// dial + aspect chips) cost the stage ~40px, so the
+  /// timeline zoom group and the aspect chips moved to the
+  /// timeline's bottom control row. No seek slider — the
+  /// lanes seek, tapping the stage toggles play, and the
+  /// timecode lives in the stage info row under the preview.
   Widget _buildTransportHeader() {
     final VideoPlayerController controller = _controller!;
     return ValueListenableBuilder<VideoPlayerValue>(
@@ -17393,137 +17542,70 @@ class _EditorScreenState extends State<EditorScreen> {
         final int positionMs = editClock
             ? _editPositionMs(value.position.inMilliseconds)
             : value.position.inMilliseconds;
-        final int totalMs = editClock
-            ? _editDurationMs
-            : value.duration.inMilliseconds;
         final int speedTarget = _speedTargetIndex;
         final double dialSpeed =
             speedTarget >= 0 && speedTarget < _clips.length
                 ? _clips[speedTarget].speed
                 : 1.0;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            SizedBox(
-              height: 36,
-              child: Row(
-                children: <Widget>[
-                  IconButton(
-                    icon: Icon(
-                      value.isPlaying ? Icons.pause : Icons.play_arrow,
-                      size: 20,
-                      color: VydraColors.accent,
-                    ),
-                    tooltip: value.isPlaying ? 'Pause' : 'Play',
-                    onPressed: _togglePlay,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 36,
-                      minHeight: 36,
-                    ),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  _HistoryButton(
-                    icon: Icons.skip_previous,
-                    tooltip: 'Previous clip',
-                    onPressed: editClock
-                        ? () => _seekToBoundary(false, positionMs)
-                        : null,
-                  ),
-                  const SizedBox(width: 2),
-                  _HistoryButton(
-                    icon: Icons.skip_next,
-                    tooltip: 'Next clip',
-                    onPressed: editClock
-                        ? () => _seekToBoundary(true, positionMs)
-                        : null,
-                  ),
-                  const SizedBox(width: 6),
-                  // Timeline zoom: − / scale / + for the lanes
-                  // below; a two-finger pinch on the lanes does
-                  // the same, anchored at the pinch.
-                  _HistoryButton(
-                    icon: Icons.remove,
-                    tooltip: 'Zoom timeline out',
-                    onPressed:
-                        totalMs > 0 ? () => _zoomTimelineBy(1 / 1.5) : null,
-                  ),
-                  const SizedBox(width: 2),
-                  GestureDetector(
-                    onTap: _timelinePps == null ? null : _resetTimelineZoom,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        gradient: VydraColors.glassSheen,
-                        color: VydraColors.glassSurface,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: VydraColors.border),
-                      ),
-                      child: Text(
-                        _timelinePps == null
-                            ? 'Fit'
-                            : '${_timelinePps!.toStringAsFixed(0)} px/s',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: _timelinePps == null
-                              ? VydraColors.textTertiary
-                              : VydraColors.silver,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  _HistoryButton(
-                    icon: Icons.add,
-                    tooltip: 'Zoom timeline in',
-                    onPressed:
-                        totalMs > 0 ? () => _zoomTimelineBy(1.5) : null,
-                  ),
-                  const Spacer(),
-                  // THE undo/redo pair — its one home (Premium
-                  // Feel dedupe): always visible here in the
-                  // transport header, so it also serves right
-                  // after a delete, when the selection row may
-                  // have closed.
-                  _HistoryButton(
-                    icon: Icons.undo,
-                    tooltip: 'Undo',
-                    onPressed: _undoStack.isEmpty ? null : _undo,
-                  ),
-                  const SizedBox(width: 4),
-                  _HistoryButton(
-                    icon: Icons.redo,
-                    tooltip: 'Redo',
-                    onPressed: _redoStack.isEmpty ? null : _redo,
-                  ),
-                ],
+        return SizedBox(
+          height: 46,
+          child: Row(
+            children: <Widget>[
+              IconButton(
+                icon: Icon(
+                  value.isPlaying ? Icons.pause : Icons.play_arrow,
+                  size: 20,
+                  color: VydraColors.accent,
+                ),
+                tooltip: value.isPlaying ? 'Pause' : 'Play',
+                onPressed: _togglePlay,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(
+                  minWidth: 36,
+                  minHeight: 36,
+                ),
+                visualDensity: VisualDensity.compact,
               ),
-            ),
-            SizedBox(
-              height: 50,
-              child: Row(
-                children: <Widget>[
-                  const SizedBox(width: 2),
-                  _SpeedDial(
-                    speed: dialSpeed,
-                    enabled: _clips.isNotEmpty && !_previewingExport,
-                    onApply: _applySpeed,
-                  ),
-                  const Spacer(),
-                  _aspectChip('reels', '9:16'),
-                  const SizedBox(width: 6),
-                  _aspectChip('youtube', '16:9'),
-                  const SizedBox(width: 6),
-                  _aspectChip('square', '1:1'),
-                  const SizedBox(width: 2),
-                ],
+              _HistoryButton(
+                icon: Icons.skip_previous,
+                tooltip: 'Previous clip',
+                onPressed: editClock
+                    ? () => _seekToBoundary(false, positionMs)
+                    : null,
               ),
-            ),
-          ],
+              const SizedBox(width: 2),
+              _HistoryButton(
+                icon: Icons.skip_next,
+                tooltip: 'Next clip',
+                onPressed: editClock
+                    ? () => _seekToBoundary(true, positionMs)
+                    : null,
+              ),
+              const SizedBox(width: 8),
+              _SpeedDial(
+                speed: dialSpeed,
+                enabled: _clips.isNotEmpty && !_previewingExport,
+                onApply: _applySpeed,
+              ),
+              const Spacer(),
+              // THE undo/redo pair — its one home (Premium
+              // Feel dedupe): always visible here in the
+              // transport header, so it also serves right
+              // after a delete, when the selection row may
+              // have closed.
+              _HistoryButton(
+                icon: Icons.undo,
+                tooltip: 'Undo',
+                onPressed: _undoStack.isEmpty ? null : _undo,
+              ),
+              const SizedBox(width: 4),
+              _HistoryButton(
+                icon: Icons.redo,
+                tooltip: 'Redo',
+                onPressed: _redoStack.isEmpty ? null : _redo,
+              ),
+            ],
+          ),
         );
       },
     );
@@ -17764,7 +17846,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// this block, so the lanes carry only the static end labels.
   /// Lanes are assembled from a small spec list so future lanes
   /// slot in as extra rows.
-  Widget _buildTimeline() {
+  Widget _buildTimeline({bool slim = false, bool mini = false}) {
     final VideoPlayerController controller = _controller!;
     final int totalMs =
         _previewingExport ? _durationMs : _editDurationMs;
@@ -17774,22 +17856,54 @@ class _EditorScreenState extends State<EditorScreen> {
         !_previewingExport ? _selectedOverlay : null;
     const double headerWidth = 30;
     const double headerGap = 6;
-    const double laneHeight = 34;
+    // Lane heights by budget tier (layout rescue): the rack
+    // slims on short screens, and a scale guard caps the
+    // lanes' total height, so no combination of screen size
+    // and track count can push the stage off screen or
+    // overflow the column — extra tracks shrink the lanes
+    // a little instead of eating the preview.
+    final double gapH = (mini || slim) ? 3 : 4;
+    double v1Height = (_filmstripOpen && !_previewingExport)
+        ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
+        : (mini ? 32 : 34);
+    double textHeight = mini ? 24 : (slim ? 27 : 30);
+    double laneHeight = mini ? 30 : (slim ? 32 : 34);
+    {
+      double heightsSum = v1Height +
+          laneHeight *
+              (1 +
+                  (_previewingExport
+                      ? 0
+                      : _vTracks.length + _aTracks.length));
+      if (!_previewingExport) heightsSum += textHeight;
+      final int laneCount = 2 +
+          (_previewingExport
+              ? 0
+              : 1 + _vTracks.length + _aTracks.length);
+      final double natural = heightsSum + gapH * (laneCount - 1);
+      final double allowance =
+          MediaQuery.sizeOf(context).longestSide * 0.40;
+      if (natural > allowance && natural > 0) {
+        final double s = allowance / natural;
+        v1Height = math.max(16, v1Height * s);
+        textHeight = math.max(16, textHeight * s);
+        laneHeight = math.max(16, laneHeight * s);
+      }
+    }
+    final bool showBar = !_previewingExport &&
+        (selectedClip != null ||
+            selectedOverlay != null ||
+            _validA1Sel != null ||
+            _selectedTextId != null ||
+            _partsMode);
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+      padding: EdgeInsets.fromLTRB(16, mini ? 5 : 7, 16, 5),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           _buildTransportHeader(),
-          const SizedBox(height: 4),
-          if (!_previewingExport &&
-              (selectedClip != null ||
-                  selectedOverlay != null ||
-                  _validA1Sel != null ||
-                  _selectedTextId != null ||
-                  _partsMode))
-            _buildFloatingClipBar(),
+          const SizedBox(height: 2),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final double laneWidth =
@@ -17837,6 +17951,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       contentWidth,
                       totalMs,
                       _vTracks[t],
+                      height: laneHeight,
                       selectedIndex: (selectedOverlay != null &&
                               selectedOverlay.video &&
                               selectedOverlay.track == t)
@@ -17855,10 +17970,14 @@ class _EditorScreenState extends State<EditorScreen> {
               }
               lanes.add((
                 label: 'V1',
-                height: _v1LaneHeight,
+                height: v1Height,
                 muted: false,
                 muteControl: false,
-                track: _buildVideoTrack(contentWidth, totalMs),
+                track: _buildVideoTrack(
+                  contentWidth,
+                  totalMs,
+                  laneHeight: v1Height,
+                ),
                 onTap: _onTimelineTap,
                 onTapUp: _onTimelineTapUp,
                 onLongPress: null,
@@ -17867,10 +17986,14 @@ class _EditorScreenState extends State<EditorScreen> {
               if (!_previewingExport)
                 lanes.add((
                   label: 'Text',
-                  height: 30,
+                  height: textHeight,
                   muted: false,
                   muteControl: false,
-                  track: _buildTextTrack(contentWidth, totalMs),
+                  track: _buildTextTrack(
+                    contentWidth,
+                    totalMs,
+                    height: textHeight,
+                  ),
                   onTap: _onTextLaneTap,
                   onTapUp: _onTextLaneTapUp,
                   onLongPress: null,
@@ -17882,7 +18005,11 @@ class _EditorScreenState extends State<EditorScreen> {
                 muted: audioMuted,
                 muteControl: true,
                 track: _buildAudioTrack(
-                    contentWidth, totalMs, muted: audioMuted),
+                  contentWidth,
+                  totalMs,
+                  height: laneHeight,
+                  muted: audioMuted,
+                ),
                 onTap: _onA1LaneTap,
                 onTapUp: _onA1LaneTapUp,
                 onLongPress: null,
@@ -17899,6 +18026,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       contentWidth,
                       totalMs,
                       _aTracks[t],
+                      height: laneHeight,
                       video: false,
                       muted: _aTrackMutedAt(t),
                       selectedIndex: (selectedOverlay != null &&
@@ -17917,9 +18045,11 @@ class _EditorScreenState extends State<EditorScreen> {
                   ));
                 }
               }
-              return Column(
-                mainAxisSize: MainAxisSize.min,
+              return Stack(
                 children: <Widget>[
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
@@ -17932,7 +18062,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         children: <Widget>[
                           for (int i = 0; i < lanes.length; i++)
                             ...<Widget>[
-                              if (i > 0) const SizedBox(height: 4),
+                              if (i > 0) SizedBox(height: gapH),
                               _laneHeader(
                                 lanes[i].label,
                                 lanes[i].height,
@@ -17979,7 +18109,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                           i < lanes.length;
                                           i++) ...<Widget>[
                                         if (i > 0)
-                                          const SizedBox(height: 4),
+                                          SizedBox(height: gapH),
                                         SizedBox(
                                           height: lanes[i].height,
                                           child: GestureDetector(
@@ -18205,32 +18335,44 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ],
                   ),
-                  // The + chip row under the lanes: header column
-                  // only — the lane area beside it stays empty, and
-                  // the playhead overlay above spans only the lanes
-                  // themselves, never this row. The chip NEVER
-                  // disappears: tracks are repeatable, so there is
-                  // always another one to add (up to the caps the
-                  // menu explains).
-                  const SizedBox(height: 4),
-                  Row(
-                    children: <Widget>[
-                      _addTrackChip(),
-                      const SizedBox(width: headerGap),
-                      const Expanded(child: SizedBox(height: 28)),
-                    ],
-                  ),
                 ],
-              );
+              ),
+              // The floating clip bar (layout rescue): the
+              // mockup floats it ON the timeline at the
+              // selection instead of giving it a row of its
+              // own — the reclaimed row height goes to the
+              // stage. It overlays the lanes' top, aligned to
+              // the selected span's visible centre; deselect
+              // (or an export preview) dismisses it.
+              if (showBar)
+                Positioned(
+                  top: 0,
+                  left: headerWidth + headerGap,
+                  right: 0,
+                  child: Align(
+                    alignment: Alignment(
+                      _barAlignX(contentWidth, laneWidth, totalMs),
+                      -1,
+                    ),
+                    child: _buildFloatingClipBar(),
+                  ),
+                ),
+            ],
+          );
             },
           ),
           const SizedBox(height: 4),
-          Padding(
-            padding:
-                const EdgeInsets.only(left: headerWidth + headerGap),
+          // The bottom control row (layout rescue): the +
+          // Track chip (it never disappears — tracks are
+          // repeatable), the ruler's end labels, the timeline
+          // zoom group and the aspect chips — the two groups
+          // the one-row transport no longer had room for.
+          SizedBox(
+            height: mini ? 26 : 28,
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: <Widget>[
+                _addTrackChip(),
+                const SizedBox(width: headerGap),
                 const Text(
                   '0:00',
                   style: TextStyle(
@@ -18238,6 +18380,63 @@ class _EditorScreenState extends State<EditorScreen> {
                     color: VydraColors.textTertiary,
                   ),
                 ),
+                const Spacer(),
+                _miniTransportButton(
+                  Icons.remove,
+                  'Zoom timeline out',
+                  totalMs > 0 ? () => _zoomTimelineBy(1 / 1.5) : null,
+                ),
+                const SizedBox(width: 2),
+                GestureDetector(
+                  onTap: _timelinePps == null ? null : _resetTimelineZoom,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      gradient: VydraColors.glassSheen,
+                      color: VydraColors.glassSurface,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: VydraColors.border),
+                    ),
+                    child: Text(
+                      _timelinePps == null
+                          ? 'Fit'
+                          : '${_timelinePps!.toStringAsFixed(0)} px/s',
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w600,
+                        color: _timelinePps == null
+                            ? VydraColors.textTertiary
+                            : VydraColors.silver,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                _miniTransportButton(
+                  Icons.add,
+                  'Zoom timeline in',
+                  totalMs > 0 ? () => _zoomTimelineBy(1.5) : null,
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        _aspectChip('reels', '9:16'),
+                        const SizedBox(width: 4),
+                        _aspectChip('youtube', '16:9'),
+                        const SizedBox(width: 4),
+                        _aspectChip('square', '1:1'),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
                 Text(
                   _formatDuration(Duration(milliseconds: totalMs)),
                   style: const TextStyle(
@@ -18249,6 +18448,108 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// The current selection's span as edit-clock fractions of
+  /// the whole edit — the floating clip bar is placed over
+  /// it. Mirrors the bar's own priority (A1 segment, overlay
+  /// entry, text, V1 clip); null when nothing with a span is
+  /// selected (parts mode, no selection).
+  ({double start, double end})? _selectionSpanFrac(int totalMs) {
+    if (totalMs <= 0 || _previewingExport) return null;
+    final ({int clip, int seg})? a1 = _validA1Sel;
+    if (a1 != null && a1.clip >= 0 && a1.clip < _clips.length) {
+      final EditClip c = _clips[a1.clip];
+      final List<({int startMs, int endMs, bool muted})> segs =
+          c.resolvedAudioSegs();
+      if (a1.seg >= 0 && a1.seg < segs.length) {
+        final double rate = c.speed > 0 ? c.speed : 1.0;
+        final int base = _clipStartOffset(a1.clip);
+        return (
+          start: (base + (segs[a1.seg].startMs / rate).round()) / totalMs,
+          end: (base + (segs[a1.seg].endMs / rate).round()) / totalMs,
+        );
+      }
+    }
+    final ({bool video, int track, int index})? ov = _selectedOverlay;
+    if (ov != null) {
+      final List<List<OverlayClip>> tracks =
+          ov.video ? _vTracks : _aTracks;
+      if (ov.track >= 0 && ov.track < tracks.length) {
+        final List<OverlayClip> entries = tracks[ov.track];
+        if (ov.index >= 0 && ov.index < entries.length) {
+          final OverlayClip e = entries[ov.index];
+          return (
+            start: e.startOffsetMs / totalMs,
+            end: e.endOffsetMs / totalMs,
+          );
+        }
+      }
+    }
+    if (_selectedTextId != null) {
+      for (final TextItem t in _texts) {
+        if (t.id == _selectedTextId) {
+          return (start: t.startMs / totalMs, end: t.endMs / totalMs);
+        }
+      }
+    }
+    final int? sel = _validSelectedClip;
+    if (sel != null) {
+      return (
+        start: _clipStartOffset(sel) / totalMs,
+        end: (_clipStartOffset(sel) + _clips[sel].editDurationMs) /
+            totalMs,
+      );
+    }
+    return null;
+  }
+
+  /// Where the floating clip bar sits horizontally over the
+  /// lanes: the selected span's centre in the visible
+  /// viewport's coordinates, as an [Alignment] x in [-1, 1].
+  /// Centre when the span or the scroll state is unavailable.
+  double _barAlignX(double contentWidth, double laneWidth, int totalMs) {
+    final ({double start, double end})? span = _selectionSpanFrac(totalMs);
+    if (span == null || laneWidth <= 0) return 0;
+    final double scroll =
+        _timelineScroll.hasClients ? _timelineScroll.offset : 0;
+    final double centrePx =
+        (span.start + span.end) / 2 * contentWidth - scroll;
+    return ((centrePx / laneWidth) * 2 - 1).clamp(-0.92, 0.92).toDouble();
+  }
+
+  /// A compact 26px transport button for the timeline's
+  /// bottom control row (the zoom group lives there now).
+  Widget _miniTransportButton(
+    IconData icon,
+    String tooltip,
+    VoidCallback? onPressed,
+  ) {
+    final bool enabled = onPressed != null;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            gradient: VydraColors.glassSheen,
+            color: VydraColors.glassSurface,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: VydraColors.border),
+          ),
+          child: Icon(
+            icon,
+            size: 15,
+            color: enabled
+                ? VydraColors.silver
+                : VydraColors.textTertiary,
+          ),
+        ),
       ),
     );
   }
@@ -18271,9 +18572,10 @@ class _EditorScreenState extends State<EditorScreen> {
     VoidCallback? onTap,
     VoidCallback? onLongPress,
   }) {
-    // Type tints (Premium Feel round): video lane chips wear a
-    // plum wash, audio lane chips a violet one — the same
-    // colours as their clip blocks.
+    // Type tints: video lane chips wear a plum wash, audio
+    // lane chips a deep green one (the mockup's audio
+    // colours), the Text lane violet — the same colours as
+    // their lanes' contents.
     final bool isVideoLane = label.startsWith('V');
     final Widget chip = Container(
       width: 30,
@@ -18281,7 +18583,9 @@ class _EditorScreenState extends State<EditorScreen> {
       decoration: BoxDecoration(
         color: isVideoLane
             ? const Color(0xFF2C2136)
-            : const Color(0xFF231A33),
+            : (label.startsWith('A')
+                ? const Color(0xFF16261D)
+                : const Color(0xFF231A33)),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: VydraColors.border),
       ),
@@ -18540,13 +18844,17 @@ class _EditorScreenState extends State<EditorScreen> {
   /// _buildFilmstripBlock. The circle button beside the arrow
   /// appears only in filmstrip mode and flips the frames between
   /// metallic black-and-white and colour.
-  Widget _buildVideoTrack(double width, int totalMs) {
+  Widget _buildVideoTrack(
+    double width,
+    int totalMs, {
+    double? laneHeight,
+  }) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
     final int? selected = !_previewingExport ? _validSelectedClip : null;
     final bool filmstrip = _filmstripOpen && !_previewingExport;
     return Container(
-      height: _v1LaneHeight,
+      height: laneHeight ?? _v1LaneHeight,
       decoration: BoxDecoration(
         color: VydraColors.surfaceRaised,
         borderRadius: BorderRadius.circular(6),
@@ -18771,16 +19079,64 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
-  /// One clip's span of A1 bars: real peak heights when the
-  /// span's peaks are cached, the hashed styling otherwise.
-  Widget _a1ClipBars(int clipIndex, double clipWidth, {bool muted = false}) {
-    final EditClip clip = _clips[clipIndex];
-    _ensureA1Peaks(clip);
-    final List<double>? peaks = _a1Peaks[_a1PeaksKey(clip)];
-    final int barCount = (clipWidth / 4).floor();
+  /// The source span an A-track [entry]'s peaks are decoded
+  /// from: its audio render when one exists (the render file
+  /// holds exactly the entry's span), else the raw source at
+  /// its kept range. Key format matches [_a1PeaksKey]'s.
+  String _entryPeaksKey(OverlayClip entry) {
+    final String path = entry.audioRenderPath ?? entry.sourcePath;
+    final int startMs =
+        entry.audioRenderPath != null ? 0 : entry.sourceInMs;
+    return '$path|$startMs|${startMs + entry.durationMs}';
+  }
+
+  /// Lazily fetches an A-track [entry]'s peaks into
+  /// [_entryPeaks] — the same pattern as [_ensureA1Peaks].
+  void _ensureEntryPeaks(OverlayClip entry) {
+    final String key = _entryPeaksKey(entry);
+    if (_entryPeaks.containsKey(key) ||
+        _entryPeaksInFlight.contains(key)) {
+      return;
+    }
+    _entryPeaksInFlight.add(key);
+    final String path = entry.audioRenderPath ?? entry.sourcePath;
+    final int startMs =
+        entry.audioRenderPath != null ? 0 : entry.sourceInMs;
+    computePeaksNative(
+      sourcePath: path,
+      startMs: startMs,
+      endMs: startMs + entry.durationMs,
+      buckets: 240,
+    ).then((List<double> peaks) {
+      _entryPeaksInFlight.remove(key);
+      if (!mounted) return;
+      setState(() {
+        _entryPeaks[key] = peaks;
+      });
+    }).catchError((Object _) {
+      _entryPeaksInFlight.remove(key);
+      if (!mounted) return;
+      setState(() {
+        _entryPeaks[key] = const <double>[];
+      });
+    });
+  }
+
+  /// One A-track entry's waveform bars: real peaks once
+  /// cached, hashed styling until then — mint and full
+  /// height, like A1's bars.
+  Widget _entryWaveBars(
+    OverlayClip entry,
+    double blockWidth,
+    double laneHeight, {
+    bool muted = false,
+  }) {
+    _ensureEntryPeaks(entry);
+    final List<double>? peaks = _entryPeaks[_entryPeaksKey(entry)];
+    final int barCount = (blockWidth / 4).floor();
     if (barCount <= 0) return const SizedBox.shrink();
     final Color barColor =
-        muted ? const Color(0xFF55486E) : const Color(0xFF9A7BD0);
+        muted ? const Color(0xFF46685A) : const Color(0xFF7FE7B2);
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -18793,8 +19149,46 @@ class _EditorScreenState extends State<EditorScreen> {
                     (peaks[(j * peaks.length ~/ barCount)
                                 .clamp(0, peaks.length - 1)]
                             .clamp(0.0, 1.0) *
-                        26.0)
-                : _waveBarHeight(j + clipIndex * 131),
+                        (laneHeight - 4))
+                : _waveBarHeight(j + entry.startOffsetMs, laneHeight),
+            color: barColor,
+          ),
+      ],
+    );
+  }
+
+  /// One clip's span of A1 bars: real peak heights when the
+  /// span's peaks are cached, the hashed styling otherwise.
+  Widget _a1ClipBars(
+    int clipIndex,
+    double clipWidth, {
+    required double laneHeight,
+    bool muted = false,
+  }) {
+    final EditClip clip = _clips[clipIndex];
+    _ensureA1Peaks(clip);
+    final List<double>? peaks = _a1Peaks[_a1PeaksKey(clip)];
+    final int barCount = (clipWidth / 4).floor();
+    if (barCount <= 0) return const SizedBox.shrink();
+    // Mint green (layout rescue, Sheroz's word over the Feel
+    // violet): the mockup's audio lanes are green, and the
+    // bars fill the lane edge-to-edge like its waveforms.
+    final Color barColor =
+        muted ? const Color(0xFF46685A) : const Color(0xFF7FE7B2);
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        for (int j = 0; j < barCount; j++)
+          Container(
+            width: 2,
+            height: (peaks != null && peaks.isNotEmpty)
+                ? 2.0 +
+                    (peaks[(j * peaks.length ~/ barCount)
+                                .clamp(0, peaks.length - 1)]
+                            .clamp(0.0, 1.0) *
+                        (laneHeight - 4))
+                : _waveBarHeight(j + clipIndex * 131, laneHeight),
             color: barColor,
           ),
       ],
@@ -18805,12 +19199,16 @@ class _EditorScreenState extends State<EditorScreen> {
   /// items as violet blocks on the edit clock, labelled with
   /// their words; the selected text wears a gold frame. An
   /// empty lane carries a plain hint — it is a hint, not data.
-  Widget _buildTextTrack(double width, int totalMs) {
+  Widget _buildTextTrack(
+    double width,
+    int totalMs, {
+    double height = 30,
+  }) {
     double xFor(int ms) => totalMs > 0
         ? (ms / totalMs * width).clamp(0.0, width).toDouble()
         : 0.0;
     return Container(
-      height: 30,
+      height: height,
       decoration: BoxDecoration(
         color: const Color(0xFF1B1530),
         borderRadius: BorderRadius.circular(6),
@@ -18886,14 +19284,15 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _buildAudioTrack(
     double width,
     int totalMs, {
+    double height = 34,
     bool muted = false,
   }) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
     return Container(
-      height: 34,
+      height: height,
       decoration: BoxDecoration(
-        color: const Color(0xFF17121F),
+        color: const Color(0xFF101D16),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: VydraColors.border),
       ),
@@ -18913,10 +19312,10 @@ class _EditorScreenState extends State<EditorScreen> {
                     for (int i = 0; i < (width / 4).floor(); i++)
                       Container(
                         width: 2,
-                        height: _waveBarHeight(i),
+                        height: _waveBarHeight(i, height),
                         color: muted
-                            ? const Color(0xFF55486E)
-                            : const Color(0xFF9A7BD0),
+                            ? const Color(0xFF46685A)
+                            : const Color(0xFF7FE7B2),
                       ),
                   ],
                 ),
@@ -18943,6 +19342,7 @@ class _EditorScreenState extends State<EditorScreen> {
                               totalMs,
                         ) -
                         xFor(_clipStartOffset(i) / totalMs),
+                    laneHeight: height,
                     muted: muted,
                   ),
                 ),
@@ -19138,6 +19538,7 @@ class _EditorScreenState extends State<EditorScreen> {
     double width,
     int totalMs,
     List<OverlayClip> entries, {
+    double height = 34,
     int? selectedIndex,
     bool muted = false,
     bool video = true,
@@ -19145,7 +19546,7 @@ class _EditorScreenState extends State<EditorScreen> {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
     return Container(
-      height: 34,
+      height: height,
       decoration: BoxDecoration(
         color: VydraColors.surfaceRaised,
         borderRadius: BorderRadius.circular(6),
@@ -19165,16 +19566,17 @@ class _EditorScreenState extends State<EditorScreen> {
                       xFor(entries[i].startOffsetMs / totalMs),
                   child: Container(
                     decoration: BoxDecoration(
-                      // Type tints (Premium Feel round): video
-                      // blocks plum, audio blocks violet, like
-                      // the main lanes.
+                      // Type tints: video blocks plum; audio
+                      // blocks deep green (layout rescue — the
+                      // mockup's audio lanes are green, mint
+                      // waveforms inside, like A1's).
                       color: muted
                           ? (video
                               ? const Color(0xFF241B2C)
-                              : const Color(0xFF1D1628))
+                              : const Color(0xFF14231B))
                           : (video
                               ? const Color(0xFF3D2C46)
-                              : const Color(0xFF2E2140)),
+                              : const Color(0xFF1E3329)),
                       borderRadius: BorderRadius.circular(4),
                       border: Border.all(
                         color: selectedIndex == i
@@ -19183,6 +19585,18 @@ class _EditorScreenState extends State<EditorScreen> {
                         width: selectedIndex == i ? 1.5 : 1,
                       ),
                     ),
+                    child: video
+                        ? null
+                        : ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: _entryWaveBars(
+                              entries[i],
+                              xFor(entries[i].endOffsetMs / totalMs) -
+                                  xFor(entries[i].startOffsetMs / totalMs),
+                              height - 4,
+                              muted: muted || entries[i].muted,
+                            ),
+                          ),
                   ),
                 ),
           ],
@@ -19191,13 +19605,13 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// Deterministic faux-waveform bar height for bar [i], in the
-  /// 4–26px range inside the 34px lane (decorative — see
+  /// Deterministic faux-waveform bar height for bar [i],
+  /// scaled to fill [laneHeight] (decorative — see
   /// _buildAudioTrack's honesty note).
-  double _waveBarHeight(int i) {
+  double _waveBarHeight(int i, double laneHeight) {
     int hash = (i * 1103515245 + 12345) & 0x7fffffff;
     hash = (hash >> 9) % 100;
-    return 4 + hash / 100.0 * 22;
+    return 3 + hash / 100.0 * (laneHeight - 6);
   }
 
   /// The tools strip: ONE horizontally scrollable row of compact
@@ -19299,7 +19713,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ),
-          SizedBox(height: reserveNavSpace ? 104 : 6),
+          SizedBox(height: reserveNavSpace ? 96 : 6),
         ],
       ),
     );
@@ -22948,8 +23362,12 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _buildEditorHeader() {
     final AiProvider? provider = _aiProvider;
     final bool connected = provider != null;
+    // Layout rescue: on short screens the header gives back a
+    // few pixels (tighter padding, smaller wordmark) — the
+    // stage, not the chrome, owns the height.
+    final bool mini = MediaQuery.sizeOf(context).height < 690;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(2, 8, 6, 2),
+      padding: EdgeInsets.fromLTRB(2, mini ? 5 : 8, 6, mini ? 0 : 2),
       child: Row(
         children: <Widget>[
           IconButton(
@@ -22981,13 +23399,13 @@ class _EditorScreenState extends State<EditorScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                const Text(
+                Text(
                   'VYDRA STUDIO',
                   maxLines: 1,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontFamily: 'Playfair Display',
-                    fontSize: 18,
+                    fontSize: mini ? 16 : 18,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 2.2,
                     color: VydraColors.textPrimary,
@@ -23227,6 +23645,161 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The stage's ONE info row (layout rescue): project name,
+  /// timecode and source file share a single row directly
+  /// under the preview. The Phase 1 design stacked a name row
+  /// above the preview over the meta row, and the meta row's
+  /// centred timecode collided with the right-aligned file
+  /// name on narrow screens. A plain Row cannot collide: the
+  /// name flexes and ellipsizes at left, the timecode keeps
+  /// its intrinsic width in the middle, and the file cluster
+  /// is width-capped with its own ellipsis at right. Portrait
+  /// uses this row; landscape keeps the stacked name + meta
+  /// rows (its stage column has the height for both).
+  Widget _buildStageInfoRow() {
+    final VideoPlayerController? controller = _controller;
+    if (controller == null || !_videoReady || _photoMode) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 5, 16, 0),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: _importStateColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              _importStateLabel,
+              style: const TextStyle(
+                fontSize: 11,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                widget.project.name.toUpperCase(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.right,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.6,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    final String fileName = _clips.isEmpty
+        ? ''
+        : _clips[_currentClipIndex].sourcePath.split('/').last;
+    final String preset = widget.project.exportPreset;
+    final ({int width, int height})? frame = _presetFrames[preset];
+    final IconData aspectIcon = frame == null
+        ? Icons.crop_free
+        : (frame.width > frame.height
+            ? Icons.crop_landscape
+            : frame.width < frame.height
+                ? Icons.crop_portrait
+                : Icons.crop_square);
+    final String aspectLabel = switch (preset) {
+      'reels' => '9:16',
+      'youtube' => '16:9',
+      'square' => '1:1',
+      _ => 'Source',
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 5, 16, 0),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              widget.project.name.toUpperCase(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 1.6,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ValueListenableBuilder<VideoPlayerValue>(
+            valueListenable: controller,
+            builder: (
+              BuildContext context,
+              VideoPlayerValue value,
+              Widget? child,
+            ) {
+              final bool editClock =
+                  !_previewingExport && _clips.isNotEmpty;
+              final int positionMs = editClock
+                  ? _editPositionMs(value.position.inMilliseconds)
+                  : value.position.inMilliseconds;
+              final int totalMs = editClock
+                  ? _editDurationMs
+                  : value.duration.inMilliseconds;
+              return Text(
+                '${_formatDuration(Duration(milliseconds: positionMs))}'
+                ' / '
+                '${_formatDuration(Duration(milliseconds: totalMs))}',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.silver,
+                  fontFeatures: <FontFeature>[
+                    FontFeature.tabularFigures(),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(width: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 108),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    fileName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10,
+                      color: VydraColors.textTertiary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 3),
+                Icon(aspectIcon, size: 12, color: VydraColors.silver),
+                const SizedBox(width: 2),
+                Text(
+                  aspectLabel,
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textTertiary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// The studio switcher (VYDRA STUDIO round): the mockup's
   /// segmented VIDEO / PHOTO / AUDIO / AI STUDIO row. Real
   /// navigation only: VIDEO / PHOTO / AUDIO leave this
@@ -23240,6 +23813,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Studio lives in the video editor.
   Widget _buildStudioSwitcher() {
     final String current = _photoMode ? 'photo' : 'video';
+    // Layout rescue: the segments slim down on short screens
+    // (same height tiers the center section budgets with).
+    final double screenH = MediaQuery.sizeOf(context).height;
+    final double segPad = screenH < 690 ? 4 : (screenH < 790 ? 5 : 7);
     Widget segment(String id, IconData icon, String label) {
       final bool active =
           id == current || (id == 'ai' && !_photoMode && _tab == 4);
@@ -23248,7 +23825,7 @@ class _EditorScreenState extends State<EditorScreen> {
           behavior: HitTestBehavior.opaque,
           onTap: () => _switchStudio(id),
           child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 7),
+            padding: EdgeInsets.symmetric(vertical: segPad),
             decoration: BoxDecoration(
               color:
                   active ? VydraColors.glassSelected : Colors.transparent,
@@ -23285,7 +23862,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+      padding: EdgeInsets.fromLTRB(16, screenH < 690 ? 4 : 6, 16, 0),
       child: Container(
         padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
