@@ -2766,6 +2766,38 @@ class _EditorScreenState extends State<EditorScreen> {
     return selected;
   }
 
+  /// Identity for the async-apply guards: two clip values are
+  /// "the same clip" when they name the same range of the same
+  /// source at the same speed. A long native pass (pre-render,
+  /// audio render, continuity analysis, DJ blend) resolves its
+  /// target BEFORE awaiting; the user can switch to the Edit tab
+  /// and change the timeline meanwhile, so the apply step checks
+  /// the target still identifies the same clip/entry and drops
+  /// its result when it does not — never stamps one clip's
+  /// render onto another.
+  bool _sameClip(EditClip a, EditClip b) =>
+      a.sourcePath == b.sourcePath &&
+      a.startMs == b.startMs &&
+      a.endMs == b.endMs &&
+      a.speed == b.speed;
+
+  bool _sameEntry(OverlayClip a, OverlayClip b) =>
+      a.sourcePath == b.sourcePath &&
+      a.startOffsetMs == b.startOffsetMs &&
+      a.durationMs == b.durationMs &&
+      a.sourceInMs == b.sourceInMs;
+
+  /// True when the (track, index) an async audio op resolved
+  /// before its await still holds the same entry.
+  bool _entryStillCurrent(
+    ({int track, int index, OverlayClip entry}) r,
+  ) =>
+      r.track >= 0 &&
+      r.track < _aTracks.length &&
+      r.index >= 0 &&
+      r.index < _aTracks[r.track].length &&
+      _sameEntry(_aTracks[r.track][r.index], r.entry);
+
   /// Persists the V1 clips on the project — always in the new
   /// form: the clips list is written, the legacy trim/segments
   /// fields are cleared, and [Project.sourceVideoPath] is kept
@@ -5447,6 +5479,16 @@ class _EditorScreenState extends State<EditorScreen> {
           operationId: 'audio-${DateTime.now().microsecondsSinceEpoch}',
         );
         if (!mounted) return;
+        if (!_entryStillCurrent(e)) {
+          // The entry changed (or went away) while its render
+          // ran: drop the render rather than write it onto
+          // whichever entry now sits at the index.
+          _showSnack(
+            context,
+            'That entry changed while rendering — render discarded',
+          );
+          return;
+        }
         setState(() {
           _aTracks[e.track][e.index] = entry.copyWith(
             audioRenderPath: r.path,
@@ -5476,6 +5518,16 @@ class _EditorScreenState extends State<EditorScreen> {
           operationId: 'audio-${DateTime.now().microsecondsSinceEpoch}',
         );
         if (!mounted) return;
+        if (target >= _clips.length || !_sameClip(_clips[target], clip)) {
+          // The clip changed (or went away) while its render
+          // ran: drop the render rather than write it onto
+          // whichever clip now sits at the index.
+          _showSnack(
+            context,
+            'That clip changed while rendering — render discarded',
+          );
+          return;
+        }
         setState(() {
           _clips[target] = clip.copyWith(
             audioRenderPath: r.path,
@@ -5684,6 +5736,16 @@ class _EditorScreenState extends State<EditorScreen> {
         operationId: 'blend-${DateTime.now().microsecondsSinceEpoch}',
       );
       if (!mounted) return;
+      if (!_entryStillCurrent(a) || !_entryStillCurrent(b)) {
+        // An entry changed (or went away) while the blend
+        // rendered: removing by the stale indices could take
+        // out the wrong entries, so the blend is dropped.
+        _showSnack(
+          context,
+          'An entry changed while blending — blend discarded',
+        );
+        return;
+      }
       // One mixed entry replaces both sources on A's track,
       // spanning A-start to B-end; a single persist (one undo
       // step) restores them.
@@ -6920,6 +6982,18 @@ class _EditorScreenState extends State<EditorScreen> {
         _showSnack(context, 'The render failed — no file was produced');
         return;
       }
+      if (target >= _clips.length || !_sameClip(_clips[target], clip)) {
+        // The timeline changed while the pass rendered (these
+        // passes can run a while, and the Edit tab stays live):
+        // the derived file belongs to a clip that is no longer
+        // at the index — discard it rather than stamp it onto
+        // a different clip.
+        _showSnack(
+          context,
+          'Timeline changed while rendering — render discarded',
+        );
+        return;
+      }
       setState(() {
         _clips = <EditClip>[
           for (int i = 0; i < _clips.length; i++)
@@ -7024,9 +7098,13 @@ class _EditorScreenState extends State<EditorScreen> {
     setState(() {
       _continuityBusy = true;
     });
+    // Analyse a SNAPSHOT of the timeline: the corrections are
+    // positional, so the apply step below first verifies the
+    // live timeline still matches it clip for clip.
+    final List<EditClip> snapshot = List<EditClip>.of(_clips);
     try {
       final List<FrameAnalysis?> analyses = <FrameAnalysis?>[];
-      for (final EditClip clip in _clips) {
+      for (final EditClip clip in snapshot) {
         final int midMs = clip.effectiveStartMs +
             (clip.effectiveEndMs - clip.effectiveStartMs) ~/ 2;
         final List<String?> frames = await MobileVideoFrames.extractFrames(
@@ -7043,6 +7121,24 @@ class _EditorScreenState extends State<EditorScreen> {
         );
       }
       if (!mounted) return;
+      bool timelineUnchanged = _clips.length == snapshot.length;
+      if (timelineUnchanged) {
+        for (int i = 0; i < snapshot.length; i++) {
+          if (!_sameClip(_clips[i], snapshot[i])) {
+            timelineUnchanged = false;
+            break;
+          }
+        }
+      }
+      if (!timelineUnchanged) {
+        // Positional corrections must never land on different
+        // clips than the ones analysed.
+        _showSnack(
+          context,
+          'Timeline changed while matching — run Match clips again',
+        );
+        return;
+      }
       final FrameAnalysis? reference = analyses.first;
       if (reference == null || analyses.any((FrameAnalysis? a) => a == null)) {
         _showSnack(context, 'Some clips could not be analysed');

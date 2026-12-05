@@ -1143,7 +1143,12 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             itemSpecs.map { spec ->
                 editedItemFor(
                     spec.sourcePath, spec.sourceStartMs, spec.sourceEndMs,
-                    spec.speed, removeAudio = spec.muted, lut = spec.lut
+                    // A spec's own LUT is a per-clip cube (Smart
+                    // Continuity's composed correction); without
+                    // one the item takes the project-wide grade —
+                    // never NO grade while a grade is set.
+                    spec.speed, removeAudio = spec.muted,
+                    lut = spec.lut ?: gradeLut
                 )
             }
         } else {
@@ -1212,7 +1217,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                         editedItemFor(
                             spec.sourcePath, subSrcStartMs, subSrcEndMs,
                             spec.speed, active, removeAudio = spec.muted,
-                            lut = spec.lut
+                            // Per-clip cube when the spec carries
+                            // one, else the project-wide grade (see
+                            // the texts-empty branch above).
+                            lut = spec.lut ?: gradeLut
                         )
                     )
                 }
