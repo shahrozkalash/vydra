@@ -5720,6 +5720,13 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _aiConnectBusy = false;
   String? _aiConnectNote;
   AiProvider? _aiProvider;
+
+  /// Connect AI (Phase 8T): which provider the connect
+  /// screen is set up for ('gemini' or 'openrouter'), and
+  /// the OpenRouter model picked there. The ACTIVE provider
+  /// once connected is [_aiProvider] itself.
+  String _aiChoice = 'gemini';
+  String _orModelId = OpenRouterProvider.models.first.id;
   final TextEditingController _aiKeyController =
       TextEditingController();
   final TextEditingController _aiChatController =
@@ -6211,7 +6218,8 @@ class _EditorScreenState extends State<EditorScreen> {
 
   // ------------------------------------------------------------------
   // Connect AI (Phase 8 revised): connector-style BYOK. The
-  // user pastes their own Gemini API key; one tiny real
+  // user pastes their own API key (Gemini in 8R, OpenRouter
+  // added in 8T); one tiny real
   // request tests it; only a passing key is stored (in the
   // plugin's Keystore-backed store). The chat box then talks
   // to the provider directly from this phone — no Vydra
@@ -6221,14 +6229,32 @@ class _EditorScreenState extends State<EditorScreen> {
   // ------------------------------------------------------------------
 
   /// Restores the connection state from the key store: a
-  /// stored Gemini key means "connected" (the key was tested
-  /// when it was saved).
+  /// stored key means "connected" (the key was tested when
+  /// it was saved). Gemini is checked first, then
+  /// OpenRouter (with its stored model).
   Future<void> _loadAiConnection() async {
-    final String? key = await AiKeyStore().readKey('gemini');
+    final AiKeyStore store = AiKeyStore();
+    final String? gkey = await store.readKey('gemini');
     if (!mounted) return;
-    if (key != null && key.isNotEmpty) {
+    if (gkey != null && gkey.isNotEmpty) {
       setState(() {
-        _aiProvider = GeminiProvider(key);
+        _aiProvider = GeminiProvider(gkey);
+        _aiConnected = true;
+      });
+      return;
+    }
+    final String? okey = await store.readKey('openrouter');
+    if (!mounted) return;
+    if (okey != null && okey.isNotEmpty) {
+      final String? model = await store.readKey('openrouter_model');
+      if (!mounted) return;
+      setState(() {
+        _aiProvider = OpenRouterProvider(
+          okey,
+          (model == null || model.isEmpty)
+              ? OpenRouterProvider.models.first.id
+              : model,
+        );
         _aiConnected = true;
       });
     }
@@ -6249,8 +6275,8 @@ class _EditorScreenState extends State<EditorScreen> {
     final String text = (data?.text ?? '').trim();
     if (text.isEmpty) {
       setState(() => _aiConnectNote =
-          'Nothing to paste — copy your key in Google AI '
-          'Studio first, then come back and tap Paste.');
+          'Nothing to paste — copy your key first, then come '
+          'back and tap Paste.');
       return;
     }
     _aiKeyController.text = text;
@@ -6269,8 +6295,10 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// Test & Connect: one tiny real request with the pasted
-  /// key. Only on success is the key stored and the chat
-  /// unlocked — a bad key is never saved.
+  /// key, against the provider picked on the connect screen
+  /// (and, for OpenRouter, the picked model). Only on
+  /// success is the key stored and the chat unlocked — a bad
+  /// key is never saved.
   Future<void> _testAiConnection() async {
     final String key = _aiKeyController.text.trim();
     if (key.isEmpty) {
@@ -6281,7 +6309,9 @@ class _EditorScreenState extends State<EditorScreen> {
       _aiConnectBusy = true;
       _aiConnectNote = null;
     });
-    final GeminiProvider probe = GeminiProvider(key);
+    final AiProvider probe = _aiChoice == 'openrouter'
+        ? OpenRouterProvider(key, _orModelId)
+        : GeminiProvider(key);
     try {
       await probe.testConnection();
     } on AiChatException catch (e) {
@@ -6300,7 +6330,11 @@ class _EditorScreenState extends State<EditorScreen> {
       });
       return;
     }
-    await AiKeyStore().saveKey('gemini', key);
+    final AiKeyStore store = AiKeyStore();
+    await store.saveKey(probe.id, key);
+    if (probe is OpenRouterProvider) {
+      await store.saveKey('openrouter_model', probe.model);
+    }
     if (!mounted) return;
     setState(() {
       _aiConnectBusy = false;
@@ -6309,12 +6343,21 @@ class _EditorScreenState extends State<EditorScreen> {
       _aiConnectNote = null;
       _aiKeyController.clear();
     });
-    _showSnack(context, 'Connected — Gemini is ready.');
+    final String? warning =
+        probe is OpenRouterProvider ? probe.testWarning : null;
+    _showSnack(context,
+        warning ?? 'Connected — ${probe.displayName} is ready.');
   }
 
-  /// Disconnect: wipe the stored key and the whole chat.
+  /// Disconnect: wipe the active provider's stored key (and
+  /// OpenRouter's stored model) and the whole chat.
   Future<void> _disconnectAi() async {
-    await AiKeyStore().deleteKey('gemini');
+    final AiKeyStore store = AiKeyStore();
+    final String pid = _aiProvider?.id ?? 'gemini';
+    await store.deleteKey(pid);
+    if (pid == 'openrouter') {
+      await store.deleteKey('openrouter_model');
+    }
     if (!mounted) return;
     setState(() {
       _aiConnected = false;
@@ -7652,16 +7695,9 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The Connect AI step card (Phase 8S): five short numbered
   /// steps in plain words, so nobody has to figure anything
-  /// out — open Google, copy the key, come back, Paste.
-  Widget _connectStepCard() {
-    const List<String> steps = <String>[
-      'Tap "Get my free key" below — Google opens.',
-      'Sign in with your Google account.',
-      'Tap "Create API key" and copy the key Google shows you.',
-      'Come back here and tap Paste.',
-      'Typed it yourself? Tap "Test & Connect" — done, the '
-          'chat box appears.',
-    ];
+  /// out — open the provider, copy the key, come back, Paste.
+  /// The steps differ per provider (Phase 8T).
+  Widget _connectStepCard(List<String> steps) {
     return Container(
       decoration: BoxDecoration(
         color: VydraColors.surface,
@@ -7711,11 +7747,119 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The Connect AI card (Phase 8 revised, 8S guide):
-  /// connector-style BYOK. Unconnected it is the connect
-  /// screen (step card, key field with Paste, Test &
-  /// Connect); connected it becomes the chat box. The key is
-  /// never shown again once saved.
+  /// One selectable provider row on the connect screen
+  /// (Phase 8T): the chosen one carries a silver border and
+  /// a check. Switching clears the key field and any note,
+  /// so a key is never tested against the wrong provider.
+  Widget _providerRow({
+    required String id,
+    required IconData icon,
+    required String name,
+    required String tag,
+  }) {
+    final bool selected = _aiChoice == id;
+    return GestureDetector(
+      onTap: () {
+        if (_aiChoice == id || _aiConnectBusy) return;
+        setState(() {
+          _aiChoice = id;
+          _aiConnectNote = null;
+          _aiKeyController.clear();
+        });
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: VydraColors.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+              color:
+                  selected ? VydraColors.silver : VydraColors.border),
+        ),
+        padding:
+            const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        child: Row(
+          children: <Widget>[
+            Icon(icon, size: 19, color: VydraColors.silver),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                name,
+                style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary),
+              ),
+            ),
+            Text(
+              tag,
+              style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.silver),
+            ),
+            if (selected) ...<Widget>[
+              const SizedBox(width: 8),
+              const Icon(Icons.check_circle,
+                  size: 16, color: VydraColors.silver),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// One selectable model row in the OpenRouter picker
+  /// (Phase 8T): short name + an honest cost/limit label.
+  Widget _orModelRow(OpenRouterModel m) {
+    final bool selected = _orModelId == m.id;
+    return GestureDetector(
+      onTap: () => setState(() => _orModelId = m.id),
+      child: Container(
+        decoration: BoxDecoration(
+          color: VydraColors.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+              color:
+                  selected ? VydraColors.silver : VydraColors.border),
+        ),
+        padding:
+            const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    m.name,
+                    style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: VydraColors.textPrimary),
+                  ),
+                  Text(
+                    m.label,
+                    style: const TextStyle(
+                        fontSize: 11,
+                        color: VydraColors.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+            if (selected)
+              const Icon(Icons.check_circle,
+                  size: 16, color: VydraColors.silver),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The Connect AI card (Phase 8 revised, 8S guide, 8T
+  /// providers): connector-style BYOK. Unconnected it is the
+  /// connect screen (provider picker, step card, key field
+  /// with Paste, Test & Connect); connected it becomes the
+  /// chat box. The key is never shown again once saved.
   Widget _buildConnectCard() {
     if (!_aiConnected) {
       return _aiCardShell(
@@ -7731,70 +7875,99 @@ class _EditorScreenState extends State<EditorScreen> {
                 fontSize: 12, color: VydraColors.textSecondary),
           ),
           const SizedBox(height: 10),
-          const Text(
-            'The free Gemini and ChatGPT apps can\'t be '
-            'connected — they don\'t accept connections. What '
-            'connects here is an API key, and Google gives '
-            'Gemini keys away free in AI Studio.',
-            style: TextStyle(
+          Text(
+            _aiChoice == 'openrouter'
+                ? 'One OpenRouter key opens many AIs — '
+                    'including OpenAI\'s GPT models, the family '
+                    'behind ChatGPT. Paid models spend your '
+                    'OpenRouter credit; the free model has daily '
+                    'caps. A ChatGPT Plus subscription doesn\'t '
+                    'count here — this is API access, and your '
+                    'requests pass through OpenRouter\'s servers.'
+                : 'The free Gemini and ChatGPT apps can\'t be '
+                    'connected — they don\'t accept connections. '
+                    'What connects here is an API key, and Google '
+                    'gives Gemini keys away free in AI Studio.',
+            style: const TextStyle(
                 fontSize: 12, color: VydraColors.textSecondary),
           ),
           const SizedBox(height: 12),
-          Container(
-            decoration: BoxDecoration(
-              color: VydraColors.surface,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: VydraColors.border),
-            ),
-            padding:
-                const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-            child: const Row(
-              children: <Widget>[
-                Icon(Icons.auto_awesome,
-                    size: 19, color: VydraColors.silver),
-                SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    'Google Gemini',
-                    style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: VydraColors.textPrimary),
-                  ),
-                ),
-                Text(
-                  'Free key',
-                  style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: VydraColors.silver),
-                ),
-              ],
-            ),
+          _providerRow(
+            id: 'gemini',
+            icon: Icons.auto_awesome,
+            name: 'Google Gemini',
+            tag: 'Free key',
+          ),
+          const SizedBox(height: 8),
+          _providerRow(
+            id: 'openrouter',
+            icon: Icons.hub_outlined,
+            name: 'OpenRouter',
+            tag: 'Many AIs, one key',
           ),
           const SizedBox(height: 10),
-          _connectStepCard(),
+          _connectStepCard(_aiChoice == 'openrouter'
+              ? const <String>[
+                  'Tap "Get my OpenRouter key" below — '
+                      'OpenRouter opens.',
+                  'Sign in, or make a free account.',
+                  'Tap "Create Key", give it any name, and copy '
+                      'the key.',
+                  'Come back here, pick a model below, and tap '
+                      'Paste.',
+                  'Typed it yourself? Tap "Test & Connect" — '
+                      'done, the chat box appears.',
+                ]
+              : const <String>[
+                  'Tap "Get my free key" below — Google opens.',
+                  'Sign in with your Google account.',
+                  'Tap "Create API key" and copy the key Google '
+                      'shows you.',
+                  'Come back here and tap Paste.',
+                  'Typed it yourself? Tap "Test & Connect" — '
+                      'done, the chat box appears.',
+                ]),
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
               onPressed: () async {
+                final bool isOr = _aiChoice == 'openrouter';
                 try {
-                  await MobileVideoPublisher()
-                      .openUrl('https://aistudio.google.com/apikey');
+                  await MobileVideoPublisher().openUrl(isOr
+                      ? 'https://openrouter.ai/keys'
+                      : 'https://aistudio.google.com/apikey');
                 } catch (_) {
                   if (mounted) {
                     _showSnack(context,
                         'Couldn\'t open the browser — visit '
-                        'aistudio.google.com/apikey');
+                        '${isOr ? 'openrouter.ai/keys' : 'aistudio.google.com/apikey'}');
                   }
                 }
               },
               icon: const Icon(Icons.open_in_browser, size: 15),
-              label: const Text('Get my free key'),
+              label: Text(_aiChoice == 'openrouter'
+                  ? 'Get my OpenRouter key'
+                  : 'Get my free key'),
             ),
           ),
           const SizedBox(height: 10),
+          if (_aiChoice == 'openrouter') ...<Widget>[
+            const Text(
+              'Pick your AI',
+              style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textPrimary),
+            ),
+            const SizedBox(height: 6),
+            for (final OpenRouterModel m
+                in OpenRouterProvider.models) ...<Widget>[
+              _orModelRow(m),
+              const SizedBox(height: 6),
+            ],
+            const SizedBox(height: 4),
+          ],
           TextField(
             controller: _aiKeyController,
             obscureText: true,
@@ -7806,7 +7979,9 @@ class _EditorScreenState extends State<EditorScreen> {
               fontFamily: 'monospace',
             ),
             decoration: InputDecoration(
-              hintText: 'Paste your Gemini API key here',
+              hintText: _aiChoice == 'openrouter'
+                  ? 'Paste your OpenRouter key here'
+                  : 'Paste your Gemini API key here',
               hintStyle: const TextStyle(
                   fontSize: 12, color: VydraColors.textTertiary),
               filled: true,
@@ -7846,18 +8021,31 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ],
           const SizedBox(height: 10),
-          const Text(
-            'Your key stays on this phone, encrypted in the '
-            'phone\'s secure keystore. Vydra sends it only to '
-            'Google when you chat — never to Vydra\'s makers, '
-            'and it is never written into your projects. '
-            'Disconnect wipes it. Chatting is free within '
-            'Google\'s free limits; heavy use can hit Google\'s '
-            'daily cap.\n\n'
-            'No key? In AI Edit Session you can also describe '
-            'an edit and share it to the AI app you already '
-            'use instead.',
-            style: TextStyle(
+          Text(
+            _aiChoice == 'openrouter'
+                ? 'Your key stays on this phone, encrypted in '
+                    'the phone\'s secure keystore. Vydra sends '
+                    'it only to OpenRouter when you chat — never '
+                    'to Vydra\'s makers, and it is never written '
+                    'into your projects. Disconnect wipes it. '
+                    'Paid models spend your OpenRouter credit '
+                    'as you chat; the free model costs nothing '
+                    'but has daily caps.\n\n'
+                    'No key? In AI Edit Session you can also '
+                    'describe an edit and share it to the AI app '
+                    'you already use instead.'
+                : 'Your key stays on this phone, encrypted in '
+                    'the phone\'s secure keystore. Vydra sends '
+                    'it only to Google when you chat — never to '
+                    'Vydra\'s makers, and it is never written '
+                    'into your projects. Disconnect wipes it. '
+                    'Chatting is free within Google\'s free '
+                    'limits; heavy use can hit Google\'s daily '
+                    'cap.\n\n'
+                    'No key? In AI Edit Session you can also '
+                    'describe an edit and share it to the AI app '
+                    'you already use instead.',
+            style: const TextStyle(
                 fontSize: 11, color: VydraColors.textTertiary),
           ),
         ],
@@ -7873,10 +8061,14 @@ class _EditorScreenState extends State<EditorScreen> {
             const Icon(Icons.check_circle_outline,
                 size: 16, color: VydraColors.silver),
             const SizedBox(width: 6),
-            const Expanded(
+            Expanded(
               child: Text(
-                'Connected to Gemini',
-                style: TextStyle(
+                _aiProvider is OpenRouterProvider
+                    ? 'OpenRouter · '
+                        '${(_aiProvider! as OpenRouterProvider).modelName}'
+                    : 'Connected to '
+                        '${_aiProvider?.displayName ?? 'Gemini'}',
+                style: const TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
                     color: VydraColors.textPrimary),

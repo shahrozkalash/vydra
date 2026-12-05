@@ -12,9 +12,10 @@ import 'dart:io';
 /// is no Vydra server in this path and nothing is logged.
 ///
 /// The layer is abstracted on purpose: [AiProvider] is the
-/// whole contract, so an OpenAI or DeepSeek provider can slot
-/// in later without touching the chat UI. Only Gemini is
-/// built in v1.
+/// whole contract, so a new provider can slot in without
+/// touching the chat UI. Gemini shipped first (Phase 8R);
+/// OpenRouter followed (Phase 8T) — one key there opens
+/// many providers' models, including OpenAI's GPT family.
 
 /// One chat message, in the order it was sent.
 class AiChatMessage {
@@ -247,6 +248,255 @@ class GeminiProvider implements AiProvider {
         }
       }
       final String reply = out.toString().trim();
+      if (reply.isEmpty && !allowEmpty) {
+        throw const AiChatException(
+            'Your AI couldn\'t answer that — try different '
+            'words.');
+      }
+      return reply;
+    } on SocketException {
+      throw const AiChatException(
+          'Your AI couldn\'t be reached — check the '
+          'connection and try again.');
+    } on TimeoutException {
+      throw const AiChatException(
+          'Your AI couldn\'t be reached — check the '
+          'connection and try again.');
+    } on HandshakeException {
+      throw const AiChatException(
+          'Your AI couldn\'t be reached — check the '
+          'connection and try again.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
+
+/// One model in the OpenRouter picker: the OpenRouter id,
+/// a short plain name, and an honest one-line label (cost /
+/// limits) shown under the name.
+class OpenRouterModel {
+  const OpenRouterModel(this.id, this.name, this.label);
+
+  final String id;
+  final String name;
+  final String label;
+}
+
+/// OpenRouter (Phase 8T): one user key opens many providers'
+/// models over OpenRouter's OpenAI-compatible chat
+/// completions endpoint — including OpenAI's GPT models,
+/// which is how a user reaches "ChatGPT" models here. This
+/// is API access: a ChatGPT Plus subscription does NOT
+/// transfer, paid models spend the user's OpenRouter credit,
+/// and requests pass through OpenRouter's servers. Plain
+/// dart:io HTTPS, no SDK; the key travels in the
+/// Authorization Bearer header.
+class OpenRouterProvider implements AiProvider {
+  OpenRouterProvider(this.apiKey, this.model);
+
+  final String apiKey;
+
+  /// The chosen OpenRouter model id (one of [models]).
+  final String model;
+
+  /// The curated picker list — ids verified against
+  /// OpenRouter's live catalogue when shipped. A retired id
+  /// degrades to a plain "model unavailable" message, never
+  /// a crash.
+  static const List<OpenRouterModel> models = <OpenRouterModel>[
+    OpenRouterModel(
+      'google/gemma-4-31b-it:free',
+      'Gemma 4',
+      'Free — daily limits, can be busy',
+    ),
+    OpenRouterModel(
+      'openai/gpt-4o-mini',
+      'GPT-4o mini',
+      'OpenAI\'s ChatGPT family — cheap, uses your '
+          'OpenRouter credit',
+    ),
+    OpenRouterModel(
+      'google/gemini-3.5-flash',
+      'Gemini 3.5 Flash',
+      'Google Gemini — fast and cheap, uses your credit',
+    ),
+    OpenRouterModel(
+      'deepseek/deepseek-chat',
+      'DeepSeek Chat',
+      'DeepSeek — very cheap, uses your credit',
+    ),
+  ];
+
+  /// The picker entry for [id]; an unknown (retired or
+  /// hand-edited) id falls back to the first entry for
+  /// display, while requests still use the stored id itself.
+  static OpenRouterModel modelById(String id) =>
+      models.firstWhere((OpenRouterModel m) => m.id == id,
+          orElse: () => models.first);
+
+  @override
+  String get id => 'openrouter';
+
+  @override
+  String get displayName => 'OpenRouter';
+
+  /// Short plain name of the chosen model, for the
+  /// connected panel ('GPT-4o mini').
+  String get modelName => modelById(model).name;
+
+  /// Set by [testConnection] when the key proved valid but
+  /// the chosen model was rate-limited (429): the key works,
+  /// the model is busy. The connect screen reads this after
+  /// a passing test so its success note stays honest.
+  String? testWarning;
+
+  @override
+  Future<String> chat({
+    required String systemInstruction,
+    required List<AiChatMessage> history,
+  }) {
+    if (history.isEmpty) {
+      throw const AiChatException('Say something first, then send.');
+    }
+    return _complete(
+      messages: <Map<String, String>>[
+        <String, String>{
+          'role': 'system',
+          'content': systemInstruction,
+        },
+        for (final AiChatMessage m in history)
+          <String, String>{
+            'role': m.fromUser ? 'user' : 'assistant',
+            'content': m.text,
+          },
+      ],
+      maxTokens: 1200,
+      allowEmpty: false,
+      forTest: false,
+    );
+  }
+
+  @override
+  Future<void> testConnection() async {
+    testWarning = null;
+    await _complete(
+      messages: const <Map<String, String>>[
+        <String, String>{
+          'role': 'user',
+          'content': 'Reply with the single word: ready',
+        },
+      ],
+      maxTokens: 32,
+      allowEmpty: true,
+      forTest: true,
+    );
+  }
+
+  Future<String> _complete({
+    required List<Map<String, String>> messages,
+    required int maxTokens,
+    required bool allowEmpty,
+    required bool forTest,
+  }) async {
+    final Uri uri =
+        Uri.parse('https://openrouter.ai/api/v1/chat/completions');
+    final Map<String, dynamic> body = <String, dynamic>{
+      'model': model,
+      'messages': messages,
+      'temperature': 0.4,
+      'max_tokens': maxTokens,
+    };
+    final HttpClient client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 20);
+    try {
+      final HttpClientRequest req = await client.postUrl(uri);
+      req.headers.contentType = ContentType.json;
+      req.headers.set('Authorization', 'Bearer $apiKey');
+      req.headers.set('X-Title', 'Vydra');
+      req.write(jsonEncode(body));
+      final HttpClientResponse resp =
+          await req.close().timeout(const Duration(seconds: 60));
+      final String text = await resp.transform(utf8.decoder).join();
+      // OpenRouter error detail, when the body is JSON:
+      // {"error": {"message": "...", "code": ...}}.
+      String detail = '';
+      try {
+        final dynamic d = jsonDecode(text);
+        if (d is Map && d['error'] is Map) {
+          final dynamic msg = (d['error'] as Map)['message'];
+          if (msg is String) detail = msg;
+        }
+      } catch (_) {
+        // Not JSON — the status code alone decides below.
+      }
+      if (resp.statusCode == 401) {
+        throw const AiChatException(
+            'Your OpenRouter key didn\'t work — check the '
+            'key and try again.',
+            keyProblem: true);
+      }
+      if (resp.statusCode == 402) {
+        throw const AiChatException(
+            'Your OpenRouter account is out of credit — add '
+            'a little credit at openrouter.ai, or pick the '
+            'free model.');
+      }
+      if (resp.statusCode == 404 ||
+          detail.contains('No endpoints found') ||
+          detail.contains('not a valid model')) {
+        throw AiChatException(forTest
+            ? 'That model isn\'t available on OpenRouter '
+                'right now — pick a different model and test '
+                'again.'
+            : 'That model isn\'t available on OpenRouter '
+                'anymore — disconnect and connect again with '
+                'a different model.');
+      }
+      if (resp.statusCode == 429) {
+        if (forTest) {
+          // A 429 here means the KEY passed (a bad key gets
+          // a 401) but the model is rate-limited — common on
+          // the free model. The key works; connect anyway
+          // and say so plainly.
+          testWarning = 'Connected — but that model is busy '
+              'right now (it hit its limit). Chatting may '
+              'need a short wait.';
+          return '';
+        }
+        throw const AiChatException(
+            'That model is busy or at its limit right now — '
+            'try again in a little while.');
+      }
+      if (resp.statusCode != 200) {
+        throw const AiChatException(
+            'Your AI couldn\'t answer just then — try again '
+            'in a moment.');
+      }
+      final dynamic decoded = jsonDecode(text);
+      String reply = '';
+      if (decoded is Map) {
+        final dynamic choices = decoded['choices'];
+        if (choices is List && choices.isNotEmpty) {
+          final dynamic first = choices.first;
+          if (first is Map && first['message'] is Map) {
+            final dynamic content =
+                (first['message'] as Map)['content'];
+            if (content is String) {
+              reply = content;
+            } else if (content is List) {
+              final StringBuffer b = StringBuffer();
+              for (final dynamic part in content) {
+                if (part is Map && part['text'] is String) {
+                  b.write(part['text']);
+                }
+              }
+              reply = b.toString();
+            }
+          }
+        }
+      }
+      reply = reply.trim();
       if (reply.isEmpty && !allowEmpty) {
         throw const AiChatException(
             'Your AI couldn\'t answer that — try different '
