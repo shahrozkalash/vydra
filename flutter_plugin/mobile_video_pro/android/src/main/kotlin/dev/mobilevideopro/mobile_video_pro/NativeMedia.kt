@@ -5730,6 +5730,663 @@ internal class NativeMediaEngine(
     }
 
 
+
+    // ------------------------------------------------------------------
+    // Audio Studio FX render (Phase 7c): one clip's effect
+    // chain rendered to a file. Chain order: reverse -> noise
+    // reduce (STFT spectral gating) -> noise gate -> pitch
+    // (resample) -> tempo (WSOLA) -> EQ -> compressor ->
+    // reverb -> echo -> voice enhance / normalize (via
+    // applyAudioSpec). Work rate is 48 kHz. The span is decoded
+    // whole — the chain needs random access — so spans are
+    // capped at 10 minutes with a typed error rather than an
+    // out-of-memory death; the mixdown and peaks stay windowed
+    // at any length.
+    // ------------------------------------------------------------------
+
+    data class AudioFxSpec(
+        val pitch: Double,
+        val tempo: Double,
+        val eqLow: Double,
+        val eqMid: Double,
+        val eqHigh: Double,
+        val compOn: Boolean,
+        val compThresholdDb: Double,
+        val compRatio: Double,
+        val reverbMix: Double,
+        val echoDelayMs: Int,
+        val echoMix: Double,
+        val reverse: Boolean,
+        val normalize: Boolean,
+        val voiceEnhance: Boolean,
+        val noiseStrength: Double,
+        val noiseGateDb: Double?,
+        val noiseLearnStartMs: Long?,
+        val noiseLearnEndMs: Long?
+    )
+
+    data class AudioFxOutcome(val path: String, val durationMs: Long)
+
+    fun renderAudioFx(
+        sourcePath: String,
+        startMs: Long,
+        endMs: Long,
+        fx: AudioFxSpec,
+        outputPath: String,
+        operationId: String
+    ): AudioFxOutcome {
+        if (!File(sourcePath).exists()) {
+            throw NativeException("input_missing", "Source file does not exist: $sourcePath")
+        }
+        if (endMs - startMs > 600_000L) {
+            throw NativeException(
+                "fx_span_too_long",
+                "Effects render per clip, up to 10 minutes per clip. Split the clip to process a longer one."
+            )
+        }
+        if (!hasAudioTrack(sourcePath)) {
+            throw NativeException("no_audio", "The file has no audio track.")
+        }
+        val sr = 48000
+        var (pcm, srcSr) = decodeAudioPcmTrimmed(sourcePath, startMs * 1000, endMs * 1000)
+        if (pcm.isEmpty()) {
+            throw NativeException("no_audio", "The file has no usable audio in that span.")
+        }
+        if (srcSr != sr) {
+            pcm = resampleStereo(pcm, srcSr, sr)
+        }
+        progress(operationId, "fx", 0.25)
+        if (fx.reverse) {
+            val frames = pcm.size / 2
+            val out = FloatArray(pcm.size)
+            for (f in 0 until frames) {
+                out[f * 2] = pcm[(frames - 1 - f) * 2]
+                out[f * 2 + 1] = pcm[(frames - 1 - f) * 2 + 1]
+            }
+            pcm = out
+        }
+        if (fx.noiseStrength > 0.0) {
+            pcm = spectralDenoise(
+                pcm, sr, fx.noiseStrength,
+                fx.noiseLearnStartMs, fx.noiseLearnEndMs, startMs
+            )
+        }
+        progress(operationId, "fx", 0.45)
+        if (fx.noiseGateDb != null) {
+            applyNoiseGate(pcm, sr, fx.noiseGateDb)
+        }
+        if (fx.pitch != 0.0) {
+            pcm = pitchResample(pcm, fx.pitch)
+        }
+        if (fx.tempo != 1.0) {
+            pcm = wsolaTempo(pcm, sr, fx.tempo)
+        }
+        progress(operationId, "fx", 0.65)
+        if (fx.eqLow != 0.0 || fx.eqMid != 0.0 || fx.eqHigh != 0.0) {
+            applyEq(pcm, sr, fx.eqLow, fx.eqMid, fx.eqHigh)
+        }
+        if (fx.compOn) {
+            applyCompressor(pcm, sr, fx.compThresholdDb, fx.compRatio)
+        }
+        if (fx.reverbMix > 0.0) {
+            applyReverb(pcm, sr, fx.reverbMix)
+        }
+        if (fx.echoDelayMs > 0 && fx.echoMix > 0.0) {
+            applyEcho(pcm, sr, fx.echoDelayMs, fx.echoMix)
+        }
+        if (fx.normalize || fx.voiceEnhance) {
+            applyAudioSpec(
+                pcm, sr,
+                AudioSpec(
+                    volume = 1.0, fadeInMs = 0, fadeOutMs = 0,
+                    envelope = emptyList(), pump = null,
+                    gridBpm = null, gridOffsetMs = 0,
+                    normalize = fx.normalize,
+                    voiceEnhance = fx.voiceEnhance
+                )
+            )
+        }
+        progress(operationId, "fx", 0.85)
+        val outFile = File(outputPath)
+        outFile.parentFile?.mkdirs()
+        val encoder = AacStreamEncoder(outFile, sr)
+        try {
+            encoder.write(pcm)
+        } finally {
+            encoder.finish()
+        }
+        if (!outFile.exists() || outFile.length() == 0L) {
+            throw NativeException("audio_fx_failed", "The effect render could not be written.")
+        }
+        progress(operationId, "fx", 1.0)
+        return AudioFxOutcome(outputPath, pcm.size / 2 * 1000L / sr)
+    }
+
+    /** Resample-style pitch shift: playback rate 2^(st/12),
+     *  linear interpolation. Pitch and formant move together;
+     *  duration scales by 2^(-st/12). */
+    private fun pitchResample(pcm: FloatArray, semitones: Double): FloatArray {
+        val factor = Math.pow(2.0, semitones / 12.0)
+        val frames = pcm.size / 2
+        val outFrames = (frames / factor).toInt()
+        if (outFrames <= 0) return pcm
+        val out = FloatArray(outFrames * 2)
+        for (f in 0 until outFrames) {
+            val pos = f * factor
+            val i0 = min(frames - 1, pos.toInt())
+            val i1 = min(frames - 1, i0 + 1)
+            val frac = (pos - i0).toFloat()
+            for (c in 0..1) {
+                out[f * 2 + c] = pcm[i0 * 2 + c] * (1 - frac) +
+                    pcm[i1 * 2 + c] * frac
+            }
+        }
+        return out
+    }
+
+    /** WSOLA time-stretch: window 2048, synthesis hop 512,
+     *  analysis positions searched ±1024 around the nominal
+     *  spot for the best mono cross-correlation with the
+     *  synthesized tail. Pitch is preserved; duration scales
+     *  by 1/tempo. */
+    private fun wsolaTempo(pcm: FloatArray, sr: Int, tempo: Double): FloatArray {
+        val frames = pcm.size / 2
+        val w = 2048
+        val hs = 512
+        if (frames < w * 2 || tempo <= 0.0) return pcm
+        val targetFrames = (frames / tempo).toInt()
+        val out = FloatArray((targetFrames + w) * 2)
+        // Mono sums for correlation.
+        val mono = FloatArray(frames) { (pcm[it * 2] + pcm[it * 2 + 1]) * 0.5f }
+        val window = FloatArray(w) {
+            (0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * it / (w - 1))).toFloat()
+        }
+        // First window, windowed like every other (the Hann
+        // windows at this hop sum to ~1 across overlaps, so
+        // no normalization pass is needed).
+        for (i in 0 until w) {
+            out[i * 2] = pcm[i * 2] * window[i]
+            out[i * 2 + 1] = pcm[i * 2 + 1] * window[i]
+        }
+        var outPos = hs
+        var expected = hs * tempo
+        val overlap = w - hs
+        while (outPos + w < targetFrames + w && expected + w < frames) {
+            // Search around the nominal analysis position.
+            var bestDelta = 0
+            var bestScore = -1.0
+            var delta = -1024
+            while (delta <= 1024) {
+                val cand = (expected + delta).toInt()
+                if (cand >= 0 && cand + overlap < frames) {
+                    var score = 0.0
+                    var i = 0
+                    while (i < overlap) {
+                        score += mono[cand + i].toDouble() *
+                            ((out[(outPos + i) * 2] + out[(outPos + i) * 2 + 1]) * 0.5f)
+                        i += 4
+                    }
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestDelta = delta
+                    }
+                }
+                delta += 8
+            }
+            // Refine ±8 at full resolution.
+            var rd = bestDelta - 8
+            while (rd <= bestDelta + 8) {
+                val cand = (expected + rd).toInt()
+                if (cand >= 0 && cand + overlap < frames) {
+                    var score = 0.0
+                    var i = 0
+                    while (i < overlap) {
+                        score += mono[cand + i].toDouble() *
+                            ((out[(outPos + i) * 2] + out[(outPos + i) * 2 + 1]) * 0.5f)
+                        i += 2
+                    }
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestDelta = rd
+                    }
+                }
+                rd += 1
+            }
+            val srcPos = (expected + bestDelta).toInt().coerceIn(0, frames - w)
+            // Overlap-add with the Hann window.
+            for (i in 0 until w) {
+                val g = window[i]
+                out[(outPos + i) * 2] += pcm[(srcPos + i) * 2] * g
+                out[(outPos + i) * 2 + 1] += pcm[(srcPos + i) * 2 + 1] * g
+            }
+            outPos += hs
+            expected += hs * tempo
+        }
+        val result = FloatArray(targetFrames * 2)
+        System.arraycopy(out, 0, result, 0, min(result.size, out.size))
+        return result
+    }
+
+    /** One RBJ biquad section with per-channel state. */
+    private class Biquad(
+        private val b0: Double, private val b1: Double, private val b2: Double,
+        private val a1: Double, private val a2: Double
+    ) {
+        private var x1 = 0.0
+        private var x2 = 0.0
+        private var y1 = 0.0
+        private var y2 = 0.0
+        fun process(x: Double): Double {
+            val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1; x1 = x; y2 = y1; y1 = y
+            return y
+        }
+    }
+
+    private fun biquadCoeffs(
+        type: String, sr: Int, freq: Double, gainDb: Double, q: Double
+    ): DoubleArray {
+        val a = Math.pow(10.0, gainDb / 40.0)
+        val w0 = 2.0 * Math.PI * freq / sr
+        val cosW = kotlin.math.cos(w0)
+        val sinW = kotlin.math.sin(w0)
+        val alpha = sinW / (2.0 * q)
+        var b0 = 0.0; var b1 = 0.0; var b2 = 0.0
+        var a0 = 0.0; var a1 = 0.0; var a2 = 0.0
+        when (type) {
+            "lowshelf" -> {
+                val t = 2.0 * kotlin.math.sqrt(a) * alpha
+                b0 = a * ((a + 1) - (a - 1) * cosW + t)
+                b1 = 2 * a * ((a - 1) - (a + 1) * cosW)
+                b2 = a * ((a + 1) - (a - 1) * cosW - t)
+                a0 = (a + 1) + (a - 1) * cosW + t
+                a1 = -2 * ((a - 1) + (a + 1) * cosW)
+                a2 = (a + 1) + (a - 1) * cosW - t
+            }
+            "highshelf" -> {
+                val t = 2.0 * kotlin.math.sqrt(a) * alpha
+                b0 = a * ((a + 1) + (a - 1) * cosW + t)
+                b1 = -2 * a * ((a - 1) + (a + 1) * cosW)
+                b2 = a * ((a + 1) + (a - 1) * cosW - t)
+                a0 = (a + 1) - (a - 1) * cosW + t
+                a1 = 2 * ((a - 1) - (a + 1) * cosW)
+                a2 = (a + 1) - (a - 1) * cosW - t
+            }
+            else -> { // peaking
+                b0 = 1 + alpha * a
+                b1 = -2 * cosW
+                b2 = 1 - alpha * a
+                a0 = 1 + alpha / a
+                a1 = -2 * cosW
+                a2 = 1 - alpha / a
+            }
+        }
+        return doubleArrayOf(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+    }
+
+    private fun applyEq(
+        pcm: FloatArray, sr: Int,
+        lowDb: Double, midDb: Double, highDb: Double
+    ) {
+        fun sections(type: String, freq: Double, gain: Double, q: Double):
+            Pair<Biquad, Biquad> {
+            val c = biquadCoeffs(type, sr, freq, gain, q)
+            return Pair(
+                Biquad(c[0], c[1], c[2], c[3], c[4]),
+                Biquad(c[0], c[1], c[2], c[3], c[4])
+            )
+        }
+        val chain = ArrayList<Pair<Biquad, Biquad>>()
+        if (lowDb != 0.0) chain.add(sections("lowshelf", 200.0, lowDb, 0.9))
+        if (midDb != 0.0) chain.add(sections("peaking", 1000.0, midDb, 0.9))
+        if (highDb != 0.0) chain.add(sections("highshelf", 4000.0, highDb, 0.9))
+        if (chain.isEmpty()) return
+        val frames = pcm.size / 2
+        for (f in 0 until frames) {
+            var l = pcm[f * 2].toDouble()
+            var r = pcm[f * 2 + 1].toDouble()
+            for ((bl, br) in chain) {
+                l = bl.process(l)
+                r = br.process(r)
+            }
+            pcm[f * 2] = l.toFloat()
+            pcm[f * 2 + 1] = r.toFloat()
+        }
+    }
+
+    /** Linked-stereo compressor: max-abs envelope, static
+     *  curve above the threshold, attack 3 ms / release
+     *  150 ms gain smoothing. */
+    private fun applyCompressor(
+        pcm: FloatArray, sr: Int, thresholdDb: Double, ratio: Double
+    ) {
+        val frames = pcm.size / 2
+        val attackCoeff = kotlin.math.exp(-1.0 / (0.003 * sr))
+        val releaseCoeff = kotlin.math.exp(-1.0 / (0.150 * sr))
+        var env = 0.0
+        var gain = 1.0
+        for (f in 0 until frames) {
+            val peak = max(
+                abs(pcm[f * 2].toDouble()),
+                abs(pcm[f * 2 + 1].toDouble())
+            )
+            env = if (peak > env) {
+                peak
+            } else {
+                env * releaseCoeff + peak * (1 - releaseCoeff)
+            }
+            val envDb = 20.0 * Math.log10(max(env, 1e-9))
+            var target = 1.0
+            if (envDb > thresholdDb) {
+                val over = envDb - thresholdDb
+                val reducedDb = over - over / ratio
+                target = Math.pow(10.0, -reducedDb / 20.0)
+            }
+            gain = if (target < gain) {
+                target + (gain - target) * attackCoeff
+            } else {
+                target + (gain - target) * releaseCoeff
+            }
+            pcm[f * 2] = (pcm[f * 2] * gain).toFloat()
+            pcm[f * 2 + 1] = (pcm[f * 2 + 1] * gain).toFloat()
+        }
+    }
+
+    /** Schroeder reverb: 4 parallel combs into 2 series
+     *  allpasses, wet mixed by [mix]. */
+    private fun applyReverb(pcm: FloatArray, sr: Int, mix: Double) {
+        val scale = sr / 48000.0
+        val combDelays = intArrayOf(1557, 1617, 1491, 1422)
+        val apDelays = intArrayOf(225, 556)
+        for (c in 0..1) {
+            val combs = combDelays.map { d ->
+                Pair(FloatArray((d * scale).toInt()), 0)
+            }.toTypedArray()
+            val combIdx = IntArray(combDelays.size)
+            val aps = apDelays.map { d ->
+                Pair(FloatArray((d * scale).toInt()), 0)
+            }.toTypedArray()
+            val apIdx = IntArray(apDelays.size)
+            val frames = pcm.size / 2
+            val wet = FloatArray(frames)
+            for (f in 0 until frames) {
+                val x = pcm[f * 2 + c].toDouble()
+                var sum = 0.0
+                for (k in combs.indices) {
+                    val buf = combs[k].first
+                    val idx = combIdx[k]
+                    val delayed = buf[idx]
+                    buf[idx] = (x + delayed * 0.80).toFloat()
+                    combIdx[k] = (idx + 1) % buf.size
+                    sum += delayed
+                }
+                var v = sum * 0.25
+                for (k in aps.indices) {
+                    val buf = aps[k].first
+                    val idx = apIdx[k]
+                    val delayed = buf[idx]
+                    val outAp = delayed - 0.5 * v
+                    buf[idx] = (v + delayed * 0.5).toFloat()
+                    apIdx[k] = (idx + 1) % buf.size
+                    v = outAp
+                }
+                wet[f] = v.toFloat()
+            }
+            for (f in 0 until frames) {
+                val dry = pcm[f * 2 + c]
+                pcm[f * 2 + c] =
+                    (dry * (1 - mix) + wet[f] * mix).toFloat()
+            }
+        }
+    }
+
+    /** Feedback echo: delay line, feedback 0.35, wet by [mix]. */
+    private fun applyEcho(pcm: FloatArray, sr: Int, delayMs: Int, mix: Double) {
+        val delayFrames = max(1, delayMs * sr / 1000)
+        for (c in 0..1) {
+            val buf = FloatArray(delayFrames)
+            var idx = 0
+            val frames = pcm.size / 2
+            for (f in 0 until frames) {
+                val x = pcm[f * 2 + c].toDouble()
+                val delayed = buf[idx]
+                buf[idx] = (x + delayed * 0.35).toFloat()
+                idx = (idx + 1) % delayFrames
+                pcm[f * 2 + c] = (x + delayed * mix).toFloat()
+            }
+        }
+    }
+
+    /** Downward noise gate: linked envelope follower; below
+     *  the threshold the gain eases to 0.12 (−18 dB), fast to
+     *  close (5 ms), slower to open (40 ms). */
+    private fun applyNoiseGate(pcm: FloatArray, sr: Int, thresholdDb: Double) {
+        val frames = pcm.size / 2
+        val thrLin = Math.pow(10.0, thresholdDb / 20.0)
+        val envCoeff = kotlin.math.exp(-1.0 / (0.010 * sr))
+        val closeCoeff = kotlin.math.exp(-1.0 / (0.005 * sr))
+        val openCoeff = kotlin.math.exp(-1.0 / (0.040 * sr))
+        var env = 0.0
+        var gain = 1.0
+        for (f in 0 until frames) {
+            val peak = max(
+                abs(pcm[f * 2].toDouble()),
+                abs(pcm[f * 2 + 1].toDouble())
+            )
+            env = if (peak > env) peak else env * envCoeff + peak * (1 - envCoeff)
+            val target = if (env >= thrLin) 1.0 else 0.12
+            gain = if (target < gain) {
+                target + (gain - target) * closeCoeff
+            } else {
+                target + (gain - target) * openCoeff
+            }
+            pcm[f * 2] = (pcm[f * 2] * gain).toFloat()
+            pcm[f * 2 + 1] = (pcm[f * 2 + 1] * gain).toFloat()
+        }
+    }
+
+    // --- Spectral noise reduction (STFT gating) ---
+
+    private fun fft(re: FloatArray, im: FloatArray, inverse: Boolean) {
+        val n = re.size
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j or bit
+            if (i < j) {
+                val tr = re[i]; re[i] = re[j]; re[j] = tr
+                val ti = im[i]; im[i] = im[j]; im[j] = ti
+            }
+        }
+        var len = 2
+        while (len <= n) {
+            val ang = 2.0 * Math.PI / len * (if (inverse) 1 else -1)
+            val wr = kotlin.math.cos(ang).toFloat()
+            val wi = kotlin.math.sin(ang).toFloat()
+            var i = 0
+            while (i < n) {
+                var cwr = 1f
+                var cwi = 0f
+                for (k in 0 until len / 2) {
+                    val ur = re[i + k]
+                    val ui = im[i + k]
+                    val vr = re[i + k + len / 2] * cwr - im[i + k + len / 2] * cwi
+                    val vi = re[i + k + len / 2] * cwi + im[i + k + len / 2] * cwr
+                    re[i + k] = ur + vr
+                    im[i + k] = ui + vi
+                    re[i + k + len / 2] = ur - vr
+                    im[i + k + len / 2] = ui - vi
+                    val nwr = cwr * wr - cwi * wi
+                    cwi = cwr * wi + cwi * wr
+                    cwr = nwr
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+        if (inverse) {
+            for (i in 0 until n) {
+                re[i] /= n
+                im[i] /= n
+            }
+        }
+    }
+
+    /** STFT spectral gating. The noise profile is the mean
+     *  magnitude spectrum of the learn region (source-file ms,
+     *  mapped into this span), or of the quietest 0.5 s when
+     *  no region is given. Per-bin gain =
+     *  clamp(1 - 1.7 * strength * noise/mag, 0.08, 1), smoothed
+     *  over time; the floor keeps the result from ever going
+     *  fully silent. Gains come from the mono magnitude and
+     *  apply to both channels, so the stereo image holds. */
+    private fun spectralDenoise(
+        pcm: FloatArray,
+        sr: Int,
+        strength: Double,
+        learnStartMs: Long?,
+        learnEndMs: Long?,
+        spanStartMs: Long
+    ): FloatArray {
+        val n = 2048
+        val hop = 512
+        val frames = pcm.size / 2
+        if (frames < n * 2) return pcm
+        val window = FloatArray(n) {
+            (0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * it / (n - 1))).toFloat()
+        }
+        fun frameMagnitudes(frameStart: Int): FloatArray {
+            val re = FloatArray(n)
+            val im = FloatArray(n)
+            for (i in 0 until n) {
+                val idx = frameStart + i
+                val mono = if (idx in 0 until frames) {
+                    (pcm[idx * 2] + pcm[idx * 2 + 1]) * 0.5f
+                } else 0f
+                re[i] = mono * window[i]
+            }
+            fft(re, im, false)
+            return FloatArray(n) {
+                kotlin.math.sqrt(re[it] * re[it] + im[it] * im[it])
+            }
+        }
+        // Profile region in span-local frames.
+        var profStart = 0
+        var profEnd = 0
+        if (learnStartMs != null && learnEndMs != null &&
+            learnEndMs > learnStartMs
+        ) {
+            profStart = ((learnStartMs - spanStartMs) * sr / 1000)
+                .toInt().coerceIn(0, frames)
+            profEnd = ((learnEndMs - spanStartMs) * sr / 1000)
+                .toInt().coerceIn(profStart, frames)
+        }
+        if (profEnd - profStart < n) {
+            // Auto-profile: the quietest 0.5 s window (0.25 s
+            // hop) by RMS.
+            val winFrames = sr / 2
+            var bestStart = 0
+            var bestEnergy = Double.MAX_VALUE
+            var s = 0
+            while (s + winFrames <= frames) {
+                var e = 0.0
+                var i = s
+                while (i < s + winFrames) {
+                    val m = (pcm[i * 2] + pcm[i * 2 + 1]) * 0.5
+                    e += m * m
+                    i += 16
+                }
+                if (e < bestEnergy) {
+                    bestEnergy = e
+                    bestStart = s
+                }
+                s += sr / 4
+            }
+            profStart = bestStart
+            profEnd = min(frames, bestStart + winFrames)
+        }
+        val noise = FloatArray(n)
+        var profCount = 0
+        var fs = profStart
+        while (fs + n <= profEnd) {
+            val mags = frameMagnitudes(fs)
+            for (k in 0 until n) noise[k] += mags[k]
+            profCount++
+            fs += hop
+        }
+        if (profCount == 0) {
+            val mags = frameMagnitudes(profStart.coerceAtMost(frames - n))
+            for (k in 0 until n) noise[k] += mags[k]
+            profCount = 1
+        }
+        for (k in 0 until n) noise[k] /= profCount
+        // Process with a padded head so the first frames get
+        // full window coverage.
+        val pad = n
+        val total = frames + pad * 2
+        val out = FloatArray(total * 2)
+        val norm = FloatArray(total)
+        val gainSmooth = FloatArray(n) { 1f }
+        var start = 0
+        while (start < total) {
+            val reL = FloatArray(n); val imL = FloatArray(n)
+            val reR = FloatArray(n); val imR = FloatArray(n)
+            for (i in 0 until n) {
+                val srcIdx = start + i - pad
+                if (srcIdx in 0 until frames) {
+                    reL[i] = pcm[srcIdx * 2] * window[i]
+                    reR[i] = pcm[srcIdx * 2 + 1] * window[i]
+                }
+            }
+            fft(reL, imL, false)
+            fft(reR, imR, false)
+            for (k in 0 until n) {
+                val magL = kotlin.math.sqrt(reL[k] * reL[k] + imL[k] * imL[k])
+                val magR = kotlin.math.sqrt(reR[k] * reR[k] + imR[k] * imR[k])
+                val mag = (magL + magR) * 0.5f
+                var g = 1.0f
+                if (mag > 1e-7f) {
+                    g = (1.0 - 1.7 * strength * (noise[k] / mag))
+                        .toFloat().coerceIn(0.08f, 1.0f)
+                }
+                // Temporal smoothing: fast down, slower up.
+                val prev = gainSmooth[k]
+                gainSmooth[k] = if (g < prev) {
+                    g
+                } else {
+                    prev + (g - prev) * 0.35f
+                }
+                val gg = gainSmooth[k]
+                reL[k] *= gg; imL[k] *= gg
+                reR[k] *= gg; imR[k] *= gg
+            }
+            fft(reL, imL, true)
+            fft(reR, imR, true)
+            for (i in 0 until n) {
+                val o = start + i
+                out[o * 2] += reL[i] * window[i]
+                out[o * 2 + 1] += reR[i] * window[i]
+                norm[o] += window[i] * window[i]
+            }
+            start += hop
+        }
+        val result = FloatArray(frames * 2)
+        for (f in 0 until frames) {
+            val o = f + pad
+            val wsum = norm[o]
+            if (wsum > 1e-6f) {
+                result[f * 2] = out[o * 2] / wsum
+                result[f * 2 + 1] = out[o * 2 + 1] / wsum
+            }
+        }
+        return result
+    }
+
+
     internal object GlRes {
         val QUAD_VERTICES = floatArrayOf(
             -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f

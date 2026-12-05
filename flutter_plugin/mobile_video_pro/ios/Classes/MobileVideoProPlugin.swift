@@ -170,6 +170,12 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 message: "Audio mixing is not available in the iOS build.",
                 details: nil
             ))
+        case "renderAudioFx":
+            result(FlutterError(
+                code: "audio_fx_not_supported",
+                message: "Audio effects are not available in the iOS build.",
+                details: nil
+            ))
         case "blendAudio":
             result(FlutterError(
                 code: "blend_not_supported",

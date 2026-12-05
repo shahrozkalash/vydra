@@ -66,6 +66,9 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   final Map<String, List<double>> _peaks = <String, List<double>>{};
   final Set<String> _peaksInFlight = <String>{};
   final Map<String, int> _sourceDurations = <String, int>{};
+  final Set<String> _fxBusyClips = <String>{};
+  String? _mediaDirPath;
+  String? _fxError;
 
   @override
   void initState() {
@@ -128,6 +131,15 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
       widget.project.audioDoc = _doc;
       await widget.store.update(widget.project);
     }
+    // Clips carrying effects but no render yet (loaded from
+    // disk, or split/trimmed) get their render now.
+    for (final AudioTrackItem t in _doc.tracks) {
+      for (final AudioClipItem c in t.clips) {
+        if (!c.fx.isNeutral && c.fxRenderPath == null) {
+          unawaited(_renderFx(t, c));
+        }
+      }
+    }
     _scheduleMix();
   }
 
@@ -135,6 +147,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     final Directory docs = await getApplicationDocumentsDirectory();
     final Directory dir = Directory('${docs.path}/media');
     await dir.create(recursive: true);
+    _mediaDirPath = dir.path;
     return dir;
   }
 
@@ -604,7 +617,13 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               _buildTransport(totalMs),
               _buildImportRow(),
               Expanded(child: _buildLanes()),
-              if (_selectedClip() != null) _buildClipPanel(),
+              if (_selectedClip() != null)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 330),
+                  child: SingleChildScrollView(
+                    child: _buildClipPanel(),
+                  ),
+                ),
               if (_note != null)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -1218,6 +1237,91 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     if (ms != null && mounted) setState(() {});
   }
 
+  /// Renders a clip's effects to a media-dir M4A (Phase 7c).
+  /// The render path embeds the effect signature, so a stale
+  /// render is never reused: any fx or span change clears the
+  /// path and lands here again. On failure the clip keeps
+  /// playing its raw source and the error is shown.
+  Future<void> _renderFx(AudioTrackItem track, AudioClipItem clip) async {
+    if (clip.fx.isNeutral || clip.fxRenderPath != null) return;
+    if (_fxBusyClips.contains(clip.id)) return;
+    final String? mediaDir = _mediaDirPath;
+    if (mediaDir == null) return;
+    setState(() {
+      _fxBusyClips.add(clip.id);
+      _fxError = null;
+    });
+    final String out =
+        '$mediaDir/fx_${clip.id}_${clip.fx.signature.hashCode}.m4a';
+    try {
+      await renderAudioFxNative(
+        sourcePath: clip.sourcePath,
+        startMs: clip.sourceStartMs,
+        endMs: clip.sourceEndMs,
+        fx: clip.fx.toNativeMap(),
+        outputPath: out,
+        operationId: 'fx-${clip.id}',
+      );
+      if (!mounted) return;
+      // Only adopt the render if the clip's effects are still
+      // the ones that were rendered.
+      for (final AudioTrackItem t in _doc.tracks) {
+        for (final AudioClipItem c in t.clips) {
+          if (c.id == clip.id && c.fx.signature == clip.fx.signature) {
+            _updateClip(t.id, c.copyWith(fxRenderPath: out));
+            _persist();
+          }
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _fxError = 'Effects render failed — the clip plays '
+              'unprocessed. ($e)';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _fxBusyClips.remove(clip.id);
+        });
+      } else {
+        _fxBusyClips.remove(clip.id);
+      }
+    }
+  }
+
+  /// Applies a whole new effect set (preset or clear) as one
+  /// history entry, then renders.
+  void _applyFx(AudioTrackItem track, AudioClipItem clip, AudioFx next) {
+    _pushHistory();
+    final AudioClipItem updated =
+        clip.copyWith(fx: next, clearFxRender: true);
+    _updateClip(track.id, updated);
+    _persist();
+    unawaited(_renderFx(track, updated));
+  }
+
+  /// FX slider plumbing: mutate locally during the drag,
+  /// persist + render when it ends (history is pushed by the
+  /// slider's onChangeStart).
+  void _fxChanged(AudioTrackItem track, AudioClipItem clip, AudioFx next) {
+    setState(() {
+      _updateClip(track.id, clip.copyWith(fx: next, clearFxRender: true));
+    });
+  }
+
+  void _fxChangeEnd(AudioClipItem clip) {
+    _persist();
+    for (final AudioTrackItem t in _doc.tracks) {
+      for (final AudioClipItem c in t.clips) {
+        if (c.id == clip.id) {
+          unawaited(_renderFx(t, c));
+        }
+      }
+    }
+  }
+
   Widget _buildClipBlock(
     AudioTrackItem track,
     AudioClipItem clip,
@@ -1576,7 +1680,450 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               ),
             ],
           ),
+          _buildFxSection(track, clip),
         ],
+      ),
+    );
+  }
+
+  /// The Phase 7c effects section of the clip panel: preset
+  /// voices (real parameter sets), the full effect chain, and
+  /// Noise Reduce with its honest limits stated.
+  Widget _buildFxSection(AudioTrackItem track, AudioClipItem clip) {
+    final AudioFx fx = clip.fx;
+    final bool busy = _fxBusyClips.contains(clip.id);
+    Widget fxSlider({
+      required String label,
+      required double value,
+      required double min,
+      required double max,
+      required String text,
+      required AudioFx Function(double v) apply,
+      double? step,
+    }) {
+      return _MiniSlider(
+        label: label,
+        value: value,
+        min: min,
+        max: max,
+        text: text,
+        onChangeStart: (_) => _pushHistory(),
+        onChanged: (double v) {
+          final double snapped =
+              step == null ? v : (v / step).round() * step;
+          _fxChanged(track, clip, apply(snapped));
+        },
+        onChangeEnd: (_) => _fxChangeEnd(clip),
+      );
+    }
+
+    Widget presetChip(String label, AudioFx preset) {
+      final bool active = fx.signature == preset.signature;
+      return GestureDetector(
+        onTap: () => _applyFx(track, clip, preset),
+        child: Container(
+          padding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: active
+                ? VydraColors.glassSelected
+                : VydraColors.surfaceFrosted,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: active ? VydraColors.silver : VydraColors.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: active
+                  ? VydraColors.silver
+                  : VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget fxToggle(String label, bool value, AudioFx Function(bool) apply) {
+      return GestureDetector(
+        onTap: () => _applyFx(track, clip, apply(!value)),
+        child: Container(
+          padding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: value
+                ? VydraColors.glassSelected
+                : VydraColors.surfaceFrosted,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: value ? VydraColors.silver : VydraColors.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: value
+                  ? VydraColors.silver
+                  : VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      );
+    }
+
+    String dbText(double v) =>
+        '${v > 0 ? '+' : ''}${v.toStringAsFixed(0)} dB';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const SizedBox(height: 12),
+        const Divider(color: VydraColors.border, height: 1),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            const Text(
+              'Effects',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: VydraColors.textPrimary,
+              ),
+            ),
+            if (busy) ...<Widget>[
+              const SizedBox(width: 10),
+              const SizedBox(
+                width: 13,
+                height: 13,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: VydraColors.silver,
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Text(
+                'Rendering…',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ],
+          ],
+        ),
+        if (_fxError != null) ...<Widget>[
+          const SizedBox(height: 6),
+          Text(
+            _fxError!,
+            style: const TextStyle(
+              fontSize: 11,
+              color: VydraColors.error,
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            presetChip('Chipmunk', const AudioFx(pitch: 10)),
+            presetChip(
+              'Deep Voice',
+              const AudioFx(pitch: -8, eqLow: 4),
+            ),
+            presetChip(
+              'Robot',
+              const AudioFx(
+                echoDelayMs: 30,
+                echoMix: 0.5,
+                compOn: true,
+              ),
+            ),
+            presetChip(
+              'Telephone',
+              const AudioFx(
+                eqLow: -15,
+                eqMid: 6,
+                eqHigh: -15,
+                compOn: true,
+                compRatio: 4,
+              ),
+            ),
+            presetChip(
+              'Echo Room',
+              const AudioFx(
+                reverbMix: 0.55,
+                echoDelayMs: 280,
+                echoMix: 0.3,
+              ),
+            ),
+            presetChip(
+              'Voice Enhance',
+              const AudioFx(voiceEnhance: true),
+            ),
+            if (!fx.isNeutral)
+              presetChip('Clear FX', const AudioFx()),
+          ],
+        ),
+        const SizedBox(height: 6),
+        fxSlider(
+          label: 'Pitch',
+          value: fx.pitch,
+          min: -12,
+          max: 12,
+          step: 1,
+          text: '${fx.pitch > 0 ? '+' : ''}${fx.pitch.toStringAsFixed(0)} st',
+          apply: (double v) => fx.copyWith(pitch: v),
+        ),
+        const Text(
+          'Pitch is resample-style: the pitch and the voice\'s '
+          'formant move together, and the clip gets shorter or '
+          'longer. Use Tempo to change speed without pitch.',
+          style: TextStyle(
+            fontSize: 10,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        fxSlider(
+          label: 'Tempo',
+          value: fx.tempo,
+          min: 0.5,
+          max: 2.0,
+          text: '${fx.tempo.toStringAsFixed(2)}×',
+          apply: (double v) => fx.copyWith(tempo: v),
+        ),
+        fxSlider(
+          label: 'EQ Low',
+          value: fx.eqLow,
+          min: -15,
+          max: 15,
+          text: dbText(fx.eqLow),
+          apply: (double v) => fx.copyWith(eqLow: v),
+        ),
+        fxSlider(
+          label: 'EQ Mid',
+          value: fx.eqMid,
+          min: -15,
+          max: 15,
+          text: dbText(fx.eqMid),
+          apply: (double v) => fx.copyWith(eqMid: v),
+        ),
+        fxSlider(
+          label: 'EQ High',
+          value: fx.eqHigh,
+          min: -15,
+          max: 15,
+          text: dbText(fx.eqHigh),
+          apply: (double v) => fx.copyWith(eqHigh: v),
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            fxToggle(
+              'Compressor',
+              fx.compOn,
+              (bool on) => fx.copyWith(compOn: on),
+            ),
+            fxToggle(
+              'Reverse',
+              fx.reverse,
+              (bool on) => fx.copyWith(reverse: on),
+            ),
+            fxToggle(
+              'Normalize',
+              fx.normalize,
+              (bool on) => fx.copyWith(normalize: on),
+            ),
+            fxToggle(
+              'Voice Enhance',
+              fx.voiceEnhance,
+              (bool on) => fx.copyWith(voiceEnhance: on),
+            ),
+          ],
+        ),
+        if (fx.compOn) ...<Widget>[
+          fxSlider(
+            label: 'Comp thr',
+            value: fx.compThresholdDb,
+            min: -40,
+            max: 0,
+            text: dbText(fx.compThresholdDb),
+            apply: (double v) => fx.copyWith(compThresholdDb: v),
+          ),
+          fxSlider(
+            label: 'Comp ratio',
+            value: fx.compRatio,
+            min: 1,
+            max: 10,
+            text: '${fx.compRatio.toStringAsFixed(1)}:1',
+            apply: (double v) => fx.copyWith(compRatio: v),
+          ),
+        ],
+        fxSlider(
+          label: 'Reverb',
+          value: fx.reverbMix,
+          min: 0,
+          max: 1,
+          text: '${(fx.reverbMix * 100).round()}%',
+          apply: (double v) => fx.copyWith(reverbMix: v),
+        ),
+        fxSlider(
+          label: 'Echo time',
+          value: fx.echoDelayMs.toDouble(),
+          min: 0,
+          max: 600,
+          step: 10,
+          text: '${fx.echoDelayMs} ms',
+          apply: (double v) =>
+              fx.copyWith(echoDelayMs: v.round()),
+        ),
+        if (fx.echoDelayMs > 0)
+          fxSlider(
+            label: 'Echo mix',
+            value: fx.echoMix,
+            min: 0,
+            max: 0.8,
+            text: '${(fx.echoMix * 100).round()}%',
+            apply: (double v) => fx.copyWith(echoMix: v),
+          ),
+        const SizedBox(height: 10),
+        const Text(
+          'Noise Reduce',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: VydraColors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 2),
+        const Text(
+          'Classical spectral reduction: it profiles the '
+          'background and turns those frequencies down. Best on '
+          'steady noise — fans, hiss, room hum. Strong settings '
+          'can leave a faint watery sound behind the voice. '
+          'This is not an AI noise remover.',
+          style: TextStyle(
+            fontSize: 10,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        fxSlider(
+          label: 'Strength',
+          value: fx.noiseStrength,
+          min: 0,
+          max: 1,
+          text: fx.noiseStrength == 0
+              ? 'Off'
+              : '${(fx.noiseStrength * 100).round()}%',
+          apply: (double v) => fx.copyWith(noiseStrength: v),
+        ),
+        if (fx.noiseStrength > 0) ...<Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.school_outlined,
+                  label: fx.noiseLearnStartMs != null
+                      ? 'Learned — tap to redo'
+                      : 'Learn noise',
+                  onTap: () => _learnNoise(track, clip),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.auto_fix_high,
+                  label: 'Auto profile',
+                  onTap: fx.noiseLearnStartMs != null
+                      ? () => _applyFx(
+                            track,
+                            clip,
+                            fx.copyWith(clearNoiseLearn: true),
+                          )
+                      : null,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            fx.noiseLearnStartMs != null
+                ? 'Noise profile learned from the loop region.'
+                : 'Auto profile: the quietest half-second of '
+                    'the clip is treated as the noise. To learn '
+                    'from a noise-only moment instead, set a loop '
+                    'over it and tap Learn noise.',
+            style: const TextStyle(
+              fontSize: 10,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              fxToggle(
+                'Noise gate',
+                fx.noiseGateDb != null,
+                (bool on) => on
+                    ? fx.copyWith(noiseGateDb: -42)
+                    : fx.copyWith(clearNoiseGate: true),
+              ),
+            ],
+          ),
+          if (fx.noiseGateDb != null)
+            fxSlider(
+              label: 'Gate thr',
+              value: fx.noiseGateDb!,
+              min: -60,
+              max: -20,
+              text: dbText(fx.noiseGateDb!),
+              apply: (double v) => fx.copyWith(noiseGateDb: v),
+            ),
+        ],
+      ],
+    );
+  }
+
+  /// "Learn noise": takes the current loop region (timeline
+  /// ms) and stores it as the clip's noise profile region in
+  /// SOURCE ms. Without a loop region, explains instead.
+  void _learnNoise(AudioTrackItem track, AudioClipItem clip) {
+    final int? loopStart = _doc.loopStartMs;
+    final int? loopEnd = _doc.loopEndMs;
+    if (loopStart == null || loopEnd == null) {
+      _showNote('Set a loop over a noise-only moment first '
+          '(tap Loop, drag the playhead, or loop a clip).');
+      return;
+    }
+    final int relStart = loopStart - clip.startMs;
+    final int relEnd = loopEnd - clip.startMs;
+    if (relEnd <= 0 || relStart >= clip.durationMs) {
+      _showNote('The loop region is outside this clip.');
+      return;
+    }
+    final double div = clip.fx.durationDivisor;
+    final int srcStart = clip.sourceStartMs +
+        (math.max(0, relStart) * div).round();
+    final int srcEnd = clip.sourceStartMs +
+        (math.min(clip.durationMs, relEnd) * div).round();
+    if (srcEnd - srcStart < 100) {
+      _showNote('The loop region is too short to learn from.');
+      return;
+    }
+    _applyFx(
+      track,
+      clip,
+      clip.fx.copyWith(
+        noiseLearnStartMs: srcStart,
+        noiseLearnEndMs: srcEnd,
       ),
     );
   }

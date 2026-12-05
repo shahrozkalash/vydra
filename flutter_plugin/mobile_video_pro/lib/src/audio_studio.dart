@@ -97,3 +97,33 @@ Future<String> mixAudioNative({
   }
   return path;
 }
+
+/// Renders one clip span [startMs, endMs) of [sourcePath]
+/// through an effect chain ([fx] is AudioFx.toNativeMap's
+/// shape) into [outputPath] (an M4A at 48 kHz) and returns
+/// the rendered duration in ms. Spans over 10 minutes are
+/// refused natively with `fx_span_to_long`.
+Future<int> renderAudioFxNative({
+  required String sourcePath,
+  required int startMs,
+  required int endMs,
+  required Map<String, Object?> fx,
+  required String outputPath,
+  String operationId = '',
+}) async {
+  final Object? raw = await MobileVideoNative.invokeRaw(
+    'renderAudioFx',
+    <String, Object?>{
+      'sourcePath': sourcePath,
+      'startMs': startMs,
+      'endMs': endMs,
+      'fx': fx,
+      'outputPath': outputPath,
+      'operationId': operationId,
+    },
+  );
+  if (raw is! Map) {
+    throw StateError('renderAudioFx returned no result.');
+  }
+  return (raw['durationMs'] as num?)?.toInt() ?? 0;
+}

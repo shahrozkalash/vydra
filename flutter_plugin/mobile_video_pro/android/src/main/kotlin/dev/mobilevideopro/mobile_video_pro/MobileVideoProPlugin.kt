@@ -374,6 +374,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "analyzeBeats" -> analyzeBeats(call, result)
             "computePeaks" -> computePeaks(call, result)
             "mixAudio" -> mixAudio(call, result)
+            "renderAudioFx" -> renderAudioFx(call, result)
             "analyzeReference" -> analyzeReference(call, result)
             "startJobService" -> {
                 startJobService(call)
@@ -1891,6 +1892,75 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     result.error(
                         "audio_mix_failed",
                         e.message ?: "The mix failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun renderAudioFx(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val outputPath = call.argument<String>("outputPath")
+        val operationId = call.argument<String>("operationId") ?: ""
+        @Suppress("UNCHECKED_CAST")
+        val fxMap = call.argument<Map<String, Any?>>("fx")
+        if (sourcePath.isNullOrBlank() || startMs == null ||
+            endMs == null || outputPath.isNullOrBlank() || fxMap == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "renderAudioFx needs sourcePath, startMs, endMs, fx and outputPath.",
+                null
+            )
+            return
+        }
+        fun d(key: String, def: Double): Double =
+            (fxMap[key] as? Number)?.toDouble() ?: def
+        fun b(key: String): Boolean = fxMap[key] as? Boolean ?: false
+        val fx = NativeMediaEngine.AudioFxSpec(
+            pitch = d("pitch", 0.0),
+            tempo = d("tempo", 1.0),
+            eqLow = d("eqLow", 0.0),
+            eqMid = d("eqMid", 0.0),
+            eqHigh = d("eqHigh", 0.0),
+            compOn = b("compOn"),
+            compThresholdDb = d("compThresholdDb", -18.0),
+            compRatio = d("compRatio", 3.0),
+            reverbMix = d("reverbMix", 0.0),
+            echoDelayMs = (fxMap["echoDelayMs"] as? Number)?.toInt() ?: 0,
+            echoMix = d("echoMix", 0.0),
+            reverse = b("reverse"),
+            normalize = b("normalize"),
+            voiceEnhance = b("voiceEnhance"),
+            noiseStrength = d("noiseStrength", 0.0),
+            noiseGateDb = (fxMap["noiseGateDb"] as? Number)?.toDouble(),
+            noiseLearnStartMs = (fxMap["noiseLearnStartMs"] as? Number)
+                ?.toLong(),
+            noiseLearnEndMs = (fxMap["noiseLearnEndMs"] as? Number)?.toLong()
+        )
+        Thread {
+            try {
+                val outcome = nativeEngine.renderAudioFx(
+                    sourcePath, startMs, endMs, fx, outputPath, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "durationMs" to outcome.durationMs
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "audio_fx_failed",
+                        e.message ?: "The effect render failed.",
                         null
                     )
                 }
