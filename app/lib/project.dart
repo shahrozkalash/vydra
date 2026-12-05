@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'audio_model.dart';
 import 'photo_layers.dart';
 
 /// One kept part of a project's source clip: the half-open range
@@ -1891,6 +1892,7 @@ class Project {
     this.thumbnailPath,
     this.timelineZoom,
     this.photoDoc,
+    this.audioDoc,
     this.trimStartMs,
     this.trimEndMs,
     this.segments,
@@ -1969,6 +1971,11 @@ class Project {
       photoDoc: json['photoDoc'] is Map
           ? PhotoDoc.fromJson(Map<String, Object?>.from(
               (json['photoDoc'] as Map).map(
+                  (k, v) => MapEntry(k.toString(), v))))
+          : null,
+      audioDoc: json['audioDoc'] is Map
+          ? AudioDoc.fromJson(Map<String, Object?>.from(
+              (json['audioDoc'] as Map).map(
                   (k, v) => MapEntry(k.toString(), v))))
           : null,
       trimStartMs: (json['trimStartMs'] as num?)?.toInt(),
@@ -2105,6 +2112,7 @@ class Project {
   final String kind;
 
   bool get isPhoto => kind == 'photo';
+  bool get isAudio => kind == 'audio';
 
   /// Path of the imported source media on this device (a video clip,
   /// or a still image for photo projects), or null.
@@ -2129,6 +2137,12 @@ class Project {
   /// those migrate to a one-layer stack on first open. Written
   /// only while set, so older projects load unchanged.
   PhotoDoc? photoDoc;
+
+  /// The audio document (Phase 7, Audio Editor): the track
+  /// stack for audio projects. Null for other kinds and for
+  /// audio projects saved before the studio — those open with
+  /// a fresh empty document. Written only while set.
+  AudioDoc? audioDoc;
 
   /// The persisted trim range (M2 slice 2), as millisecond offsets into
   /// the source video. Both null means "no trim" (the full clip); the
@@ -2271,6 +2285,7 @@ class Project {
       if (thumbnailPath != null) 'thumbnailPath': thumbnailPath,
       if (timelineZoom != null) 'timelineZoom': timelineZoom,
       if (photoDoc != null) 'photoDoc': photoDoc!.toJson(),
+      if (audioDoc != null) 'audioDoc': audioDoc!.toJson(),
       'trimStartMs': trimStartMs,
       'trimEndMs': trimEndMs,
       'segments': segments?.map((ClipSegment s) => s.toJson()).toList(),

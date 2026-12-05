@@ -11,6 +11,7 @@ import 'package:mobile_video_pro/mobile_video_pro.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
+import 'audio_studio.dart';
 import 'grade_lut.dart';
 import 'photo_layers.dart';
 import 'project.dart';
@@ -487,9 +488,10 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     await _openProject(project);
   }
 
-  /// The two big square creation entries at the top of Home:
-  /// "Video Editor" and "Photo Editor". Tapping one goes straight
-  /// to the name dialog and creates a project of that kind.
+  /// The big creation entries at the top of Home: "Video
+  /// Editor", "Photo Editor" and "Audio Editor" (Phase 7).
+  /// Tapping one goes straight to the name dialog and creates
+  /// a project of that kind.
   Widget _buildCreateOptions() {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -509,6 +511,14 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
             onTap: () => _createProject('photo'),
           ),
         ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: _CreateOptionCard(
+            icon: Icons.audiotrack,
+            label: 'Audio Editor',
+            onTap: () => _createProject('audio'),
+          ),
+        ),
       ],
     );
   }
@@ -516,8 +526,9 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   Future<void> _openProject(Project project) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (BuildContext context) =>
-            EditorScreen(store: _store, project: project),
+        builder: (BuildContext context) => project.isAudio
+            ? AudioStudioScreen(store: _store, project: project)
+            : EditorScreen(store: _store, project: project),
       ),
     );
     await _reload();
@@ -875,8 +886,10 @@ class _ProjectCard extends StatelessWidget {
     final bool hasMedia = project.sourceVideoPath != null;
     final String subtitle = project.isPhoto
         ? '${_formatDate(project.createdAt)} · Photo'
-        : hasMedia
-            ? '${_formatDate(project.createdAt)} · Video imported'
+        : project.isAudio
+            ? '${_formatDate(project.createdAt)} · Audio'
+            : hasMedia
+                ? '${_formatDate(project.createdAt)} · Video imported'
             : _formatDate(project.createdAt);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -928,7 +941,9 @@ class _ProjectCard extends StatelessWidget {
                 child: Icon(
                   project.isPhoto
                       ? Icons.image_outlined
-                      : Icons.movie_outlined,
+                      : project.isAudio
+                          ? Icons.audiotrack
+                          : Icons.movie_outlined,
                   size: 22,
                   color: VydraColors.textSecondary,
                 ),

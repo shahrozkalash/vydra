@@ -5280,6 +5280,456 @@ internal class NativeMediaEngine(
     }
 
 
+    // ------------------------------------------------------------------
+    // Audio Studio (Phase 7): peaks, the multi-track mixdown and
+    // the clip FX render. Everything is WINDOWED — decode and
+    // mix in <=30 s chunks so a 40-minute project never sits in
+    // memory as one PCM array (hardening rule). PCM is float
+    // stereo; the studio works at 48 kHz.
+    // ------------------------------------------------------------------
+
+    data class PeaksOutcome(
+        val peaks: List<Double>,
+        val durationMs: Long,
+        val sampleRate: Int
+    )
+
+    data class MixClipSpec(
+        val path: String,
+        val startMs: Long,
+        val sourceStartMs: Long,
+        val sourceEndMs: Long,
+        val volume: Double,
+        val fadeInMs: Long,
+        val fadeOutMs: Long
+    )
+
+    data class MixTrackSpec(
+        val volume: Double,
+        val pan: Double,
+        val clips: List<MixClipSpec>
+    )
+
+    data class MixOutcome(val path: String, val durationMs: Long)
+
+    /** Sample-accurate variant of decodeAudioPcm: the returned
+     *  PCM starts exactly at [startUs] and ends at [endUs]
+     *  (frames whose centre falls outside are dropped; a
+     *  decoder that starts late is zero-padded at the head).
+     *  Returns (pcm, sampleRate). Used by the studio passes,
+     *  where tracks must line up; the older decoder stays as
+     *  it is for the video-side passes built on it. */
+    private fun decodeAudioPcmTrimmed(
+        path: String, startUs: Long, endUs: Long
+    ): Pair<FloatArray, Int> {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        try {
+            extractor.setDataSource(path)
+            val track = findTrack(extractor, "audio/")
+            if (track < 0) throw NativeException("no_audio", "The file has no audio track.")
+            extractor.selectTrack(track)
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val format = extractor.getTrackFormat(track)
+            val mime = format.getString(MediaFormat.KEY_MIME)
+                ?: throw NativeException("no_audio", "Unknown audio format.")
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var pcmEncoding = 2
+            decoder = MediaCodec.createDecoderByType(mime)
+            decoder.configure(format, null, null, 0)
+            decoder.start()
+            val out = ArrayList<Float>()
+            val bufferInfo = MediaCodec.BufferInfo()
+            var inputEos = false
+            var done = false
+            var guard = 0
+            while (!done) {
+                if (++guard > 2_000_000) {
+                    throw NativeException("audio_decode_failed", "Audio decode stalled.")
+                }
+                if (!inputEos) {
+                    val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val input = decoder.getInputBuffer(inIdx)
+                        val size = if (input == null) -1 else extractor.readSampleData(input, 0)
+                        if (size < 0 || extractor.sampleTime > endUs) {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputEos = true
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = decoder.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val f = decoder.outputFormat
+                        if (f.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            sampleRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        }
+                        if (f.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                        if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val buffer = decoder.getOutputBuffer(outIdx)
+                        if (buffer != null && bufferInfo.size > 0) {
+                            buffer.position(bufferInfo.offset)
+                            buffer.limit(bufferInfo.offset + bufferInfo.size)
+                            val frames: FloatArray
+                            if (pcmEncoding == 4) {
+                                val fb = buffer.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                                frames = FloatArray(fb.remaining())
+                                fb.get(frames)
+                            } else {
+                                val sb = buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                                val shorts = ShortArray(sb.remaining())
+                                sb.get(shorts)
+                                frames = FloatArray(shorts.size) { shorts[it] / 32768f }
+                            }
+                            val stereo = ArrayList<Float>(frames.size * 2)
+                            appendStereo(stereo, frames, channels)
+                            // Keep only the frames inside
+                            // [startUs, endUs): the buffer's
+                            // first frame sits at its pts.
+                            val bufFrames = stereo.size / 2
+                            val bufStartUs = bufferInfo.presentationTimeUs
+                            for (fi in 0 until bufFrames) {
+                                val tUs = bufStartUs +
+                                    fi * 1_000_000L / max(1, sampleRate)
+                                if (tUs >= startUs && tUs < endUs) {
+                                    out.add(stereo[fi * 2])
+                                    out.add(stereo[fi * 2 + 1])
+                                }
+                            }
+                        }
+                        val eos = bufferInfo.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        decoder.releaseOutputBuffer(outIdx, false)
+                        if (eos) done = true
+                    }
+                }
+            }
+            val result = FloatArray(out.size)
+            for (i in out.indices) result[i] = out[i]
+            return Pair(result, sampleRate)
+        } finally {
+            try { decoder?.stop() } catch (e: Exception) { }
+            decoder?.release()
+            extractor.release()
+        }
+    }
+
+    /** Waveform peaks for [startMs, endMs) of a file: [buckets]
+     *  max-abs mono values in 0..1. Decodes in 15 s windows so
+     *  memory stays flat on long files. */
+    fun computePeaks(
+        path: String, startMs: Long, endMs: Long, buckets: Int
+    ): PeaksOutcome {
+        if (!File(path).exists()) {
+            throw NativeException("input_missing", "Source file does not exist: $path")
+        }
+        if (!hasAudioTrack(path)) {
+            throw NativeException("no_audio", "The file has no audio track.")
+        }
+        val spanMs = max(1L, endMs - startMs)
+        val peaks = FloatArray(max(1, buckets))
+        var sampleRate = 48000
+        var totalFrames = 0L
+        // Total frames estimate for bucket mapping: duration x
+        // rate, refined by the first window's real rate.
+        var estTotalFrames = spanMs * sampleRate / 1000
+        var wStart = startMs
+        var firstWindow = true
+        while (wStart < endMs) {
+            val wEnd = min(endMs, wStart + 15_000L)
+            val (pcm, sr) = decodeAudioPcmTrimmed(path, wStart * 1000, wEnd * 1000)
+            if (firstWindow) {
+                sampleRate = sr
+                estTotalFrames = spanMs * sr / 1000
+                firstWindow = false
+            }
+            val frames = pcm.size / 2
+            val windowStartFrame = (wStart - startMs) * sampleRate / 1000
+            for (f in 0 until frames) {
+                val globalFrame = windowStartFrame + f
+                if (estTotalFrames <= 0) break
+                val b = (globalFrame * peaks.size / estTotalFrames)
+                    .toInt().coerceIn(0, peaks.size - 1)
+                val mono = abs(pcm[f * 2] + pcm[f * 2 + 1]) * 0.5f
+                if (mono > peaks[b]) peaks[b] = mono
+            }
+            totalFrames += frames
+            wStart = wEnd
+        }
+        return PeaksOutcome(
+            peaks.map { it.toDouble() }, spanMs, sampleRate
+        )
+    }
+
+    /** Streaming AAC encoder (the encodeAac loop restructured
+     *  as open/write/finish) so mixdowns and long renders never
+     *  hold a whole file of PCM. */
+    private class AacStreamEncoder(outFile: File, private val sr: Int) {
+        private val encoder: MediaCodec
+        private val muxer: MediaMuxer
+        private var track = -1
+        private var muxerStarted = false
+        private var framePos = 0L
+        private val bufferInfo = MediaCodec.BufferInfo()
+
+        init {
+            val format = MediaFormat.createAudioFormat(AAC, sr, 2)
+            format.setInteger(MediaFormat.KEY_AAC_PROFILE,
+                MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+            format.setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
+            encoder = MediaCodec.createEncoderByType(AAC)
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            muxer = MediaMuxer(outFile.absolutePath,
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            encoder.start()
+        }
+
+        private fun drain(endOfStream: Boolean) {
+            var guard = 0
+            while (true) {
+                if (++guard > 100_000) {
+                    throw NativeException("audio_encode_failed", "Audio encode stalled.")
+                }
+                val outIdx = encoder.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            track = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val buffer = encoder.getOutputBuffer(outIdx)
+                        if (buffer != null && bufferInfo.size > 0 && muxerStarted) {
+                            buffer.position(bufferInfo.offset)
+                            buffer.limit(bufferInfo.offset + bufferInfo.size)
+                            muxer.writeSampleData(track, buffer, bufferInfo)
+                        }
+                        val eos = bufferInfo.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        encoder.releaseOutputBuffer(outIdx, false)
+                        if (eos) return
+                    }
+                    else -> if (!endOfStream) return
+                }
+            }
+        }
+
+        fun write(pcm: FloatArray) {
+            var pos = 0
+            val totalFrames = pcm.size / 2
+            while (pos < totalFrames) {
+                val inIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
+                if (inIdx < 0) {
+                    drain(false)
+                    continue
+                }
+                val input = encoder.getInputBuffer(inIdx) ?: continue
+                input.clear()
+                val capacityFrames = input.capacity() / 4
+                val take = min(capacityFrames, totalFrames - pos)
+                val bytes = ByteBuffer.allocate(take * 4)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                for (i in 0 until take * 2) {
+                    bytes.putShort(
+                        ((max(-1f, min(1f, pcm[(pos * 2) + i]))) *
+                            32767f).toInt().toShort()
+                    )
+                }
+                bytes.flip()
+                input.put(bytes)
+                val ptsUs = framePos * 1_000_000L / sr
+                encoder.queueInputBuffer(inIdx, 0, take * 4, ptsUs, 0)
+                framePos += take
+                pos += take
+                drain(false)
+            }
+        }
+
+        fun finish() {
+            // Queue EOS and drain to the end.
+            var queued = false
+            var guard = 0
+            while (!queued) {
+                if (++guard > 100_000) {
+                    throw NativeException("audio_encode_failed", "Audio encode stalled.")
+                }
+                val inIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
+                if (inIdx >= 0) {
+                    val ptsUs = framePos * 1_000_000L / sr
+                    encoder.queueInputBuffer(inIdx, 0, 0, ptsUs,
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    queued = true
+                } else {
+                    drain(false)
+                }
+            }
+            drain(true)
+            try { encoder.stop() } catch (e: Exception) { }
+            encoder.release()
+            if (muxerStarted) muxer.stop()
+            muxer.release()
+        }
+    }
+
+    /** Streaming PCM16 WAV writer: header first with
+     *  placeholder sizes, patched on finish. */
+    private class WavStreamWriter(outFile: File, private val sr: Int) {
+        private val raf = java.io.RandomAccessFile(outFile, "rw")
+        private var dataBytes = 0L
+
+        init {
+            raf.setLength(0)
+            writeHeader(0)
+        }
+
+        private fun writeHeader(dataSize: Long) {
+            val byteRate = sr * 4
+            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            header.put("RIFF".toByteArray(Charsets.US_ASCII))
+            header.putInt((36 + dataSize).toInt())
+            header.put("WAVE".toByteArray(Charsets.US_ASCII))
+            header.put("fmt ".toByteArray(Charsets.US_ASCII))
+            header.putInt(16)
+            header.putShort(1) // PCM
+            header.putShort(2) // stereo
+            header.putInt(sr)
+            header.putInt(byteRate)
+            header.putShort(4) // block align
+            header.putShort(16) // bits
+            header.put("data".toByteArray(Charsets.US_ASCII))
+            header.putInt(dataSize.toInt())
+            raf.seek(0)
+            raf.write(header.array())
+        }
+
+        fun write(pcm: FloatArray) {
+            val bytes = ByteBuffer.allocate(pcm.size * 2)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            for (v in pcm) {
+                bytes.putShort(
+                    ((max(-1f, min(1f, v))) * 32767f).toInt().toShort()
+                )
+            }
+            raf.write(bytes.array())
+            dataBytes += pcm.size * 2
+        }
+
+        fun finish() {
+            writeHeader(dataBytes)
+            raf.close()
+        }
+    }
+
+    /** The mixdown: every audible track's clips summed at
+     *  48 kHz in 30 s windows — per-clip gain + fades, per-track
+     *  gain + equal-power pan, hard clamp at ±1. [format] is
+     *  "wav" (streamed PCM16) or "m4a" (streamed AAC). Solo /
+     *  mute resolution is the caller's job: pass only the
+     *  tracks that should sound. */
+    fun mixAudio(
+        tracks: List<MixTrackSpec>,
+        totalMs: Long,
+        outputPath: String,
+        format: String,
+        operationId: String
+    ): MixOutcome {
+        if (totalMs <= 0) {
+            throw NativeException("invalid_arguments", "mixAudio needs a positive length.")
+        }
+        val sr = 48000
+        val outFile = File(outputPath)
+        outFile.parentFile?.mkdirs()
+        val wav = if (format == "wav") WavStreamWriter(outFile, sr) else null
+        val aac = if (format == "wav") null else AacStreamEncoder(outFile, sr)
+        try {
+            val windowMs = 30_000L
+            var wStart = 0L
+            while (wStart < totalMs) {
+                val wEnd = min(totalMs, wStart + windowMs)
+                val frames = ((wEnd - wStart) * sr / 1000).toInt()
+                val mix = FloatArray(frames * 2)
+                for (track in tracks) {
+                    val panAngle = (track.pan.coerceIn(-1.0, 1.0) + 1.0) *
+                        Math.PI / 4.0
+                    val panL = kotlin.math.cos(panAngle)
+                    val panR = kotlin.math.sin(panAngle)
+                    for (clip in track.clips) {
+                        val clipEnd = clip.startMs +
+                            (clip.sourceEndMs - clip.sourceStartMs)
+                        if (clipEnd <= wStart || clip.startMs >= wEnd) {
+                            continue
+                        }
+                        val o0 = max(wStart, clip.startMs)
+                        val o1 = min(wEnd, clipEnd)
+                        val fileStart = clip.sourceStartMs + (o0 - clip.startMs)
+                        val fileEnd = clip.sourceStartMs + (o1 - clip.startMs)
+                        val (pcm, clipSr) = decodeAudioPcmTrimmed(
+                            clip.path, fileStart * 1000, fileEnd * 1000
+                        )
+                        val resampled = if (clipSr == sr) {
+                            pcm
+                        } else {
+                            resampleStereo(pcm, clipSr, sr)
+                        }
+                        val clipFrames = resampled.size / 2
+                        val outStartFrame = ((o0 - wStart) * sr / 1000).toInt()
+                        for (f in 0 until clipFrames) {
+                            val outFrame = outStartFrame + f
+                            if (outFrame >= frames) break
+                            val tClipMs = o0 + f * 1000.0 / sr
+                            var g = clip.volume
+                            if (clip.fadeInMs > 0) {
+                                val into = tClipMs - clip.startMs
+                                g *= (into / clip.fadeInMs).coerceIn(0.0, 1.0)
+                            }
+                            if (clip.fadeOutMs > 0) {
+                                val remain = clipEnd - tClipMs
+                                g *= (remain / clip.fadeOutMs).coerceIn(0.0, 1.0)
+                            }
+                            val gg = g * track.volume
+                            mix[outFrame * 2] = (mix[outFrame * 2] +
+                                resampled[f * 2] * gg * panL).toFloat()
+                            mix[outFrame * 2 + 1] = (mix[outFrame * 2 + 1] +
+                                resampled[f * 2 + 1] * gg * panR).toFloat()
+                        }
+                    }
+                }
+                for (i in mix.indices) {
+                    mix[i] = max(-1f, min(1f, mix[i]))
+                }
+                if (wav != null) wav.write(mix) else aac?.write(mix)
+                progress(
+                    operationId, "mix",
+                    (wEnd.toDouble() / totalMs).coerceIn(0.0, 1.0)
+                )
+                wStart = wEnd
+            }
+        } finally {
+            wav?.finish()
+            aac?.finish()
+        }
+        if (!outFile.exists() || outFile.length() == 0L) {
+            throw NativeException("audio_mix_failed", "The mix could not be written.")
+        }
+        return MixOutcome(outputPath, totalMs)
+    }
+
+
     internal object GlRes {
         val QUAD_VERTICES = floatArrayOf(
             -1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f

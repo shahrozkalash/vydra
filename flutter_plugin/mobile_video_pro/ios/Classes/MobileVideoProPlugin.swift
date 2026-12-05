@@ -158,6 +158,18 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 message: "Photo compositing is not available in the iOS build.",
                 details: nil
             ))
+        case "computePeaks":
+            result(FlutterError(
+                code: "audio_peaks_not_supported",
+                message: "Waveform peaks are not available in the iOS build.",
+                details: nil
+            ))
+        case "mixAudio":
+            result(FlutterError(
+                code: "audio_mix_not_supported",
+                message: "Audio mixing is not available in the iOS build.",
+                details: nil
+            ))
         case "blendAudio":
             result(FlutterError(
                 code: "blend_not_supported",

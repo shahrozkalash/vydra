@@ -1,0 +1,1430 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:mobile_video_pro/mobile_video_pro.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:video_player/video_player.dart';
+
+import 'audio_model.dart';
+import 'project.dart';
+import 'theme.dart';
+
+/// Phase 7: the Audio Editor — a third studio beside Video
+/// and Photo. Stacked audio tracks over one shared playhead;
+/// playback is a rendered mix of the tracks (the same mixdown
+/// the export uses), re-rendered after edits, so what you hear
+/// is the mix: every track, clip, fade and effect in it.
+///
+/// The screen is deliberately separate from the video/photo
+/// EditorScreen: an audio project has no stage, no video
+/// timeline and none of their state.
+class AudioStudioScreen extends StatefulWidget {
+  const AudioStudioScreen({
+    super.key,
+    required this.store,
+    required this.project,
+  });
+
+  final ProjectStore store;
+  final Project project;
+
+  @override
+  State<AudioStudioScreen> createState() => _AudioStudioScreenState();
+}
+
+class _AudioStudioScreenState extends State<AudioStudioScreen> {
+  late AudioDoc _doc;
+  String? _selectedTrackId;
+  String? _selectedClipId;
+
+  final ImagePicker _picker = ImagePicker();
+  bool _importing = false;
+  String? _note;
+
+  // Undo/redo over the document JSON (the same snapshot
+  // pattern as the other editors).
+  final List<String> _undoStack = <String>[];
+  final List<String> _redoStack = <String>[];
+  static const int _historyCap = 50;
+
+  // Preview mix + playback.
+  VideoPlayerController? _controller;
+  Timer? _mixTimer;
+  bool _mixBusy = false;
+  String? _mixError;
+  String? _mixKey;
+  int _positionMs = 0;
+  bool _playing = false;
+  int _mixSeq = 0;
+
+  // Waveform peaks per clip (clip id + span key).
+  final Map<String, List<double>> _peaks = <String, List<double>>{};
+  final Set<String> _peaksInFlight = <String>{};
+  final Map<String, int> _sourceDurations = <String, int>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _doc = widget.project.audioDoc ??
+        AudioDoc(tracks: <AudioTrackItem>[
+          AudioTrackItem(
+            id: _newId('t'),
+            name: 'Track 1',
+          ),
+        ]);
+    if (_doc.tracks.isNotEmpty) {
+      _selectedTrackId = _doc.tracks.first.id;
+    }
+    _healAndPrepare();
+  }
+
+  @override
+  void dispose() {
+    _mixTimer?.cancel();
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  String _newId(String prefix) =>
+      '$prefix${DateTime.now().microsecondsSinceEpoch}';
+
+  /// Copies any clip source that still lives outside the
+  /// media directory into it (the same hardening the other
+  /// editors apply on load), then kicks off peaks + the mix.
+  Future<void> _healAndPrepare() async {
+    bool changed = false;
+    final List<AudioTrackItem> tracks = <AudioTrackItem>[];
+    for (final AudioTrackItem track in _doc.tracks) {
+      final List<AudioClipItem> clips = <AudioClipItem>[];
+      for (final AudioClipItem clip in track.clips) {
+        String src = clip.sourcePath;
+        final String healed = await _copyIntoMediaDir(src);
+        if (healed != src) {
+          changed = true;
+          src = healed;
+        }
+        String? fxr = clip.fxRenderPath;
+        if (fxr != null) {
+          final String healedFx = await _copyIntoMediaDir(fxr);
+          if (healedFx != fxr) {
+            changed = true;
+            fxr = healedFx;
+          }
+        }
+        clips.add(clip.copyWith(sourcePath: src, fxRenderPath: fxr));
+      }
+      tracks.add(track.copyWith(clips: clips));
+    }
+    if (!mounted) return;
+    setState(() {
+      _doc = _doc.copyWith(tracks: tracks);
+    });
+    if (changed) {
+      widget.project.audioDoc = _doc;
+      await widget.store.update(widget.project);
+    }
+    _scheduleMix();
+  }
+
+  Future<Directory> _mediaDir() async {
+    final Directory docs = await getApplicationDocumentsDirectory();
+    final Directory dir = Directory('${docs.path}/media');
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  Future<String> _copyIntoMediaDir(String path) async {
+    try {
+      final Directory dir = await _mediaDir();
+      if (path.startsWith(dir.path)) return path;
+      final File source = File(path);
+      if (!await source.exists()) return path;
+      final String ext = path.contains('.')
+          ? path.substring(path.lastIndexOf('.'))
+          : '';
+      final String dest = '${dir.path}/${widget.project.id}_'
+          '${DateTime.now().microsecondsSinceEpoch}$ext';
+      await source.copy(dest);
+      return dest;
+    } catch (_) {
+      return path;
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // Document edits: history + persist + mix invalidation.
+  // ---------------------------------------------------------------
+
+  void _pushHistory() {
+    final String snap = jsonEncode(_doc.toJson());
+    if (_undoStack.isNotEmpty && _undoStack.last == snap) return;
+    _undoStack.add(snap);
+    if (_undoStack.length > _historyCap) _undoStack.removeAt(0);
+    _redoStack.clear();
+  }
+
+  void _persist() {
+    widget.project.audioDoc = _doc;
+    widget.store.update(widget.project);
+    _scheduleMix();
+    if (mounted) setState(() {});
+  }
+
+  /// One discrete edit: snapshot, swap, persist.
+  void _applyDoc(AudioDoc next) {
+    _pushHistory();
+    _doc = next;
+    _persist();
+  }
+
+  void _undo() {
+    if (_undoStack.isEmpty) return;
+    _redoStack.add(jsonEncode(_doc.toJson()));
+    final String snap = _undoStack.removeLast();
+    setState(() {
+      _doc = AudioDoc.fromJson(
+        Map<String, Object?>.from(jsonDecode(snap) as Map),
+      );
+    });
+    _persist();
+  }
+
+  void _redo() {
+    if (_redoStack.isEmpty) return;
+    _undoStack.add(jsonEncode(_doc.toJson()));
+    final String snap = _redoStack.removeLast();
+    setState(() {
+      _doc = AudioDoc.fromJson(
+        Map<String, Object?>.from(jsonDecode(snap) as Map),
+      );
+    });
+    _persist();
+  }
+
+  AudioTrackItem? _trackById(String? id) {
+    if (id == null) return null;
+    for (final AudioTrackItem track in _doc.tracks) {
+      if (track.id == id) return track;
+    }
+    return null;
+  }
+
+  ({AudioTrackItem track, AudioClipItem clip})? _selectedClip() {
+    if (_selectedClipId == null) return null;
+    for (final AudioTrackItem track in _doc.tracks) {
+      for (final AudioClipItem clip in track.clips) {
+        if (clip.id == _selectedClipId) {
+          return (track: track, clip: clip);
+        }
+      }
+    }
+    return null;
+  }
+
+  void _updateTrack(AudioTrackItem next) {
+    final List<AudioTrackItem> tracks = <AudioTrackItem>[
+      for (final AudioTrackItem t in _doc.tracks)
+        if (t.id == next.id) next else t,
+    ];
+    _doc = _doc.copyWith(tracks: tracks);
+  }
+
+  void _updateClip(String trackId, AudioClipItem next) {
+    final AudioTrackItem? track = _trackById(trackId);
+    if (track == null) return;
+    final List<AudioClipItem> clips = <AudioClipItem>[
+      for (final AudioClipItem c in track.clips)
+        if (c.id == next.id) next else c,
+    ];
+    _updateTrack(track.copyWith(clips: clips));
+  }
+
+  // ---------------------------------------------------------------
+  // Import.
+  // ---------------------------------------------------------------
+
+  Future<int?> _probeDurationMs(String path) async {
+    if (_sourceDurations.containsKey(path)) {
+      return _sourceDurations[path];
+    }
+    final VideoPlayerController probe =
+        VideoPlayerController.file(File(path));
+    try {
+      await probe.initialize();
+      final int ms = probe.value.duration.inMilliseconds;
+      if (ms > 0) {
+        _sourceDurations[path] = ms;
+        return ms;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      await probe.dispose();
+    }
+  }
+
+  Future<void> _importAudio() async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+    });
+    try {
+      final FilePickerResult? result = await FilePicker.platform
+          .pickFiles(type: FileType.audio, allowMultiple: true);
+      if (result == null) return;
+      for (final PlatformFile file in result.files) {
+        final String? path = file.path;
+        if (path == null) continue;
+        await _addClipFromFile(path, file.name);
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  /// Extract-audio-from-video import: the existing processAudio
+  /// route renders the video's audio track to an M4A, which is
+  /// then copied into the media directory like any import.
+  Future<void> _importFromVideo() async {
+    if (_importing) return;
+    setState(() {
+      _importing = true;
+    });
+    try {
+      final XFile? picked = await _picker.pickVideo(
+        source: ImageSource.gallery,
+      );
+      if (picked == null) return;
+      final int? durationMs = await _probeDurationMs(picked.path);
+      if (durationMs == null || durationMs <= 0) {
+        _showNote('That video could not be read.');
+        return;
+      }
+      final AudioRenderResult render = await processAudioClip(
+        sourcePath: picked.path,
+        startMs: 0,
+        endMs: durationMs,
+        spec: const AudioProcessSpec(),
+        keepVideo: false,
+        operationId: 'extract-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      final String name = picked.name.contains('.')
+          ? '${picked.name.substring(0, picked.name.lastIndexOf('.'))} (audio)'
+          : '${picked.name} (audio)';
+      await _addClipFromFile(render.path, name);
+    } catch (e) {
+      _showNote('Audio extraction failed: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _addClipFromFile(String path, String name) async {
+    final String stored = await _copyIntoMediaDir(path);
+    final int? durationMs = await _probeDurationMs(stored);
+    if (durationMs == null || durationMs <= 0) {
+      _showNote('“$name” has no readable audio.');
+      return;
+    }
+    if (_doc.tracks.isEmpty) {
+      _applyDoc(AudioDoc(tracks: <AudioTrackItem>[
+        AudioTrackItem(id: _newId('t'), name: 'Track 1'),
+      ]));
+    }
+    final AudioTrackItem target =
+        _trackById(_selectedTrackId) ?? _doc.tracks.first;
+    final AudioClipItem clip = AudioClipItem(
+      id: _newId('c'),
+      name: name,
+      sourcePath: stored,
+      startMs: target.endMs,
+      sourceStartMs: 0,
+      sourceEndMs: durationMs,
+    );
+    final List<AudioClipItem> clips = <AudioClipItem>[
+      ...target.clips,
+      clip,
+    ]..sort((a, b) => a.startMs.compareTo(b.startMs));
+    setState(() {
+      _selectedClipId = clip.id;
+      _selectedTrackId = target.id;
+    });
+    _applyDoc(_doc.copyWith(tracks: <AudioTrackItem>[
+      for (final AudioTrackItem t in _doc.tracks)
+        if (t.id == target.id) t.copyWith(clips: clips) else t,
+    ]));
+    _ensurePeaks(clip);
+  }
+
+  void _addTrack() {
+    final AudioTrackItem track = AudioTrackItem(
+      id: _newId('t'),
+      name: 'Track ${_doc.tracks.length + 1}',
+    );
+    setState(() {
+      _selectedTrackId = track.id;
+    });
+    _applyDoc(_doc.copyWith(
+      tracks: <AudioTrackItem>[..._doc.tracks, track],
+    ));
+  }
+
+  void _showNote(String message) {
+    if (!mounted) return;
+    setState(() {
+      _note = message;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // Waveform peaks.
+  // ---------------------------------------------------------------
+
+  String _peaksKey(AudioClipItem clip) =>
+      '${clip.id}|${clip.effectivePath}|${clip.effectiveStartMs}|'
+      '${clip.effectiveEndMs}';
+
+  void _ensurePeaks(AudioClipItem clip) {
+    final String key = _peaksKey(clip);
+    if (_peaks.containsKey(key) || _peaksInFlight.contains(key)) {
+      return;
+    }
+    _peaksInFlight.add(key);
+    computePeaksNative(
+      sourcePath: clip.effectivePath,
+      startMs: clip.effectiveStartMs,
+      endMs: clip.effectiveEndMs,
+      buckets: 240,
+    ).then((List<double> peaks) {
+      _peaksInFlight.remove(key);
+      if (!mounted) return;
+      setState(() {
+        _peaks[key] = peaks;
+      });
+    }).catchError((Object _) {
+      _peaksInFlight.remove(key);
+    });
+  }
+
+  // ---------------------------------------------------------------
+  // Preview mix + transport.
+  // ---------------------------------------------------------------
+
+  void _scheduleMix() {
+    _mixTimer?.cancel();
+    _mixTimer = Timer(const Duration(milliseconds: 500), () {
+      _mixTimer = null;
+      _renderMix();
+    });
+  }
+
+  List<Map<String, Object?>> _mixSpec() {
+    return <Map<String, Object?>>[
+      for (final AudioTrackItem track in _doc.audibleTracks)
+        mixTrackSpec(
+          volume: track.volume,
+          pan: track.pan,
+          clips: <Map<String, Object?>>[
+            for (final AudioClipItem clip in track.clips)
+              mixClipSpec(
+                path: clip.effectivePath,
+                startMs: clip.startMs,
+                sourceStartMs: clip.effectiveStartMs,
+                sourceEndMs: clip.effectiveEndMs,
+                volume: clip.volume,
+                fadeInMs: clip.fadeInMs,
+                fadeOutMs: clip.fadeOutMs,
+              ),
+          ],
+        ),
+    ];
+  }
+
+  Future<void> _renderMix() async {
+    final int totalMs = _doc.totalMs;
+    if (totalMs <= 0) {
+      await _controller?.pause();
+      return;
+    }
+    final String key = jsonEncode(_doc.toJson());
+    if (key == _mixKey && _controller != null) return;
+    final int seq = ++_mixSeq;
+    setState(() {
+      _mixBusy = true;
+      _mixError = null;
+    });
+    try {
+      final Directory tmp = await getTemporaryDirectory();
+      final String out = '${tmp.path}/vydra_audiomix_'
+          '${widget.project.id}.m4a';
+      await mixAudioNative(
+        tracks: _mixSpec(),
+        totalMs: totalMs,
+        outputPath: out,
+        format: 'm4a',
+        operationId: 'mix-${widget.project.id}',
+      );
+      if (!mounted || seq != _mixSeq) return;
+      _mixKey = key;
+      await _loadMixController(out);
+    } catch (e) {
+      if (!mounted || seq != _mixSeq) return;
+      setState(() {
+        _mixError = 'Preview mix failed: $e';
+      });
+    } finally {
+      if (mounted && seq == _mixSeq) {
+        setState(() {
+          _mixBusy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _loadMixController(String path) async {
+    final int keepPosition = _positionMs;
+    final bool keepPlaying = _playing;
+    final VideoPlayerController next =
+        VideoPlayerController.file(File(path));
+    await next.initialize();
+    next.addListener(_onControllerTick);
+    final VideoPlayerController? old = _controller;
+    _controller = next;
+    if (keepPosition > 0 &&
+        keepPosition < next.value.duration.inMilliseconds) {
+      await next.seekTo(Duration(milliseconds: keepPosition));
+    }
+    if (keepPlaying) await next.play();
+    if (old != null) {
+      old.removeListener(_onControllerTick);
+      await old.dispose();
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _onControllerTick() {
+    final VideoPlayerController? controller = _controller;
+    if (controller == null || !mounted) return;
+    final int ms = controller.value.position.inMilliseconds;
+    final bool playing = controller.value.isPlaying;
+    // Loop region: wrap inside the controller tick so the
+    // playhead never leaves the loop while it is set.
+    final int? loopStart = _doc.loopStartMs;
+    final int? loopEnd = _doc.loopEndMs;
+    if (playing &&
+        loopStart != null &&
+        loopEnd != null &&
+        loopEnd > loopStart &&
+        ms >= loopEnd) {
+      controller.seekTo(Duration(milliseconds: loopStart));
+      return;
+    }
+    if ((ms - _positionMs).abs() >= 30 || playing != _playing) {
+      setState(() {
+        _positionMs = ms;
+        _playing = playing;
+      });
+    }
+  }
+
+  Future<void> _togglePlay() async {
+    final VideoPlayerController? controller = _controller;
+    if (controller == null) {
+      _renderMix();
+      return;
+    }
+    if (controller.value.isPlaying) {
+      await controller.pause();
+    } else {
+      if (_positionMs >= _doc.totalMs - 40) {
+        await controller.seekTo(Duration.zero);
+      }
+      await controller.play();
+    }
+    if (mounted) {
+      setState(() {
+        _playing = controller.value.isPlaying;
+      });
+    }
+  }
+
+  void _seekTo(int ms) {
+    final int total = _doc.totalMs;
+    final int clamped = ms.clamp(0, math.max(0, total));
+    setState(() {
+      _positionMs = clamped;
+    });
+    _controller?.seekTo(Duration(milliseconds: clamped));
+  }
+
+  static String _fmtMs(int ms) {
+    final int totalSeconds = math.max(0, ms) ~/ 1000;
+    final int minutes = totalSeconds ~/ 60;
+    final int seconds = totalSeconds % 60;
+    return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  // ---------------------------------------------------------------
+  // UI.
+  // ---------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    final int totalMs = _doc.totalMs;
+    return Scaffold(
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: <Color>[Color(0xFF0A0A0A), VydraColors.background],
+          ),
+        ),
+        child: SafeArea(
+          child: Column(
+            children: <Widget>[
+              _buildHeader(),
+              _buildTransport(totalMs),
+              _buildImportRow(),
+              Expanded(child: _buildLanes()),
+              if (_selectedClip() != null) _buildClipPanel(),
+              if (_note != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Text(
+                    _note!,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textTertiary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+      child: Row(
+        children: <Widget>[
+          IconButton(
+            icon: const Icon(Icons.arrow_back, color: VydraColors.textPrimary),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  widget.project.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                const Text(
+                  'Audio Editor',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.undo, size: 20),
+            color: _undoStack.isEmpty
+                ? VydraColors.textTertiary
+                : VydraColors.textPrimary,
+            onPressed: _undoStack.isEmpty ? null : _undo,
+          ),
+          IconButton(
+            icon: const Icon(Icons.redo, size: 20),
+            color: _redoStack.isEmpty
+                ? VydraColors.textTertiary
+                : VydraColors.textPrimary,
+            onPressed: _redoStack.isEmpty ? null : _redo,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTransport(int totalMs) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+      child: Row(
+        children: <Widget>[
+          GestureDetector(
+            onTap: _togglePlay,
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: VydraColors.glassSelected,
+                shape: BoxShape.circle,
+                border: Border.all(color: VydraColors.silver),
+              ),
+              child: Icon(
+                _playing ? Icons.pause : Icons.play_arrow,
+                color: VydraColors.silver,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Text(
+            '${_fmtMs(_positionMs)} / ${_fmtMs(totalMs)}',
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textPrimary,
+            ),
+          ),
+          const SizedBox(width: 12),
+          if (_mixBusy)
+            const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                SizedBox(width: 6),
+                Text(
+                  'Mixing preview…',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            )
+          else if (_mixError != null)
+            Expanded(
+              child: Text(
+                _mixError!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.error,
+                ),
+              ),
+            )
+          else
+            const Expanded(
+              child: Text(
+                'Preview is a live mix of your tracks — it '
+                're-renders after edits.',
+                maxLines: 2,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildImportRow() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: _StudioButton(
+              icon: Icons.audiotrack,
+              label: 'Import audio',
+              onTap: _importing ? null : _importAudio,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _StudioButton(
+              icon: Icons.movie_outlined,
+              label: 'From video',
+              onTap: _importing ? null : _importFromVideo,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _StudioButton(
+              icon: Icons.add,
+              label: 'Add track',
+              onTap: _addTrack,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLanes() {
+    final int totalMs = math.max(_doc.totalMs, 1000);
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        const double headerWidth = 150;
+        final double laneWidth = constraints.maxWidth - headerWidth;
+        final double pxPerMs = laneWidth / totalMs;
+        return Stack(
+          children: <Widget>[
+            SingleChildScrollView(
+              child: Column(
+                children: <Widget>[
+                  for (final AudioTrackItem track in _doc.tracks)
+                    _buildTrackRow(track, headerWidth, pxPerMs),
+                  const SizedBox(height: 12),
+                ],
+              ),
+            ),
+            // Playhead.
+            Positioned(
+              left: headerWidth + _positionMs * pxPerMs,
+              top: 0,
+              bottom: 0,
+              child: Container(width: 2, color: VydraColors.silver),
+            ),
+            if (_doc.loopStartMs != null && _doc.loopEndMs != null)
+              Positioned(
+                left: headerWidth + _doc.loopStartMs! * pxPerMs,
+                width: (_doc.loopEndMs! - _doc.loopStartMs!) * pxPerMs,
+                top: 0,
+                bottom: 0,
+                child: Container(
+                  color: const Color(0x22FFFFFF),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildTrackRow(
+    AudioTrackItem track,
+    double headerWidth,
+    double pxPerMs,
+  ) {
+    final bool selectedTrack = track.id == _selectedTrackId;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      decoration: BoxDecoration(
+        gradient: VydraColors.surfaceSheen,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: selectedTrack ? VydraColors.silver : VydraColors.border,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SizedBox(
+            width: headerWidth - 12,
+            child: _buildTrackHeader(track),
+          ),
+          Expanded(
+            child: SizedBox(
+              height: 64,
+              child: Stack(
+                children: <Widget>[
+                  // Lane background: tap/drag seeks. Clips sit
+                  // above it and win their own taps.
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTapUp: (TapUpDetails details) {
+                        _seekTo(
+                          (details.localPosition.dx / pxPerMs).round(),
+                        );
+                      },
+                      onPanUpdate: (DragUpdateDetails details) {
+                        _seekTo(
+                          (details.localPosition.dx / pxPerMs).round(),
+                        );
+                      },
+                    ),
+                  ),
+                  for (final AudioClipItem clip in track.clips)
+                    _buildClipBlock(track, clip, pxPerMs),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTrackHeader(AudioTrackItem track) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          GestureDetector(
+            onTap: () {
+              setState(() {
+                _selectedTrackId = track.id;
+              });
+            },
+            child: Text(
+              track.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: VydraColors.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              _TrackToggleChip(
+                label: 'M',
+                active: track.muted,
+                onTap: () {
+                  _pushHistory();
+                  _updateTrack(track.copyWith(muted: !track.muted));
+                  _persist();
+                },
+              ),
+              const SizedBox(width: 4),
+              _TrackToggleChip(
+                label: 'S',
+                active: track.solo,
+                onTap: () {
+                  _pushHistory();
+                  _updateTrack(track.copyWith(solo: !track.solo));
+                  _persist();
+                },
+              ),
+              const Spacer(),
+              GestureDetector(
+                onTap: () {
+                  _applyDoc(_doc.copyWith(tracks: <AudioTrackItem>[
+                    for (final AudioTrackItem t in _doc.tracks)
+                      if (t.id != track.id) t,
+                  ]));
+                },
+                child: const Icon(
+                  Icons.delete_outline,
+                  size: 16,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ],
+          ),
+          _MiniSlider(
+            labelWidth: 30,
+            label: 'Vol',
+            value: track.volume,
+            min: 0,
+            max: 2,
+            text: '${(track.volume * 100).round()}%',
+            onChangeStart: (_) => _pushHistory(),
+            onChanged: (double v) {
+              setState(() {
+                _updateTrack(track.copyWith(volume: v));
+              });
+            },
+            onChangeEnd: (_) => _persist(),
+          ),
+          _MiniSlider(
+            labelWidth: 30,
+            label: 'Pan',
+            value: track.pan,
+            min: -1,
+            max: 1,
+            text: track.pan == 0
+                ? 'C'
+                : track.pan < 0
+                    ? 'L${(-track.pan * 100).round()}'
+                    : 'R${(track.pan * 100).round()}',
+            onChangeStart: (_) => _pushHistory(),
+            onChanged: (double v) {
+              setState(() {
+                _updateTrack(track.copyWith(pan: v));
+              });
+            },
+            onChangeEnd: (_) => _persist(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildClipBlock(
+    AudioTrackItem track,
+    AudioClipItem clip,
+    double pxPerMs,
+  ) {
+    _ensurePeaks(clip);
+    final bool selected = clip.id == _selectedClipId;
+    final double left = clip.startMs * pxPerMs;
+    final double width = math.max(8.0, clip.durationMs * pxPerMs);
+    return Positioned(
+      left: left,
+      top: 6,
+      child: GestureDetector(
+        onTap: () {
+          setState(() {
+            _selectedClipId = clip.id;
+            _selectedTrackId = track.id;
+          });
+        },
+        child: Container(
+          width: width,
+          height: 52,
+          decoration: BoxDecoration(
+            color: const Color(0xFF2E3B2E),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected ? VydraColors.silver : VydraColors.border,
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Stack(
+              children: <Widget>[
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _WaveformPainter(
+                      peaks: _peaks[_peaksKey(clip)] ?? const <double>[],
+                      fadeInFrac: clip.durationMs == 0
+                          ? 0
+                          : clip.fadeInMs / clip.durationMs,
+                      fadeOutFrac: clip.durationMs == 0
+                          ? 0
+                          : clip.fadeOutMs / clip.durationMs,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 6,
+                  top: 3,
+                  right: 6,
+                  child: Text(
+                    clip.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xDDFFFFFF),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // Selected clip panel (7a: gain, fades, duplicate, delete;
+  // split/trim/move and effects join in 7b/7c).
+  // ---------------------------------------------------------------
+
+  Widget _buildClipPanel() {
+    final ({AudioTrackItem track, AudioClipItem clip})? sel =
+        _selectedClip();
+    if (sel == null) return const SizedBox.shrink();
+    final AudioTrackItem track = sel.track;
+    final AudioClipItem clip = sel.clip;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+      decoration: BoxDecoration(
+        gradient: VydraColors.surfaceSheen,
+        borderRadius: BorderRadius.circular(VydraRadii.card),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  clip.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+              ),
+              Text(
+                '${_fmtMs(clip.startMs)} · ${_fmtMs(clip.durationMs)}',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ],
+          ),
+          _MiniSlider(
+            label: 'Volume',
+            value: clip.volume,
+            min: 0,
+            max: 2,
+            text: '${(clip.volume * 100).round()}%',
+            onChangeStart: (_) => _pushHistory(),
+            onChanged: (double v) {
+              setState(() {
+                _updateClip(track.id, clip.copyWith(volume: v));
+              });
+            },
+            onChangeEnd: (_) => _persist(),
+          ),
+          _MiniSlider(
+            label: 'Fade in',
+            value: clip.fadeInMs.toDouble(),
+            min: 0,
+            max: math.min(5000, clip.durationMs).toDouble(),
+            text: _fmtMs(clip.fadeInMs),
+            onChangeStart: (_) => _pushHistory(),
+            onChanged: (double v) {
+              setState(() {
+                _updateClip(
+                  track.id,
+                  clip.copyWith(fadeInMs: v.round()),
+                );
+              });
+            },
+            onChangeEnd: (_) => _persist(),
+          ),
+          _MiniSlider(
+            label: 'Fade out',
+            value: clip.fadeOutMs.toDouble(),
+            min: 0,
+            max: math.min(5000, clip.durationMs).toDouble(),
+            text: _fmtMs(clip.fadeOutMs),
+            onChangeStart: (_) => _pushHistory(),
+            onChanged: (double v) {
+              setState(() {
+                _updateClip(
+                  track.id,
+                  clip.copyWith(fadeOutMs: v.round()),
+                );
+              });
+            },
+            onChangeEnd: (_) => _persist(),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.copy_outlined,
+                  label: 'Duplicate',
+                  onTap: () {
+                    final AudioClipItem copy = AudioClipItem(
+                      id: _newId('c'),
+                      name: '${clip.name} copy',
+                      sourcePath: clip.sourcePath,
+                      startMs: clip.endMs,
+                      sourceStartMs: clip.sourceStartMs,
+                      sourceEndMs: clip.sourceEndMs,
+                      volume: clip.volume,
+                      fadeInMs: clip.fadeInMs,
+                      fadeOutMs: clip.fadeOutMs,
+                      fx: clip.fx,
+                      fxRenderPath: clip.fxRenderPath,
+                    );
+                    _pushHistory();
+                    _updateTrack(track.copyWith(
+                      clips: <AudioClipItem>[...track.clips, copy],
+                    ));
+                    setState(() {
+                      _selectedClipId = copy.id;
+                    });
+                    _persist();
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.delete_outline,
+                  label: 'Delete',
+                  onTap: () {
+                    _pushHistory();
+                    _updateTrack(track.copyWith(
+                      clips: <AudioClipItem>[
+                        for (final AudioClipItem c in track.clips)
+                          if (c.id != clip.id) c,
+                      ],
+                    ));
+                    setState(() {
+                      _selectedClipId = null;
+                    });
+                    _persist();
+                  },
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A compact glass button for the studio.
+class _StudioButton extends StatelessWidget {
+  const _StudioButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool enabled = onTap != null;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        decoration: BoxDecoration(
+          color: VydraColors.surfaceFrosted,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              icon,
+              size: 16,
+              color: enabled
+                  ? VydraColors.textPrimary
+                  : VydraColors.textTertiary,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: enabled
+                      ? VydraColors.textPrimary
+                      : VydraColors.textTertiary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TrackToggleChip extends StatelessWidget {
+  const _TrackToggleChip({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 24,
+        height: 22,
+        decoration: BoxDecoration(
+          color: active ? VydraColors.silver : VydraColors.surfaceFrosted,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: Center(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: active
+                  ? const Color(0xFF111111)
+                  : VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A labelled mini slider row used across the studio panels.
+class _MiniSlider extends StatelessWidget {
+  const _MiniSlider({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.text,
+    required this.onChanged,
+    this.onChangeStart,
+    this.onChangeEnd,
+    this.labelWidth = 52,
+  });
+
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final String text;
+  final ValueChanged<double> onChanged;
+  final ValueChanged<double>? onChangeStart;
+  final ValueChanged<double>? onChangeEnd;
+  final double labelWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: <Widget>[
+        SizedBox(
+          width: labelWidth,
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 11,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max).toDouble(),
+            min: min,
+            max: max,
+            onChangeStart: onChangeStart,
+            onChanged: onChanged,
+            onChangeEnd: onChangeEnd,
+          ),
+        ),
+        SizedBox(
+          width: 40,
+          child: Text(
+            text,
+            textAlign: TextAlign.right,
+            style: const TextStyle(
+              fontSize: 11,
+              color: VydraColors.textPrimary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A clip's waveform: mirrored peak bars, with the fade ramps
+/// shaded at the edges.
+class _WaveformPainter extends CustomPainter {
+  const _WaveformPainter({
+    required this.peaks,
+    required this.fadeInFrac,
+    required this.fadeOutFrac,
+  });
+
+  final List<double> peaks;
+  final double fadeInFrac;
+  final double fadeOutFrac;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (peaks.isEmpty) {
+      final Paint line = Paint()
+        ..color = const Color(0x55FFFFFF)
+        ..strokeWidth = 1;
+      canvas.drawLine(
+        Offset(0, size.height / 2),
+        Offset(size.width, size.height / 2),
+        line,
+      );
+      return;
+    }
+    final Paint bar = Paint()..color = const Color(0xB7FFFFFF);
+    final double mid = size.height / 2;
+    final double barWidth = size.width / peaks.length;
+    for (int i = 0; i < peaks.length; i++) {
+      final double h = math.max(1.0, peaks[i] * (size.height / 2 - 2));
+      canvas.drawRect(
+        Rect.fromLTWH(i * barWidth, mid - h, math.max(1.0, barWidth - 0.5), h * 2),
+        bar,
+      );
+    }
+    final Paint shade = Paint()..color = const Color(0x38000000);
+    if (fadeInFrac > 0) {
+      final Path p = Path()
+        ..moveTo(0, 0)
+        ..lineTo(fadeInFrac * size.width, 0)
+        ..lineTo(0, size.height)
+        ..close();
+      canvas.drawPath(p, shade);
+    }
+    if (fadeOutFrac > 0) {
+      final Path p = Path()
+        ..moveTo(size.width, 0)
+        ..lineTo(size.width - fadeOutFrac * size.width, 0)
+        ..lineTo(size.width, size.height)
+        ..close();
+      canvas.drawPath(p, shade);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WaveformPainter oldDelegate) =>
+      oldDelegate.peaks != peaks ||
+      oldDelegate.fadeInFrac != fadeInFrac ||
+      oldDelegate.fadeOutFrac != fadeOutFrac;
+}

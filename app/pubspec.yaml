@@ -1,7 +1,7 @@
 name: vydra
 description: "Vydra — a mobile video editor. Edit by hand, or let your own AI drive the edit."
 publish_to: 'none'
-version: 0.10.3+17
+version: 0.11.0+18
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -14,6 +14,9 @@ dependencies:
   # permission needed) and in-app playback/preview (M2).
   image_picker: ^1.2.4
   video_player: ^2.14.1
+  # Audio file picking for the Audio Editor (Phase 7): the
+  # system document picker filtered to audio files.
+  file_picker: ^10.1.0
   # App documents directory, where the project store (projects.json) lives.
   path_provider: ^2.1.6
   # On-device video export engine (native render/HDR/publish channels).

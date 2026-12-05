@@ -372,6 +372,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "motionBlurClip" -> motionBlurClip(call, result)
             "processAudio" -> processAudio(call, result)
             "analyzeBeats" -> analyzeBeats(call, result)
+            "computePeaks" -> computePeaks(call, result)
+            "mixAudio" -> mixAudio(call, result)
             "analyzeReference" -> analyzeReference(call, result)
             "startJobService" -> {
                 startJobService(call)
@@ -1767,6 +1769,128 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     result.error(
                         "audio_process_failed",
                         e.message ?: "The audio render failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun computePeaks(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val startMs = call.argument<Number>("startMs")?.toLong()
+        val endMs = call.argument<Number>("endMs")?.toLong()
+        val buckets = call.argument<Number>("buckets")?.toInt()
+        if (sourcePath.isNullOrBlank() || startMs == null ||
+            endMs == null || buckets == null
+        ) {
+            result.error(
+                "invalid_arguments",
+                "computePeaks needs sourcePath, startMs, endMs and buckets.",
+                null
+            )
+            return
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.computePeaks(
+                    sourcePath, startMs, endMs, buckets
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "peaks" to outcome.peaks,
+                            "durationMs" to outcome.durationMs,
+                            "sampleRate" to outcome.sampleRate
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "peaks_failed",
+                        e.message ?: "Peak computation failed.",
+                        null
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun mixAudio(call: MethodCall, result: MethodChannel.Result) {
+        @Suppress("UNCHECKED_CAST")
+        val rawTracks = call.argument<List<Map<String, Any?>>>("tracks")
+        val totalMs = call.argument<Number>("totalMs")?.toLong()
+        val outputPath = call.argument<String>("outputPath")
+        val format = call.argument<String>("format") ?: "m4a"
+        val operationId = call.argument<String>("operationId") ?: ""
+        if (rawTracks == null || totalMs == null ||
+            outputPath.isNullOrBlank()
+        ) {
+            result.error(
+                "invalid_arguments",
+                "mixAudio needs tracks, totalMs and outputPath.",
+                null
+            )
+            return
+        }
+        val tracks = ArrayList<NativeMediaEngine.MixTrackSpec>()
+        for (t in rawTracks) {
+            val clips = ArrayList<NativeMediaEngine.MixClipSpec>()
+            @Suppress("UNCHECKED_CAST")
+            val rawClips = t["clips"] as? List<Map<String, Any?>>
+            if (rawClips != null) {
+                for (c in rawClips) {
+                    val path = c["path"] as? String ?: continue
+                    clips.add(
+                        NativeMediaEngine.MixClipSpec(
+                            path = path,
+                            startMs = (c["startMs"] as? Number)
+                                ?.toLong() ?: 0L,
+                            sourceStartMs = (c["sourceStartMs"] as? Number)
+                                ?.toLong() ?: 0L,
+                            sourceEndMs = (c["sourceEndMs"] as? Number)
+                                ?.toLong() ?: 0L,
+                            volume = (c["volume"] as? Number)
+                                ?.toDouble() ?: 1.0,
+                            fadeInMs = (c["fadeInMs"] as? Number)
+                                ?.toLong() ?: 0L,
+                            fadeOutMs = (c["fadeOutMs"] as? Number)
+                                ?.toLong() ?: 0L
+                        )
+                    )
+                }
+            }
+            tracks.add(
+                NativeMediaEngine.MixTrackSpec(
+                    volume = (t["volume"] as? Number)?.toDouble() ?: 1.0,
+                    pan = (t["pan"] as? Number)?.toDouble() ?: 0.0,
+                    clips = clips
+                )
+            )
+        }
+        Thread {
+            try {
+                val outcome = nativeEngine.mixAudio(
+                    tracks, totalMs, outputPath, format, operationId
+                )
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "path" to outcome.path,
+                            "durationMs" to outcome.durationMs
+                        )
+                    )
+                }
+            } catch (e: NativeMediaEngine.NativeException) {
+                mainHandler.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error(
+                        "audio_mix_failed",
+                        e.message ?: "The mix failed.",
                         null
                     )
                 }
