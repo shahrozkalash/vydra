@@ -1153,6 +1153,13 @@ class _EditorScreenState extends State<EditorScreen> {
   /// above the Color & Image tools dock.
   bool _gradeOpen = false;
 
+  /// The panel the user expanded with the panel shell's
+  /// chevron, by slot id (panel layout round): the slot and
+  /// the stage split the shared space by flex ratio, so an
+  /// expanded panel takes ~75% and the stage keeps ~25% —
+  /// and the split can never overflow, whatever the screen.
+  String? _expandedPanelId;
+
   /// The Adjust panel group the panel last opened at (a Color
   /// tile can focus the panel on one group: 'light', 'color',
   /// 'tools' for Color Tools, 'effects' for Clarity & Sharpen,
@@ -3958,6 +3965,12 @@ class _EditorScreenState extends State<EditorScreen> {
       setState(() {
         _grade = autoGradeFromAnalysis(analysis);
         _gradeOpen = true;
+        // Panel exclusivity (panel addendum, 2026-12-05):
+        // opening Adjust closes any Color sub-panel — this
+        // was the one path that could stack two panels
+        // (Auto Grade with Smart Continuity open).
+        _colorPanel = null;
+        _maskDrawMode = false;
       });
       await _persistGrade();
       _scheduleGradedStill();
@@ -5391,54 +5404,19 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_tab == 5) {
       return _buildExportStage();
     }
+    // The same single active panel as portrait (exclusivity
+    // by construction via _activePanel); the side column
+    // itself scrolls, and the stage lives in the other
+    // column, so landscape never had the crush problem.
+    final ({String id, Widget panel})? active = _activePanel();
     return SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (_tab == 0 && _trimOpen && _canTrim)
+          if (active != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: _buildTrimCard(),
-            ),
-          if (_tab == 0 && _speedOpen && _canTrim)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: _buildSpeedCard(),
-            ),
-          if (_tab == 0 && _textOpen && _canTrim)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: _buildTextCard(),
-            ),
-          if (_tab == 1 && _gradeOpen)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: _buildGradeCard(),
-            ),
-          if (_tab == 1 && _colorPanel != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: _buildColorPanel(),
-            ),
-          if (_tab == 2 && _fxPanel != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: _buildFxPanel(),
-            ),
-          if (_tab == 3 && _audioPanel != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: _buildAudioPanel(),
-            ),
-          if (_tab == 4 && _aiPanel != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: _buildAiPanel(),
-            ),
-          if (_photoMode && _photoPanel != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: _buildPhotoPanel(),
+              child: active.panel,
             ),
           if (_showTimeline) _buildTimeline(),
         ],
@@ -5453,20 +5431,69 @@ class _EditorScreenState extends State<EditorScreen> {
   /// frame); on Edit the trim sliders pin under the stage when Trim
   /// is open. Export & License keeps its original layout — the
   /// aspect-shaped preview over the scrolling export card.
-  /// One open tool panel in its capped shell (panel layout
-  /// round, 2026-12-05): the panel gets at most ~42% of the
-  /// center area's height (≈75% expanded via the shell's
-  /// chevron) and scrolls internally — the stage keeps the
-  /// rest, guaranteed. [id] keys the shell per panel identity
-  /// so every panel opens collapsed and scrolled to the top.
-  Widget _panelSlot(String id, double areaHeight, Widget panel) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-      child: _PanelShell(
-        key: ValueKey<String>('panel-$id'),
-        collapsedHeight: areaHeight * 0.42,
-        expandedHeight: areaHeight * 0.75,
-        child: panel,
+  /// The ONE tool panel to render, as (slot id, widget) —
+  /// panel exclusivity BY CONSTRUCTION (panel addendum,
+  /// 2026-12-05): the open-state flags are separate variables
+  /// (an Adjust bool, a Color sub-panel string, three Edit-tab
+  /// bools…), and however they combine, this resolver returns
+  /// at most one panel, so two panels can never stack on
+  /// screen. The toggle functions ALSO close their siblings
+  /// (and Auto Grade, the one path that didn't, was fixed) —
+  /// this is the structural backstop that makes stacking
+  /// impossible even if a future toggle forgets.
+  ({String id, Widget panel})? _activePanel() {
+    if (_photoMode && _photoPanel != null) {
+      return (id: 'photo-$_photoPanel', panel: _buildPhotoPanel());
+    }
+    if (_tab == 0 && _canTrim) {
+      if (_trimOpen) return (id: 'trim', panel: _buildTrimCard());
+      if (_speedOpen) return (id: 'speed', panel: _buildSpeedCard());
+      if (_textOpen) return (id: 'text', panel: _buildTextCard());
+    }
+    if (_tab == 1) {
+      if (_colorPanel != null) {
+        return (id: 'color-$_colorPanel', panel: _buildColorPanel());
+      }
+      if (_gradeOpen) return (id: 'grade', panel: _buildGradeCard());
+    }
+    if (_tab == 2 && _fxPanel != null) {
+      return (id: 'fx-$_fxPanel', panel: _buildFxPanel());
+    }
+    if (_tab == 3 && _audioPanel != null) {
+      return (id: 'audio-$_audioPanel', panel: _buildAudioPanel());
+    }
+    if (_tab == 4 && _aiPanel != null) {
+      return (id: 'ai-$_aiPanel', panel: _buildAiPanel());
+    }
+    return null;
+  }
+
+  /// One open tool panel in its shell, sized by FLEX SHARE
+  /// (panel layout round + addendum, 2026-12-05): the slot
+  /// and the stage split the space above the timeline by
+  /// ratio — 9:11 collapsed (panel ≈45%), 3:1 expanded
+  /// (panel ≈75%) — so the panel is height-bounded with
+  /// internal scrolling and a RenderFlex overflow is
+  /// structurally impossible: flex shares always sum to
+  /// exactly the available space, on any screen. The fit is
+  /// loose, so a short panel still shrink-wraps and hands
+  /// the unused space back to the stage.
+  Widget _panelSlot(String id, Widget panel, bool expanded) {
+    return Flexible(
+      flex: expanded ? 3 : 9,
+      fit: FlexFit.loose,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: _PanelShell(
+          key: ValueKey<String>('panel-$id'),
+          expanded: expanded,
+          onToggleExpand: () {
+            setState(() {
+              _expandedPanelId = expanded ? null : id;
+            });
+          },
+          child: panel,
+        ),
       ),
     );
   }
@@ -5487,54 +5514,23 @@ class _EditorScreenState extends State<EditorScreen> {
       children: <Widget>[
         _buildEditorHeader(),
         Expanded(
-          child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              // The height of [preview + panels + timeline]:
-              // the panel shells take their caps from it, so
-              // the stage's share is guaranteed by construction
-              // (panel layout round, 2026-12-05).
-              final double areaHeight = constraints.maxHeight;
+          child: Builder(
+            builder: (BuildContext context) {
+              // Exactly one panel renders (exclusivity by
+              // construction), and it shares the space with
+              // the stage by flex ratio — the column below
+              // cannot overflow in any panel state.
+              final ({String id, Widget panel})? active = _activePanel();
+              final bool panelExpanded =
+                  active != null && _expandedPanelId == active.id;
               return Column(
                 children: <Widget>[
-                  Expanded(child: _buildPreview(fill: true)),
-                  if (_tab == 0 && _trimOpen && _canTrim)
-                    _panelSlot('trim', areaHeight, _buildTrimCard()),
-                  if (_tab == 0 && _speedOpen && _canTrim)
-                    _panelSlot('speed', areaHeight, _buildSpeedCard()),
-                  if (_tab == 0 && _textOpen && _canTrim)
-                    _panelSlot('text', areaHeight, _buildTextCard()),
-                  if (_tab == 1 && _gradeOpen)
-                    _panelSlot('grade', areaHeight, _buildGradeCard()),
-                  if (_tab == 1 && _colorPanel != null)
-                    _panelSlot(
-                      'color-$_colorPanel',
-                      areaHeight,
-                      _buildColorPanel(),
-                    ),
-                  if (_tab == 2 && _fxPanel != null)
-                    _panelSlot(
-                      'fx-$_fxPanel',
-                      areaHeight,
-                      _buildFxPanel(),
-                    ),
-                  if (_tab == 3 && _audioPanel != null)
-                    _panelSlot(
-                      'audio-$_audioPanel',
-                      areaHeight,
-                      _buildAudioPanel(),
-                    ),
-                  if (_tab == 4 && _aiPanel != null)
-                    _panelSlot(
-                      'ai-$_aiPanel',
-                      areaHeight,
-                      _buildAiPanel(),
-                    ),
-                  if (_photoMode && _photoPanel != null)
-                    _panelSlot(
-                      'photo-$_photoPanel',
-                      areaHeight,
-                      _buildPhotoPanel(),
-                    ),
+                  Expanded(
+                    flex: panelExpanded ? 1 : 11,
+                    child: _buildPreview(fill: true),
+                  ),
+                  if (active != null)
+                    _panelSlot(active.id, active.panel, panelExpanded),
                   if (_showTimeline) _buildTimeline(),
                 ],
               );
@@ -5718,6 +5714,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (index != 0) _controller?.pause();
     setState(() {
       _tab = index;
+      _expandedPanelId = null;
     });
     if (index == 1) {
       // Entering the Color tab: bring the graded still up for
@@ -10866,6 +10863,10 @@ class _EditorScreenState extends State<EditorScreen> {
       _texts = <TextItem>[..._texts, item];
       _selectedTextId = item.id;
       _textOpen = true;
+      // Panel exclusivity: opening the Text panel closes
+      // Trim/Speed, like every other Edit-tab panel path.
+      _trimOpen = false;
+      _speedOpen = false;
     });
     await _persistTexts();
   }
@@ -20532,29 +20533,30 @@ class _MaskRegionPainter extends CustomPainter {
 /// parameter name, a −100..+100 slider in the trim rows'
 /// chrome styling, and the signed value. Long-pressing the
 /// label resets just this parameter to neutral.
-/// The capped, internally scrolling shell every open tool
-/// panel sits in (panel layout round, 2026-12-05, from
-/// Sheroz's device test: the Color Tools panel used to take
-/// nearly the whole screen and crush the stage to a sliver).
-/// The shell caps the panel at [collapsedHeight] — about 42%
-/// of the center area, first section visible, the rest
-/// reached by scrolling INSIDE the panel — and the chevron
-/// at its top-right expands it to [expandedHeight] (~75%)
-/// for users who want the room. The stage above always keeps
-/// what is left; it can never be squeezed to a sliver by a
-/// panel again. Each panel identity gets its own shell state
-/// (keyed by the caller), so a panel always opens collapsed
-/// and scrolled to the top.
+/// The internally scrolling shell every open tool panel
+/// sits in (panel layout round, 2026-12-05, from Sheroz's
+/// device test: the Color Tools panel used to take nearly
+/// the whole screen and crush the stage to a sliver). The
+/// shell's HEIGHT comes from the flex split in the center
+/// section (see _panelSlot): the panel takes its share of
+/// the space it shares with the stage — ~45% collapsed,
+/// ~75% expanded via the chevron at the shell's top-right —
+/// and any content past that share scrolls INSIDE the
+/// panel. Because the split is a flex ratio, the stage
+/// always keeps its own share and the column can never
+/// overflow, on any screen, in any state. Each panel
+/// identity gets its own shell state (keyed by the caller),
+/// so a panel always opens scrolled to the top.
 class _PanelShell extends StatefulWidget {
   const _PanelShell({
     super.key,
-    required this.collapsedHeight,
-    required this.expandedHeight,
+    required this.expanded,
+    required this.onToggleExpand,
     required this.child,
   });
 
-  final double collapsedHeight;
-  final double expandedHeight;
+  final bool expanded;
+  final VoidCallback onToggleExpand;
   final Widget child;
 
   @override
@@ -20562,7 +20564,6 @@ class _PanelShell extends StatefulWidget {
 }
 
 class _PanelShellState extends State<_PanelShell> {
-  bool _expanded = false;
   final ScrollController _scroll = ScrollController();
 
   @override
@@ -20573,40 +20574,35 @@ class _PanelShellState extends State<_PanelShell> {
 
   @override
   Widget build(BuildContext context) {
-    final double cap =
-        _expanded ? widget.expandedHeight : widget.collapsedHeight;
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: cap),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Align(
-            alignment: Alignment.centerRight,
-            child: IconButton(
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(
-                minWidth: 32,
-                minHeight: 24,
-              ),
-              iconSize: 20,
-              tooltip: _expanded ? 'Collapse panel' : 'Expand panel',
-              icon: Icon(
-                _expanded ? Icons.expand_more : Icons.expand_less,
-                color: VydraColors.textSecondary,
-              ),
-              onPressed: () => setState(() => _expanded = !_expanded),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Align(
+          alignment: Alignment.centerRight,
+          child: IconButton(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(
+              minWidth: 32,
+              minHeight: 24,
             ),
-          ),
-          Flexible(
-            child: SingleChildScrollView(
-              controller: _scroll,
-              child: widget.child,
+            iconSize: 20,
+            tooltip: widget.expanded ? 'Collapse panel' : 'Expand panel',
+            icon: Icon(
+              widget.expanded ? Icons.expand_more : Icons.expand_less,
+              color: VydraColors.textSecondary,
             ),
+            onPressed: widget.onToggleExpand,
           ),
-        ],
-      ),
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            controller: _scroll,
+            child: widget.child,
+          ),
+        ),
+      ],
     );
   }
 }
