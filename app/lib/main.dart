@@ -13,6 +13,7 @@ import 'package:video_player/video_player.dart';
 
 import 'grade_lut.dart';
 import 'project.dart';
+import 'plan_engine.dart';
 import 'theme.dart';
 
 void main() {
@@ -1465,6 +1466,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _reverseSub?.cancel();
     _preRenderSub?.cancel();
     _trackSub?.cancel();
+    _planTextController.dispose();
     _gradeStillTimer?.cancel();
     _scopesTimer?.cancel();
     _controller?.dispose();
@@ -3472,6 +3474,9 @@ class _EditorScreenState extends State<EditorScreen> {
       p.particles = restored.particles;
       p.splitScreen = restored.splitScreen;
       p.trackedPoints = restored.trackedPoints;
+      p.normalizeAudio = restored.normalizeAudio;
+      p.beatGrid = restored.beatGrid;
+      p.snapToBeat = restored.snapToBeat;
       if (p.isPhoto) {
         // Photo projects carry no player or timeline: the
         // grade mirror is the only editor state to re-sync.
@@ -5056,6 +5061,11 @@ class _EditorScreenState extends State<EditorScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: _buildAudioPanel(),
             ),
+          if (_tab == 4 && _aiPanel != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _buildAiPanel(),
+            ),
           if (_showTimeline) _buildTimeline(),
         ],
       ),
@@ -5350,6 +5360,17 @@ class _EditorScreenState extends State<EditorScreen> {
 
   String? _audioPanel;
   bool _audioBusy = false;
+
+  /// AI Studio (M4): which AI panel is open ('session', 'match',
+  /// 'thumb', 'jobs'), the plan text being edited, and the last
+  /// whole-plan check — a plan only applies from a clean check.
+  String? _aiPanel;
+  final TextEditingController _planTextController =
+      TextEditingController();
+  PlanCheck? _planCheck;
+  PlanEnvironment? _planEnv;
+  bool _planBusy = false;
+  String? _planNote;
   int? _envPointSel;
   String? _blendAKey;
   String? _blendBKey;
@@ -5370,6 +5391,571 @@ class _EditorScreenState extends State<EditorScreen> {
         _textOpen = false;
       }
     });
+  }
+
+  // ---------------------------------------------------------------
+  // AI Studio (M4): the plan door (AI Edit Session), Match This
+  // Edit, background jobs and Best Thumbnail. Plans run through
+  // plan_engine.dart — the in-app port of the toolbox door —
+  // against the same model the manual UI edits, as ONE history
+  // entry, so one Undo reverses a whole plan.
+  // ---------------------------------------------------------------
+
+  void _toggleAiPanel(String panel) {
+    if (panel != 'jobs' && widget.project.isPhoto) {
+      _showSnack(context, 'This tool works on video projects');
+      return;
+    }
+    if (panel != 'jobs' &&
+        (widget.project.sourceVideoPath == null || _videoMissing)) {
+      _showSnack(context, 'Import media first');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _aiPanel = _aiPanel == panel ? null : panel;
+      if (_aiPanel != null) {
+        _trimOpen = false;
+        _speedOpen = false;
+        _textOpen = false;
+      }
+    });
+  }
+
+  /// A plan workspace built from the live editor mirrors.
+  PlanWorkspace _planWorkspaceFromMirrors() {
+    return PlanWorkspace(
+      clips: List<EditClip>.of(_clips),
+      texts: List<TextItem>.of(_texts),
+      aTracks: <List<OverlayClip>>[
+        for (final List<OverlayClip> t in _aTracks)
+          List<OverlayClip>.of(t),
+      ],
+      aTrackMuted: List<bool>.of(_aTrackMuted),
+      imageOverlays: List<ImageOverlay>.of(_imageOverlays),
+      beatGrid: widget.project.beatGrid,
+      snapToBeat: widget.project.snapToBeat,
+      normalizeAudio: widget.project.normalizeAudio,
+    );
+  }
+
+  /// Every file path a plan names (source / source_a / source_b,
+  /// anywhere in the structure), so the checker can be told which
+  /// exist and how long they run.
+  Set<String> _planSources(dynamic decoded) {
+    final Set<String> out = <String>{};
+    void walk(dynamic v) {
+      if (v is Map) {
+        for (final MapEntry<dynamic, dynamic> e in v.entries) {
+          if ((e.key == 'source' ||
+                  e.key == 'source_a' ||
+                  e.key == 'source_b') &&
+              e.value is String) {
+            out.add(e.value as String);
+          } else {
+            walk(e.value);
+          }
+        }
+      } else if (v is List) {
+        for (final dynamic item in v) {
+          walk(item);
+        }
+      }
+    }
+
+    walk(decoded);
+    return out;
+  }
+
+  Future<void> _pastePlan() async {
+    final ClipboardData? data =
+        await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final String text = data?.text?.trim() ?? '';
+    if (text.isEmpty) {
+      _showSnack(context, 'The clipboard is empty');
+      return;
+    }
+    setState(() {
+      _planTextController.text = text;
+      _planCheck = null;
+      _planEnv = null;
+      _planNote = 'Plan pasted — check it before applying.';
+    });
+  }
+
+  /// Checks the plan text end to end (the door's propose_plan):
+  /// every source probed, every step validated in order against
+  /// a throwaway copy of the edit. Nothing about the project
+  /// changes here.
+  Future<void> _checkPlan() async {
+    if (_planBusy) return;
+    final String text = _planTextController.text.trim();
+    if (text.isEmpty) {
+      setState(() {
+        _planCheck = null;
+        _planNote = 'Paste a plan first.';
+      });
+      return;
+    }
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(text);
+    } on FormatException catch (e) {
+      setState(() {
+        _planCheck = PlanCheck(
+          steps: const <PlanStep>[],
+          outcomes: const <PlanStepOutcome>[],
+          effects: const <PlanEffect>[],
+          parseError: 'That text is not valid JSON (${e.message}).',
+        );
+        _planNote = null;
+      });
+      return;
+    }
+    setState(() {
+      _planBusy = true;
+      _planNote = null;
+    });
+    final PlanEnvironment env = PlanEnvironment();
+    final Set<String> sources = _planSources(decoded);
+    for (final EditClip c in _clips) {
+      sources.add(c.sourcePath);
+    }
+    for (final String source in sources) {
+      bool exists = false;
+      try {
+        exists = await File(source).exists();
+      } catch (_) {
+        exists = false;
+      }
+      if (!exists) continue;
+      env.existingFiles.add(source);
+      await _probeFile(source);
+      final int? d = _sourceDurationOf(source);
+      if (d != null && d > 0) env.sourceDurationsMs[source] = d;
+    }
+    if (!mounted) return;
+    final PlanCheck check =
+        checkPlan(decoded, _planWorkspaceFromMirrors(), env);
+    setState(() {
+      _planCheck = check;
+      _planEnv = env;
+      _planBusy = false;
+    });
+  }
+
+  /// Applies the checked plan (the door's apply_plan): ONE
+  /// history entry pushed before the first change; the pure
+  /// steps re-run on a live workspace while the recorded device
+  /// effects (media copies, beat analysis, LockSteady renders)
+  /// run around them. A failure stops the plan there — the
+  /// steps that landed stay, as that one entry, and the panel
+  /// says so plainly.
+  Future<void> _applyPlan() async {
+    final PlanCheck? check = _planCheck;
+    final PlanEnvironment? env = _planEnv;
+    if (_planBusy || check == null || env == null || !check.allOk) {
+      return;
+    }
+    if (_exporting || _preRendering) {
+      _showSnack(
+          context, 'Wait for the current render or export to finish');
+      return;
+    }
+    setState(() {
+      _planBusy = true;
+      _planNote = null;
+    });
+    _pushHistory();
+    final PlanWorkspace ws = _planWorkspaceFromMirrors();
+    String? failure;
+    int landed = 0;
+    for (int i = 0; i < check.steps.length; i++) {
+      for (final PlanEffect e in check.effects.where(
+          (PlanEffect x) => x.stepIndex == i && x.phase == 'before')) {
+        failure = await _runPlanEffect(ws, e);
+        if (failure != null) break;
+      }
+      if (failure != null) break;
+      final PlanStepOutcome outcome = runPlanStep(
+          ws, check.steps[i], i, env, <PlanEffect>[]);
+      if (!outcome.ok) {
+        failure = 'Step ${i + 1} (${check.steps[i].action}) '
+            'refused: ${outcome.error}';
+        break;
+      }
+      landed++;
+      for (final PlanEffect e in check.effects.where(
+          (PlanEffect x) => x.stepIndex == i && x.phase == 'after')) {
+        failure = await _runPlanEffect(ws, e);
+        if (failure != null) break;
+      }
+      if (failure != null) break;
+    }
+    await _persistPlanResult(ws);
+    await _resyncAfterPlan();
+    if (!mounted) return;
+    setState(() {
+      _planBusy = false;
+      if (failure == null) {
+        _planCheck = null;
+        _planEnv = null;
+        _planNote = 'Plan applied — one Undo reverses the whole plan.';
+      } else {
+        _planNote = 'Stopped at step ${landed + 1}: $failure '
+            'The $landed step(s) before it were applied — one '
+            'Undo reverses them.';
+      }
+    });
+    _showSnack(
+      context,
+      failure == null
+          ? 'Plan applied'
+          : 'Plan stopped part-way — see the panel',
+    );
+  }
+
+  /// Runs one recorded device effect against the live workspace.
+  /// Returns null on success, a plain-words failure otherwise.
+  Future<String?> _runPlanEffect(PlanWorkspace ws, PlanEffect e) async {
+    switch (e.kind) {
+      case 'copySource':
+        final String source = e.source!;
+        if (ws.pathRewrites.containsKey(source)) return null;
+        try {
+          ws.pathRewrites[source] = await _copyIntoMediaDir(source);
+          return null;
+        } catch (err) {
+          return 'Could not copy the file into the project: $err';
+        }
+      case 'beatGrid':
+        try {
+          final BeatGridResult r =
+              await analyzeBeatsNative(sourcePath: e.source!);
+          ws.beatGrid = BeatGrid(bpm: r.bpm, offsetMs: r.offsetMs);
+          return null;
+        } on PlatformException catch (err) {
+          return 'Beat analysis failed: ${err.message ?? err.code}';
+        } catch (err) {
+          return 'Beat analysis failed: $err';
+        }
+      case 'stabilize':
+        // Stamp only the clip still carrying the plan marker —
+        // a later step may have trimmed, moved or unstabilized
+        // it, in which case there is nothing to render.
+        final int idx = ws.clips.indexWhere(
+            (EditClip c) => c.preRenderPath == 'plan://stabilize');
+        if (idx < 0) return null;
+        final EditClip clip = ws.clips[idx];
+        try {
+          final PreRenderResult r =
+              await MobileVideoNative.stabilizeClip(
+            sourcePath: clip.effectiveSourcePath,
+            startMs: clip.effectiveStartMs,
+            endMs: clip.effectiveEndMs,
+            operationId:
+                'plan-${DateTime.now().microsecondsSinceEpoch}',
+          );
+          ws.clips[idx] = clip.copyWith(
+            preRenderPath: r.path,
+            preRenderKind: 'stabilize',
+            preRenderParam: 0,
+            preRenderNoAudio: !r.audioCopied,
+          );
+          return null;
+        } on PlatformException catch (err) {
+          return 'Stabilizing clip ${idx + 1} failed: '
+              '${err.message ?? err.code}';
+        } catch (err) {
+          return 'Stabilizing clip ${idx + 1} failed: $err';
+        }
+    }
+    return 'Unknown plan effect: ${e.kind}';
+  }
+
+  /// Writes a finished (or part-landed) plan workspace back to
+  /// the mirrors and the project, WITHOUT pushing history — the
+  /// caller owns the plan's single entry. Mirrors what the
+  /// per-area persists write, in one store update.
+  Future<void> _persistPlanResult(PlanWorkspace ws) async {
+    _clips = ws.clips;
+    _texts = ws.texts;
+    _aTracks = ws.aTracks;
+    _aTrackMuted = ws.aTrackMuted;
+    _imageOverlays = ws.imageOverlays;
+    widget.project.normalizeAudio = ws.normalizeAudio;
+    widget.project.beatGrid = ws.beatGrid;
+    widget.project.snapToBeat = ws.snapToBeat;
+    widget.project.clips = List<EditClip>.of(_clips);
+    widget.project.segments = null;
+    widget.project.trimStartMs = null;
+    widget.project.trimEndMs = null;
+    if (_clips.isNotEmpty) {
+      widget.project.sourceVideoPath = _clips.first.sourcePath;
+    }
+    widget.project.texts = List<TextItem>.of(_texts);
+    widget.project.aTracks = <List<OverlayClip>>[
+      for (final List<OverlayClip> t in _aTracks)
+        List<OverlayClip>.of(t),
+    ];
+    widget.project.aTrackMuted = List<bool>.of(_aTrackMuted);
+    widget.project.hasA2 = _aTracks.length > 1;
+    widget.project.a2Clips = _aTracks.length > 1
+        ? List<OverlayClip>.of(_aTracks[1])
+        : null;
+    widget.project.imageOverlays =
+        List<ImageOverlay>.of(_imageOverlays);
+    await widget.store.update(widget.project);
+  }
+
+  /// Re-syncs the editor after a plan changed the edit under it:
+  /// the same reload the undo/redo path performs.
+  Future<void> _resyncAfterPlan() async {
+    final String? primary = widget.project.sourceVideoPath;
+    int dur = 0;
+    if (primary != null) {
+      await _probeFile(primary);
+      dur = _sourceDurationOf(primary) ?? 0;
+      for (final EditClip c in _clips) {
+        if (c.sourcePath == primary && c.endMs > dur) dur = c.endMs;
+      }
+    }
+    _initClipsFromProject(dur);
+    if (_clips.isNotEmpty && mounted) {
+      if (_currentClipIndex >= _clips.length) _currentClipIndex = 0;
+      await _loadClipAt(
+          _currentClipIndex, _clips[_currentClipIndex].startMs);
+      _applyMainVolume();
+      _syncOverlayPlayers();
+    }
+    if (mounted) setState(() {});
+  }
+
+  Widget _aiCardShell({
+    required String title,
+    required IconData icon,
+    required List<Widget> children,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        gradient: VydraColors.surfaceSheen,
+        borderRadius: BorderRadius.circular(VydraRadii.card),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(icon, size: 16, color: VydraColors.silver),
+              const SizedBox(width: 8),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              if (_planBusy)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAiPanel() {
+    switch (_aiPanel) {
+      case 'match':
+        return _aiCardShell(
+          title: 'Match This Edit',
+          icon: Icons.movie_filter_outlined,
+          children: const <Widget>[
+            Text(
+              'Match This Edit is the next step of this '
+              'milestone — it lands in the following update.',
+              style: TextStyle(
+                  fontSize: 12, color: VydraColors.textSecondary),
+            ),
+          ],
+        );
+      case 'session':
+      default:
+        return _buildSessionCard();
+    }
+  }
+
+  Widget _buildSessionCard() {
+    final PlanCheck? check = _planCheck;
+    return _aiCardShell(
+      title: 'AI Edit Session',
+      icon: Icons.psychology_outlined,
+      children: <Widget>[
+        const Text(
+          'Your AI writes the edit — Vydra checks it first. Ask '
+          'the AI app on this phone for an edit plan (the JSON '
+          'format from the plan guide), paste it here, and check '
+          'it. Nothing changes until you apply, and one Undo '
+          'reverses a whole plan.',
+          style: TextStyle(
+              fontSize: 12, color: VydraColors.textSecondary),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _planTextController,
+          minLines: 4,
+          maxLines: 8,
+          style: const TextStyle(
+            fontSize: 12,
+            color: VydraColors.textPrimary,
+            fontFamily: 'monospace',
+          ),
+          decoration: InputDecoration(
+            hintText: '{"steps": [{"action": "…", "args": {…}}]}',
+            hintStyle: const TextStyle(
+                fontSize: 12, color: VydraColors.textTertiary),
+            filled: true,
+            fillColor: VydraColors.surface,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide:
+                  const BorderSide(color: VydraColors.border),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide:
+                  const BorderSide(color: VydraColors.border),
+            ),
+          ),
+          onChanged: (_) {
+            if (_planCheck != null) {
+              setState(() {
+                _planCheck = null;
+                _planEnv = null;
+              });
+            }
+          },
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            OutlinedButton.icon(
+              onPressed: _planBusy ? null : _pastePlan,
+              icon: const Icon(Icons.content_paste, size: 15),
+              label: const Text('Paste'),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+              onPressed: _planBusy ? null : _checkPlan,
+              icon: const Icon(Icons.fact_check_outlined, size: 15),
+              label: const Text('Check plan'),
+            ),
+          ],
+        ),
+        if (_planNote != null) ...<Widget>[
+          const SizedBox(height: 8),
+          Text(
+            _planNote!,
+            style: const TextStyle(
+                fontSize: 12, color: VydraColors.textSecondary),
+          ),
+        ],
+        if (check != null) ...<Widget>[
+          const SizedBox(height: 10),
+          Text(
+            check.parseError ?? check.summaryLine,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: check.parseError != null
+                  ? VydraColors.error
+                  : VydraColors.textPrimary,
+            ),
+          ),
+          for (final PlanStepOutcome o in check.outcomes)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Icon(
+                    o.ok
+                        ? Icons.check_circle_outline
+                        : Icons.cancel_outlined,
+                    size: 15,
+                    color: o.ok
+                        ? VydraColors.silver
+                        : VydraColors.error,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${o.index + 1}. ${o.ok ? o.did : o.error}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: o.ok
+                            ? VydraColors.textSecondary
+                            : VydraColors.error,
+                      ),
+                    ),
+                  ),
+                  if (o.premium)
+                    Container(
+                      margin: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: VydraColors.accentSoft,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        'Pass',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: VydraColors.silver,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          if (check.allOk) ...<Widget>[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _planBusy ? null : _applyPlan,
+                icon: const Icon(Icons.playlist_add_check, size: 16),
+                label: const Text('Apply plan'),
+              ),
+            ),
+          ],
+        ],
+        const SizedBox(height: 10),
+        const Text(
+          'Honest limits: plans cannot set a per-clip fit or '
+          'look, add transitions (Vydra joins clips with straight '
+          'cuts), or store a DJ blend — those steps are refused '
+          'at check time, with the reason shown. Pass steps are '
+          'badged, never blocked.',
+          style:
+              TextStyle(fontSize: 11, color: VydraColors.textTertiary),
+        ),
+      ],
+    );
   }
 
   /// The A-track entry the audio tools target, when an audio
@@ -11722,6 +12308,36 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ] else
             _toolTile(tool),
+      ];
+    }
+    if (_tab == 4) {
+      // AI Studio (M4): the door and Match This Edit are real;
+      // Brush Tracker and Object Remover stay placeholder tiles
+      // until the Round 4 brains verify; Best Thumbnail is
+      // wired in Phase 4 of this milestone.
+      final List<EditorTool> tools = kEditorTabs[_tab].tools;
+      return <Widget>[
+        _DockTile(
+          icon: Icons.movie_filter_outlined,
+          label: 'Match This Edit',
+          premium: true,
+          selected: _aiPanel == 'match',
+          onTap: () => _toggleAiPanel('match'),
+        ),
+        const SizedBox(width: 6),
+        _DockTile(
+          icon: Icons.psychology_outlined,
+          label: 'AI Edit Session',
+          premium: true,
+          selected: _aiPanel == 'session',
+          onTap: () => _toggleAiPanel('session'),
+        ),
+        const SizedBox(width: 6),
+        _toolTile(tools[2]),
+        const SizedBox(width: 6),
+        _toolTile(tools[3]),
+        const SizedBox(width: 6),
+        _toolTile(tools[4]),
       ];
     }
     return <Widget>[
