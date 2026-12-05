@@ -1,4 +1,5 @@
 import com.android.build.api.dsl.ApplicationExtension
+import java.util.Base64
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -24,10 +25,10 @@ configure<ApplicationExtension> {
 
     sourceSets {
         getByName("main") {
-            kotlin.srcDir("src/main/kotlin")
+            kotlin.directories.add(File(projectDir, "src/main/kotlin"))
             // Launcher-icon resources decoded from the base64
             // bundle by the decodeVydraIcons task below.
-            res.srcDir(vydraIconGenDir)
+            res.directories.add(vydraIconGenDir.get().asFile)
         }
     }
 
@@ -88,7 +89,7 @@ val decodeVydraIcons = tasks.register("decodeVydraIcons") {
             if (tab <= 0) return@forEachLine
             val path = line.substring(0, tab)
             if (!path.startsWith("mipmap")) return@forEachLine
-            val bytes = java.util.Base64.getDecoder().decode(line.substring(tab + 1))
+            val bytes = Base64.getDecoder().decode(line.substring(tab + 1))
             val target = File(outRoot, path)
             target.parentFile.mkdirs()
             target.writeBytes(bytes)
