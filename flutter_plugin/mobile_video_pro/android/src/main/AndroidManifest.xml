@@ -6,6 +6,18 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- Background jobs (M4): the foreground service that keeps a
+         long export alive while the user is in another app, and
+         the completion notification it posts. POST_NOTIFICATIONS
+         is a runtime permission on API 33+; the plugin is not
+         ActivityAware and cannot request it, so notifications
+         appear only when the user has allowed them for the app
+         in system settings — the in-app job list always shows
+         the truth either way. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application>
         <!-- Share-sheet file access. The authority is derived from the host
              app's applicationId, so each app gets its own provider. -->
@@ -18,5 +30,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/mobile_video_pro_file_paths" />
         </provider>
+
+        <!-- The background-job foreground service (JobService.kt). -->
+        <service
+            android:name="dev.mobilevideopro.mobile_video_pro.JobService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

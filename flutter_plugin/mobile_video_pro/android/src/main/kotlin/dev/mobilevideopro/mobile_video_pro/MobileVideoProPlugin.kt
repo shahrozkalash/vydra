@@ -369,6 +369,18 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "processAudio" -> processAudio(call, result)
             "analyzeBeats" -> analyzeBeats(call, result)
             "analyzeReference" -> analyzeReference(call, result)
+            "startJobService" -> {
+                startJobService(call)
+                result.success(null)
+            }
+            "updateJobService" -> {
+                updateJobService(call)
+                result.success(null)
+            }
+            "finishJobService" -> {
+                finishJobService(call)
+                result.success(null)
+            }
             "blendAudio" -> blendAudio(call, result)
             "stabilizeClip" -> stabilizeClip(call, result)
             "followClip" -> followClip(call, result)
@@ -1834,6 +1846,55 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 }
             }
         }.start()
+    }
+
+    // --------------------------------------------------------------
+    // Background jobs (M4): drive JobService's foreground-service
+    // lifecycle from Dart. The service only keeps the process
+    // alive and posts notifications; the export itself runs in
+    // the app exactly as a foreground export does.
+    // --------------------------------------------------------------
+
+    private fun jobServiceIntent(
+        action: String,
+        call: MethodCall
+    ): Intent {
+        val intent = Intent(appContext, JobService::class.java)
+        intent.action = action
+        call.argument<String>("title")?.let {
+            intent.putExtra(JobService.EXTRA_TITLE, it)
+        }
+        call.argument<String>("text")?.let {
+            intent.putExtra(JobService.EXTRA_TEXT, it)
+        }
+        call.argument<Number>("progress")?.let {
+            intent.putExtra(JobService.EXTRA_PROGRESS, it.toInt())
+        }
+        call.argument<Boolean>("success")?.let {
+            intent.putExtra(JobService.EXTRA_SUCCESS, it)
+        }
+        return intent
+    }
+
+    private fun startJobService(call: MethodCall) {
+        val intent = jobServiceIntent(JobService.ACTION_START, call)
+        if (Build.VERSION.SDK_INT >= 26) {
+            appContext.startForegroundService(intent)
+        } else {
+            appContext.startService(intent)
+        }
+    }
+
+    private fun updateJobService(call: MethodCall) {
+        val intent = jobServiceIntent(JobService.ACTION_UPDATE, call)
+        // The service is already foreground; a plain startService
+        // delivers the update.
+        appContext.startService(intent)
+    }
+
+    private fun finishJobService(call: MethodCall) {
+        val intent = jobServiceIntent(JobService.ACTION_FINISH, call)
+        appContext.startService(intent)
     }
 
     private fun blendAudio(call: MethodCall, result: MethodChannel.Result) {

@@ -146,6 +146,12 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
                 message: "Reference analysis is not available in the iOS build.",
                 details: nil
             ))
+        case "startJobService", "updateJobService", "finishJobService":
+            result(FlutterError(
+                code: "jobs_not_supported",
+                message: "Background jobs are not available in the iOS build.",
+                details: nil
+            ))
         case "blendAudio":
             result(FlutterError(
                 code: "blend_not_supported",

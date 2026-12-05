@@ -14,6 +14,7 @@ import 'package:video_player/video_player.dart';
 import 'grade_lut.dart';
 import 'project.dart';
 import 'plan_engine.dart';
+import 'jobs.dart';
 import 'theme.dart';
 
 void main() {
@@ -1297,6 +1298,7 @@ class _EditorScreenState extends State<EditorScreen> {
   void initState() {
     super.initState();
     _prepareAndLoad();
+    _loadJobs();
   }
 
   /// The app's own media directory, <app documents>/media.
@@ -4292,7 +4294,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// file and the native composite pass draws the overlays into
   /// the final file — the two passes share the one progress bar
   /// (export 0–70%, composite 70–100%).
-  Future<void> _exportTrimmed() async {
+  Future<void> _exportTrimmed({bool asJob = false}) async {
     final String? sourcePath = widget.project.sourceVideoPath;
     final VideoPlayerController? controller = _controller;
     if (sourcePath == null || controller == null || _exporting) return;
@@ -4310,6 +4312,15 @@ class _EditorScreenState extends State<EditorScreen> {
       _exportProgress = null;
       _exportError = null;
     });
+    // Background job (M4 Phase 3): with [asJob], the record +
+    // foreground service wrap this same export; the outcome
+    // locals feed the finally block, which finalizes the record
+    // whatever happens — mounted or not.
+    String? jobError;
+    String? jobOutPath;
+    if (asJob) {
+      _activeJob = await _startExportJob();
+    }
     // The pass-1 intermediate (overlay exports only), declared
     // out here so the finally block can always clean it up.
     String? intermediatePath;
@@ -4747,6 +4758,22 @@ class _EditorScreenState extends State<EditorScreen> {
               _exportProgress = mediaShare * p;
             }
           });
+          // Background job: mirror progress into the record and
+          // the service's notification, throttled to ~1.5 s.
+          final JobRecord? job = _activeJob;
+          if (job != null) {
+            final double jp = _exportProgress ?? 0;
+            job.progress = jp;
+            final int now = DateTime.now().millisecondsSinceEpoch;
+            if (now - _jobProgressStamp > 1500) {
+              _jobProgressStamp = now;
+              MobileVideoJobs.update(
+                text: 'Exporting your edit…',
+                progress: jp,
+              ).catchError((Object _) {});
+              _saveJobs();
+            }
+          }
         },
         onError: (Object _) {},
       );
@@ -4793,6 +4820,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _exportedSizeBytes = sizeBytes;
         _exportError = null;
       });
+      jobOutPath = exportedPath;
       _showSnack(context, 'Export ready');
     } on ExportValidationException catch (err) {
       if (mounted) {
@@ -4800,18 +4828,21 @@ class _EditorScreenState extends State<EditorScreen> {
           _exportError =
               err.issues.map((ExportIssue i) => i.message).join(' ');
         });
+        jobError = _exportError;
       }
     } on PlatformException catch (err) {
       if (mounted) {
         setState(() {
           _exportError = err.message ?? 'Export failed (${err.code}).';
         });
+        jobError = _exportError;
       }
     } catch (err) {
       if (mounted) {
         setState(() {
           _exportError = 'Export failed: $err';
         });
+        jobError = _exportError;
       }
     } finally {
       // The pass-1 intermediate never outlives the export: on
@@ -4831,6 +4862,41 @@ class _EditorScreenState extends State<EditorScreen> {
       }
       await _progressSub?.cancel();
       _progressSub = null;
+      // Background job: finalize the record + completion
+      // notification regardless of mounted — the user may be
+      // looking at another app right now, which is the point.
+      final JobRecord? job = _activeJob;
+      if (job != null) {
+        _activeJob = null;
+        if (jobOutPath != null) {
+          await _finishExportJob(
+            job,
+            success: true,
+            outputPath: jobOutPath,
+          );
+        } else if (jobError != null) {
+          await _finishExportJob(
+            job,
+            success: false,
+            error: jobError,
+          );
+        } else {
+          // Neither a finished file nor a reported error: the
+          // editor went away mid-export, so the job was
+          // interrupted — the record says so, and the service
+          // is still stopped with an honest notification text.
+          job.status = 'interrupted';
+          job.finishedAtMs = DateTime.now().millisecondsSinceEpoch;
+          await _saveJobs();
+          try {
+            await MobileVideoJobs.finish(
+              success: false,
+              text: 'Stopped — the project was closed.',
+            );
+          } catch (_) {}
+          if (mounted) setState(() {});
+        }
+      }
       if (mounted) {
         setState(() {
           _exporting = false;
@@ -5141,7 +5207,11 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _buildExportStage() {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-      children: <Widget>[_buildExportCard()],
+      children: <Widget>[
+        _buildExportCard(),
+        const SizedBox(height: 12),
+        _buildBackgroundExportCard(),
+      ],
     );
   }
 
@@ -5378,6 +5448,14 @@ class _EditorScreenState extends State<EditorScreen> {
   ReferencePattern? _matchPattern;
   double? _matchTempoBpm;
   String? _matchNote;
+
+  /// Background jobs (M4 Phase 3): every job record (all
+  /// projects), and the record of the export currently running
+  /// as a job in THIS editor, if any.
+  final JobsStore _jobsStore = JobsStore();
+  List<JobRecord> _jobs = <JobRecord>[];
+  JobRecord? _activeJob;
+  int _jobProgressStamp = 0;
   int? _envPointSel;
   String? _blendAKey;
   String? _blendBKey;
@@ -5558,17 +5636,17 @@ class _EditorScreenState extends State<EditorScreen> {
   /// effects (media copies, beat analysis, LockSteady renders)
   /// run around them. A failure stops the plan there — the
   /// steps that landed stay, as that one entry, and the panel
-  /// says so plainly.
-  Future<void> _applyPlan() async {
+  /// says so plainly. Returns true when the whole plan landed.
+  Future<bool> _applyPlan() async {
     final PlanCheck? check = _planCheck;
     final PlanEnvironment? env = _planEnv;
     if (_planBusy || check == null || env == null || !check.allOk) {
-      return;
+      return false;
     }
     if (_exporting || _preRendering) {
       _showSnack(
           context, 'Wait for the current render or export to finish');
-      return;
+      return false;
     }
     setState(() {
       _planBusy = true;
@@ -5602,7 +5680,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     await _persistPlanResult(ws);
     await _resyncAfterPlan();
-    if (!mounted) return;
+    if (!mounted) return failure == null;
     setState(() {
       _planBusy = false;
       if (failure == null) {
@@ -5621,6 +5699,15 @@ class _EditorScreenState extends State<EditorScreen> {
           ? 'Plan applied'
           : 'Plan stopped part-way — see the panel',
     );
+    return failure == null;
+  }
+
+  /// "Run in background" for a session plan: apply it, then run
+  /// the export as a background job (Phase 3).
+  Future<void> _applyPlanInBackground() async {
+    final bool ok = await _applyPlan();
+    if (!ok || !mounted) return;
+    await _exportTrimmed(asJob: true);
   }
 
   /// Runs one recorded device effect against the live workspace.
@@ -5816,7 +5903,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// it. Crossfades become straight cuts (Vydra has no
   /// transitions yet); shots that do not fit the sources are
   /// dropped and counted, plainly.
-  Future<void> _buildMatchPlan() async {
+  Future<void> _buildMatchPlan({bool runInBackground = false}) async {
     final ReferencePattern? pattern = _matchPattern;
     if (pattern == null || _planBusy || _clips.isEmpty) return;
     // The distinct source files behind the current timeline,
@@ -5936,12 +6023,42 @@ class _EditorScreenState extends State<EditorScreen> {
     );
     setState(() {
       _planBusy = false;
-      _aiPanel = 'session';
+      if (!runInBackground) _aiPanel = 'session';
       _planCheck = null;
       _planEnv = null;
     });
     await _checkPlan();
     if (!mounted) return;
+    if (runInBackground && _planCheck?.allOk == true) {
+      // The Match application as a background job: apply the
+      // built plan, then export under the foreground service.
+      final bool applied = await _applyPlan();
+      if (!mounted) return;
+      if (applied) {
+        await _exportTrimmed(asJob: true);
+        if (mounted) {
+          _showSnack(context,
+              'Background job started — see Background Jobs');
+        }
+        return;
+      }
+      // The apply stopped part-way: show the session panel,
+      // whose note explains exactly what landed.
+      setState(() {
+        _aiPanel = 'session';
+      });
+      return;
+    }
+    if (runInBackground) {
+      // The built plan did not pass its check: hand it to the
+      // session panel so the refusal is visible, plainly.
+      setState(() {
+        _aiPanel = 'session';
+        _planNote = 'The built plan did not pass its check — '
+            'see the step list below.';
+      });
+      return;
+    }
     setState(() {
       _planNote = note.toString();
     });
@@ -6011,6 +6128,17 @@ class _EditorScreenState extends State<EditorScreen> {
               label: const Text('Build the plan from this pattern'),
             ),
           ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _planBusy
+                  ? null
+                  : () => _buildMatchPlan(runInBackground: true),
+              icon: const Icon(Icons.run_circle_outlined, size: 16),
+              label: const Text('Build + run in background'),
+            ),
+          ),
         ],
         const SizedBox(height: 10),
         const Text(
@@ -6024,6 +6152,269 @@ class _EditorScreenState extends State<EditorScreen> {
               TextStyle(fontSize: 11, color: VydraColors.textTertiary),
         ),
       ],
+    );
+  }
+
+  // ---------------------------------------------------------------
+  // Background jobs (M4 Phase 3): records, the foreground-service
+  // lifecycle around a job export, and the job list panel. The
+  // toolbox model (job_tools.py): a durable record per job, a
+  // notification on completion — "Your edit is ready".
+  // ---------------------------------------------------------------
+
+  Future<void> _saveJobs() async {
+    try {
+      await _jobsStore.saveAll(_jobs);
+    } catch (_) {
+      // The record is bookkeeping; a failed save never breaks
+      // the job itself.
+    }
+  }
+
+  /// Loads the job records when the editor opens. A record still
+  /// marked 'running' belongs to a process that is gone (the
+  /// export runs in the editor's process), so it is marked
+  /// 'interrupted' — never left pretending to run.
+  Future<void> _loadJobs() async {
+    final List<JobRecord> all = await _jobsStore.loadAll();
+    bool changed = false;
+    for (final JobRecord j in all) {
+      if (j.status == 'running') {
+        j.status = 'interrupted';
+        j.finishedAtMs ??= j.createdAtMs;
+        changed = true;
+      }
+    }
+    _jobs = all;
+    if (changed) await _saveJobs();
+    if (mounted) setState(() {});
+  }
+
+  /// Starts the record + foreground service for an export job.
+  /// The service only keeps the process alive and shows
+  /// progress; if it is unavailable the export still runs
+  /// in-process and the record still tells the truth.
+  Future<JobRecord> _startExportJob() async {
+    final JobRecord record = JobRecord(
+      id: 'job-${DateTime.now().microsecondsSinceEpoch}',
+      projectId: widget.project.id,
+      kind: 'export',
+      title: 'Export — ${widget.project.name}',
+      status: 'running',
+      progress: 0,
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _jobs = <JobRecord>[record, ..._jobs];
+    await _saveJobs();
+    try {
+      await MobileVideoJobs.start(
+        title: 'Vydra — background job',
+        text: 'Exporting your edit…',
+      );
+    } catch (_) {
+      // No foreground service (e.g. the parked iOS build): the
+      // job continues in-process, foreground rules apply.
+    }
+    if (mounted) setState(() {});
+    return record;
+  }
+
+  /// Finalizes a job record and posts the completion
+  /// notification through the foreground service. Runs from the
+  /// export's finally block, mounted or not.
+  Future<void> _finishExportJob(
+    JobRecord record, {
+    required bool success,
+    String? outputPath,
+    String? error,
+  }) async {
+    record.status = success ? 'done' : 'failed';
+    record.progress = success ? 1.0 : record.progress;
+    record.outputPath = outputPath;
+    record.error = error;
+    record.finishedAtMs = DateTime.now().millisecondsSinceEpoch;
+    await _saveJobs();
+    try {
+      await MobileVideoJobs.finish(
+        success: success,
+        text: success
+            ? record.title
+            : (error ?? 'The export failed.'),
+      );
+    } catch (_) {
+      // The record already carries the outcome.
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// This project's job records, newest first.
+  List<JobRecord> get _projectJobs {
+    final List<JobRecord> mine = <JobRecord>[
+      for (final JobRecord j in _jobs)
+        if (j.projectId == widget.project.id) j,
+    ]..sort((JobRecord a, JobRecord b) =>
+        b.createdAtMs.compareTo(a.createdAtMs));
+    return mine;
+  }
+
+  Future<void> _clearFinishedJobs() async {
+    _jobs = <JobRecord>[
+      for (final JobRecord j in _jobs)
+        if (j.projectId != widget.project.id || !j.isFinished) j,
+    ];
+    await _saveJobs();
+    if (mounted) setState(() {});
+  }
+
+  Widget _buildJobsCard() {
+    final List<JobRecord> jobs = _projectJobs;
+    return _aiCardShell(
+      title: 'Background Jobs',
+      icon: Icons.work_outline,
+      children: <Widget>[
+        const Text(
+          'A background job applies nothing new — it is the '
+          'export, kept running by an Android foreground service '
+          'while you use other apps or lock the phone. Closing '
+          'this project stops it. When it finishes, Vydra posts '
+          '"Your edit is ready" — that notification only appears '
+          'if you have allowed Vydra notifications in system '
+          'settings; this list always shows the truth.',
+          style: TextStyle(
+              fontSize: 12, color: VydraColors.textSecondary),
+        ),
+        const SizedBox(height: 10),
+        if (jobs.isEmpty)
+          const Text(
+            'No background jobs yet. Start one from AI Edit '
+            'Session ("Apply + export in background"), Match This '
+            'Edit ("Build + run in background"), or the Export '
+            'tab ("Export in background").',
+            style: TextStyle(
+                fontSize: 12, color: VydraColors.textTertiary),
+          ),
+        for (final JobRecord job in jobs)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(
+                  switch (job.status) {
+                    'done' => Icons.check_circle_outline,
+                    'failed' => Icons.error_outline,
+                    'interrupted' => Icons.pause_circle_outline,
+                    _ => Icons.hourglass_top_outlined,
+                  },
+                  size: 16,
+                  color: job.status == 'failed'
+                      ? VydraColors.error
+                      : VydraColors.silver,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        job.title,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: VydraColors.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        switch (job.status) {
+                          'running' =>
+                            'Running — ${(job.progress * 100).round()}%',
+                          'done' =>
+                            'Done${job.outputPath != null ? ' — ${job.outputPath!.split('/').last}' : ''}',
+                          'failed' =>
+                            'Failed — ${job.error ?? 'unknown error'}',
+                          _ =>
+                            'Interrupted — the app closed before it finished',
+                        },
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: VydraColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (jobs.any((JobRecord j) => j.isFinished)) ...<Widget>[
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: _clearFinishedJobs,
+              child: const Text('Clear finished'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// The Export tab's background-export card, under the main
+  /// export card.
+  Widget _buildBackgroundExportCard() {
+    if (widget.project.isPhoto ||
+        widget.project.sourceVideoPath == null) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        gradient: VydraColors.surfaceSheen,
+        borderRadius: BorderRadius.circular(VydraRadii.card),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Row(
+            children: <Widget>[
+              Icon(Icons.run_circle_outlined,
+                  size: 16, color: VydraColors.silver),
+              SizedBox(width: 8),
+              Text(
+                'Export in background',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'The same export, run as a background job: switch '
+            'apps or lock the phone and it keeps going, with a '
+            '"Your edit is ready" notification when it lands. '
+            'Closing this project stops it.',
+            style: TextStyle(
+                fontSize: 12, color: VydraColors.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _exporting
+                  ? null
+                  : () => _exportTrimmed(asJob: true),
+              icon: const Icon(Icons.run_circle_outlined, size: 16),
+              label: const Text('Export in background'),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -6075,6 +6466,8 @@ class _EditorScreenState extends State<EditorScreen> {
     switch (_aiPanel) {
       case 'match':
         return _buildMatchCard();
+      case 'jobs':
+        return _buildJobsCard();
       case 'session':
       default:
         return _buildSessionCard();
@@ -6224,6 +6617,15 @@ class _EditorScreenState extends State<EditorScreen> {
                 onPressed: _planBusy ? null : _applyPlan,
                 icon: const Icon(Icons.playlist_add_check, size: 16),
                 label: const Text('Apply plan'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _planBusy ? null : _applyPlanInBackground,
+                icon: const Icon(Icons.run_circle_outlined, size: 16),
+                label: const Text('Apply + export in background'),
               ),
             ),
           ],
@@ -12622,6 +13024,13 @@ class _EditorScreenState extends State<EditorScreen> {
         _toolTile(tools[3]),
         const SizedBox(width: 6),
         _toolTile(tools[4]),
+        const SizedBox(width: 6),
+        _DockTile(
+          icon: Icons.work_outline,
+          label: 'Background Jobs',
+          selected: _aiPanel == 'jobs',
+          onTap: () => _toggleAiPanel('jobs'),
+        ),
       ];
     }
     return <Widget>[

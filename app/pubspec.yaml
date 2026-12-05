@@ -1,7 +1,7 @@
 name: vydra
 description: "Vydra — a mobile video editor. Edit by hand, or let your own AI drive the edit."
 publish_to: 'none'
-version: 0.8.1+10
+version: 0.8.2+11
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
