@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -2406,6 +2407,11 @@ class _EditorScreenState extends State<EditorScreen> {
   Timer? _scopesTimer;
   bool _scopesBusy = false;
 
+  /// Whether the current scopes payload was read from the
+  /// graded frame (post-grade) rather than the raw frame —
+  /// the panel labels the reading with it (audit F9).
+  bool _scopesGraded = false;
+
   /// The Motion Blur panel's shutter amount (0..100): how wide
   /// a window of neighbouring frames the pre-render blends.
   int _motionShutter = 50;
@@ -2704,8 +2710,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Display label of the extra audio track at [track] (A2, A3, …).
   String _audioTrackLabel(int track) => 'A${track + 2}';
 
-  /// The shortest part a split may create, in milliseconds.
-  static const int _minSegmentMs = 250;
+  /// The shortest part a split may create, in milliseconds —
+  /// 200, the long-stated spec (audit F6: the code had drifted
+  /// to 250).
+  static const int _minSegmentMs = 200;
 
   /// Export state for the Export tab's card.
   bool _exporting = false;
@@ -3756,9 +3764,9 @@ class _EditorScreenState extends State<EditorScreen> {
                 if (_aTracks.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 8),
                   const Text(
-                    'Audio tracks take a video file — its audio '
-                    'track is what plays; audio files cannot be '
-                    'picked yet.',
+                    'Audio tracks accept an audio file, or a '
+                    'video file — for a video, its sound is what '
+                    'plays.',
                     style: TextStyle(
                       fontSize: 12,
                       color: VydraColors.textTertiary,
@@ -3828,27 +3836,108 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  /// Adds a picked video to one extra track at the playhead: an
+  /// Asks where an A-track entry's sound comes from: an audio
+  /// file (true), a video file whose sound plays (false), or
+  /// nothing (null — the sheet was dismissed).
+  Future<bool?> _pickAudioSourceKind() {
+    return showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: VydraColors.surfaceRaised,
+      shape: const RoundedRectangleBorder(
+        borderRadius:
+            BorderRadius.vertical(top: Radius.circular(VydraRadii.sheet)),
+      ),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: VydraColors.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Add audio',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _SettingsRow(
+                  icon: Icons.audiotrack,
+                  label: 'Audio file',
+                  onTap: () => Navigator.of(sheetContext).pop(true),
+                ),
+                _SettingsRow(
+                  icon: Icons.movie_outlined,
+                  label: 'Video file (use its sound)',
+                  onTap: () => Navigator.of(sheetContext).pop(false),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Adds a picked file to one extra track at the playhead: an
   /// overlay clip on video track [track] (shown as
   /// picture-in-picture while the playhead is inside its window)
   /// or an audio clip on audio track [track] (the file's audio
   /// plays under the edit). The clip starts at the playhead's
   /// edit position and runs for its full source duration.
+  ///
+  /// Audio tracks take either kind of source (audit F1): an
+  /// audio file picked directly, or a video file whose sound
+  /// plays — the chooser asks which. The native side treats
+  /// both the same (an A-track item is built with its video
+  /// removed), and the probe reads an audio file's duration
+  /// the same way the Audio Editor's import does.
   Future<void> _addOverlayClip({
     required bool video,
     required int track,
   }) async {
     if (_importing) return;
+    bool audioFile = false;
+    if (!video) {
+      final bool? pickedAudio = await _pickAudioSourceKind();
+      if (pickedAudio == null || !mounted) return;
+      audioFile = pickedAudio;
+    }
     setState(() {
       _importing = true;
     });
     try {
-      final XFile? picked = await _picker.pickVideo(
-        source: ImageSource.gallery,
-      );
-      if (picked == null) return;
+      final String? pickedPath;
+      if (audioFile) {
+        final FilePickerResult? result = await FilePicker.platform
+            .pickFiles(type: FileType.audio);
+        pickedPath =
+            result == null || result.files.isEmpty
+                ? null
+                : result.files.single.path;
+      } else {
+        final XFile? picked = await _picker.pickVideo(
+          source: ImageSource.gallery,
+        );
+        pickedPath = picked?.path;
+      }
+      if (pickedPath == null) return;
       // Copy first, then probe the copy (see _copyIntoMediaDir).
-      final String storedPath = await _copyIntoMediaDir(picked.path);
+      final String storedPath = await _copyIntoMediaDir(pickedPath);
       final ({int durationMs, Size size})? probe =
           await _probeFile(storedPath);
       if (probe == null || probe.durationMs <= 0) {
@@ -5455,6 +5544,14 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Computes the scopes payload for the playhead frame through
   /// the native analysis call. Results that land after the
   /// playhead moved on are discarded by key, like the still's.
+  ///
+  /// The scopes read the frame the way the export will show
+  /// it (audit F9): while a grade applies at the playhead, the
+  /// still is first run through the same LUT + spatial pass
+  /// the graded-still preview uses, and the scopes analyse
+  /// THAT — a post-grade reading. With no grade active they
+  /// read the raw frame. [_scopesGraded] records which, and
+  /// the panel labels it.
   Future<void> _refreshScopes() async {
     if (!mounted || _tab != 1 || _colorPanel != 'scopes' || _scopesBusy) {
       return;
@@ -5469,14 +5566,33 @@ class _EditorScreenState extends State<EditorScreen> {
     try {
       final String? sourcePath = await _currentStillSourcePath();
       if (!mounted || sourcePath == null) return;
-      final String key = '${sourcePath.hashCode}|$sourcePath';
+      final String? gradeKey = _gradedStillKeyFor(sourcePath);
+      final String key = '$sourcePath|${gradeKey ?? 'raw'}';
       if (key == _scopesKey) return;
+      String analyzePath = sourcePath;
+      bool graded = false;
+      if (_stillNeeded && gradeKey != null) {
+        final List<String?> gradedStills =
+            await MobileVideoGrade.applyLutToImages(
+          imagePaths: <String>[sourcePath],
+          lutCube: _previewLut(),
+          lutSize: kGradeLutSize,
+          spatial: _previewSpatial,
+        );
+        final String? gradedPath =
+            gradedStills.isEmpty ? null : gradedStills.first;
+        if (gradedPath != null) {
+          analyzePath = gradedPath;
+          graded = true;
+        }
+      }
       final ScopesData? data =
-          await MobileVideoGrade.analyzeScopes(sourcePath);
+          await MobileVideoGrade.analyzeScopes(analyzePath);
       if (!mounted) return;
       setState(() {
         _scopes = data;
         _scopesKey = key;
+        _scopesGraded = graded;
       });
     } on PlatformException {
       // No scopes pipeline on this build (iOS): the panel says
@@ -6646,6 +6762,39 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
+  /// Publishes the finished video export into the device
+  /// Movies library (audit F2) — the same publisher call the
+  /// photo export's "Save to gallery" makes; the native side
+  /// routes video files to MediaStore Movies.
+  Future<void> _saveExportToGallery() async {
+    final String? path = _exportedPath;
+    if (path == null) return;
+    try {
+      await MobileVideoPublisher().publishToGallery(path);
+      if (mounted) {
+        _showSnack(context, 'Saved to your gallery');
+      }
+    } catch (e) {
+      if (mounted) {
+        _showSnack(context, 'Gallery save failed: $e');
+      }
+    }
+  }
+
+  /// Opens the platform share sheet for the finished video
+  /// export (audit F2), like the photo export's Share button.
+  Future<void> _shareExport() async {
+    final String? path = _exportedPath;
+    if (path == null) return;
+    try {
+      await MobileVideoPublisher().shareFile(path);
+    } catch (e) {
+      if (mounted) {
+        _showSnack(context, 'Share failed: $e');
+      }
+    }
+  }
+
   String get _importStateLabel {
     if (widget.project.isPhoto) {
       if (_videoMissing) return 'Photo file not found';
@@ -7510,7 +7659,6 @@ class _EditorScreenState extends State<EditorScreen> {
   String? _blendAKey;
   String? _blendBKey;
   int _blendBeats = 8;
-  bool _blendTempoMatch = false;
 
   void _toggleAudioPanel(String panel) {
     if (_clips.isEmpty && _aTracks.every((List<OverlayClip> t) => t.isEmpty)) {
@@ -8338,6 +8486,27 @@ class _EditorScreenState extends State<EditorScreen> {
           context, 'Wait for the current render or export to finish');
       return false;
     }
+    // Vydra Pass gate — feature level (audit F4): AI Edit
+    // Session and Match This Edit are themselves two of the
+    // five Pass features, and every apply path for both panels
+    // funnels through this method (the session panel's Apply
+    // buttons; the Match background route; a Match pattern
+    // otherwise lands in this same panel). So applying ANY
+    // plan here needs a live Pass or an open trial window —
+    // the same derivation the step gate below uses. Checking a
+    // plan stays free, as does everything else in the app;
+    // only the apply is gated, and a refusal changes nothing.
+    final PremiumController pc = PremiumController.instance;
+    if (pc.loaded && !pc.featuresOpenNow()) {
+      setState(() {
+        _planNote = 'AI Edit Session and Match This Edit are '
+            'Vydra Pass features and your trial has ended — '
+            'unlock Pass to apply plans. Nothing was changed.';
+      });
+      _showSnack(context, 'Applying plans needs Vydra Pass');
+      openPremiumScreen(context);
+      return false;
+    }
     // Vydra Pass gate (M5, the door's own route): a plan
     // carrying Pass steps (volume envelope, beat pump, DJ
     // blend) applies only while a Pass is live or the trial
@@ -8346,8 +8515,9 @@ class _EditorScreenState extends State<EditorScreen> {
     // then trial route), independently of the audio panels'
     // gate. A locked plan is refused whole, like any invalid
     // plan — never half-applied. Clearing steps are free, as
-    // everywhere in the door.
-    final PremiumController pc = PremiumController.instance;
+    // everywhere in the door. (With the feature gate above this
+    // can only fire if the two derivations ever disagree — the
+    // shield's scattered-gates design keeps both.)
     if (pc.loaded &&
         check.outcomes.any((PlanStepOutcome o) => o.premium) &&
         !pc.featuresOpenNow()) {
@@ -9215,6 +9385,34 @@ class _EditorScreenState extends State<EditorScreen> {
     _showSnack(context, 'Project thumbnail set');
   }
 
+  /// Saves one scored candidate frame as an image in its own
+  /// right (audit F3): into the device gallery, through the
+  /// same publisher the photo export uses.
+  Future<void> _saveThumbnailToGallery(String path) async {
+    try {
+      await MobileVideoPublisher().publishToGallery(path);
+      if (mounted) {
+        _showSnack(context, 'Saved to your gallery');
+      }
+    } catch (e) {
+      if (mounted) {
+        _showSnack(context, 'Gallery save failed: $e');
+      }
+    }
+  }
+
+  /// Shares one scored candidate frame as an image (audit F3),
+  /// through the same share route as the other image exports.
+  Future<void> _shareThumbnail(String path) async {
+    try {
+      await MobileVideoPublisher().shareFile(path);
+    } catch (e) {
+      if (mounted) {
+        _showSnack(context, 'Share failed: $e');
+      }
+    }
+  }
+
   Future<void> _clearThumbnail() async {
     if (widget.project.thumbnailPath == null) return;
     _pushHistory();
@@ -9236,7 +9434,8 @@ class _EditorScreenState extends State<EditorScreen> {
           'for sharpness and exposure, with a light composition '
           'heuristic — no face detection, and no promise: these '
           'are heuristic picks. Tap one to make it the project '
-          'thumbnail.',
+          'thumbnail, or use the buttons under a frame to save '
+          'it to your gallery or share it as an image.',
           style: TextStyle(
               fontSize: 12, color: VydraColors.textSecondary),
         ),
@@ -9294,6 +9493,42 @@ class _EditorScreenState extends State<EditorScreen> {
                             style: const TextStyle(
                               fontSize: 11,
                               color: VydraColors.textSecondary,
+                            ),
+                          ),
+                          SizedBox(
+                            width: 104,
+                            child: Row(
+                              mainAxisAlignment:
+                                  MainAxisAlignment.spaceBetween,
+                              children: <Widget>[
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.photo_library_outlined,
+                                    size: 17,
+                                  ),
+                                  tooltip: 'Save to gallery',
+                                  visualDensity:
+                                      VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(),
+                                  onPressed: () =>
+                                      _saveThumbnailToGallery(
+                                          c.score.path!),
+                                ),
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.share_outlined,
+                                    size: 17,
+                                  ),
+                                  tooltip: 'Share image',
+                                  visualDensity:
+                                      VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(),
+                                  onPressed: () =>
+                                      _shareThumbnail(c.score.path!),
+                                ),
+                              ],
                             ),
                           ),
                         ],
@@ -10397,8 +10632,9 @@ class _EditorScreenState extends State<EditorScreen> {
           'Honest limits: plans cannot set a per-clip fit or '
           'look, add transitions (Vydra joins clips with straight '
           'cuts), or store a DJ blend — those steps are refused '
-          'at check time, with the reason shown. Pass steps are '
-          'badged, never blocked.',
+          'at check time, with the reason shown. AI Edit Session '
+          'is a Vydra Pass feature: checking a plan is free, and '
+          'applying one needs Pass once your trial has ended.',
           style:
               TextStyle(fontSize: 11, color: VydraColors.textTertiary),
         ),
@@ -10865,7 +11101,10 @@ class _EditorScreenState extends State<EditorScreen> {
         sourceA: a.entry.sourcePath,
         sourceB: b.entry.sourcePath,
         beats: _blendBeats,
-        tempoMatch: _blendTempoMatch,
+        // No tempo match is requested (audit F11): the native
+        // pass does not stretch tempo, and the panel no longer
+        // offers a switch pretending otherwise.
+        tempoMatch: false,
         aVolume: a.entry.audio.volume,
         bVolume: b.entry.audio.volume,
         operationId: 'blend-${DateTime.now().microsecondsSinceEpoch}',
@@ -11893,20 +12132,10 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
           ],
         ),
-        Row(
-          children: <Widget>[
-            const Expanded(
-              child: Text(
-                'Tempo match (requested; see the honest note below)',
-                style: TextStyle(fontSize: 12, color: VydraColors.textSecondary),
-              ),
-            ),
-            Switch(
-              value: _blendTempoMatch,
-              onChanged: (bool v) => setState(() => _blendTempoMatch = v),
-            ),
-          ],
-        ),
+        // No "Tempo match" switch (audit F11): the native pass
+        // never stretches tempo, so the switch only ever
+        // requested something that could not happen — a labelled
+        // no-op. The honest note below carries the truth alone.
         ElevatedButton(
           onPressed: _audioBusy ? null : _runDjBlend,
           child: const Text('Blend'),
@@ -15446,9 +15675,12 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The Color Scopes panel: waveform + RGB parade of the
-  /// playhead frame, painted from the native scopes payload.
-  /// Refreshes on scrub (throttled, like the graded still).
+  /// The Color Scopes panel: waveform, RGB parade and
+  /// histogram of the playhead frame, painted from the native
+  /// scopes payload. While a grade applies, the payload is
+  /// read from the graded frame (see _refreshScopes) and the
+  /// panel says so. Refreshes on scrub (throttled, like the
+  /// graded still).
   Widget _buildScopesCard() {
     return _colorPanelCard(
       icon: Icons.show_chart,
@@ -15535,14 +15767,36 @@ class _EditorScreenState extends State<EditorScreen> {
               painter: _ScopesPainter(_scopes!, parade: true),
             ),
           ),
+          const SizedBox(height: 8),
+          const Text(
+            'Histogram',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          SizedBox(
+            height: 84,
+            width: double.infinity,
+            child: CustomPaint(
+              painter: _HistogramPainter(_scopes!),
+            ),
+          ),
           const SizedBox(height: 6),
           Row(
             children: <Widget>[
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'The frame at the playhead, before the grade. '
-                  'Scrub to refresh.',
-                  style: TextStyle(
+                  _scopesGraded
+                      ? 'The frame at the playhead, after the '
+                          'grade — as the export will show it. '
+                          'Scrub to refresh.'
+                      : 'The frame at the playhead, before the '
+                          'grade (no grade is applied). Scrub to '
+                          'refresh.',
+                  style: const TextStyle(
                     fontSize: 11,
                     color: VydraColors.textTertiary,
                   ),
@@ -19374,7 +19628,9 @@ class _EditorScreenState extends State<EditorScreen> {
         _DockTile(
           icon: tools[4].icon,
           label: tools[4].name,
-          premium: true,
+          // Best Thumbnail is Free — it wore a Pass badge it
+          // should not have (audit F3); it is not one of the
+          // five gated features.
           selected: _aiPanel == 'thumb',
           onTap: () => _toggleAiPanel('thumb'),
         ),
@@ -22546,6 +22802,8 @@ class _EditorScreenState extends State<EditorScreen> {
       previewingExport: _previewingExport,
       onExport: _exportTrimmed,
       onTogglePreview: _toggleExportPreview,
+      onSaveToGallery: _saveExportToGallery,
+      onShare: _shareExport,
     );
   }
 
@@ -24492,6 +24750,96 @@ class _ScopesPainter extends CustomPainter {
       oldDelegate.data != data || oldDelegate.parade != parade;
 }
 
+/// The classic 1-D histogram for the Color Scopes panel
+/// (audit F9: the native payload's per-column histograms were
+/// computed but only ever painted as waveform/parade). The
+/// per-column grids are summed across columns into one
+/// distribution per channel: luma as a silver area, then R, G
+/// and B as translucent areas in their own colours, each
+/// series normalised to its own peak.
+class _HistogramPainter extends CustomPainter {
+  const _HistogramPainter(this.data);
+
+  final ScopesData data;
+
+  List<double> _summed(List<int> grid, int bins) {
+    final List<double> out = List<double>.filled(bins, 0);
+    if (bins <= 0 || data.columns <= 0) return out;
+    for (int c = 0; c < data.columns; c++) {
+      for (int b = 0; b < bins; b++) {
+        final int i = c * bins + b;
+        if (i < grid.length) out[b] += grid[i];
+      }
+    }
+    double peak = 0;
+    for (final double v in out) {
+      if (v > peak) peak = v;
+    }
+    if (peak > 0) {
+      for (int b = 0; b < bins; b++) {
+        out[b] /= peak;
+      }
+    }
+    return out;
+  }
+
+  void _area(Canvas canvas, Size size, List<double> series, Color color) {
+    if (series.isEmpty) return;
+    final Path path = Path()
+      ..moveTo(0, size.height);
+    for (int b = 0; b < series.length; b++) {
+      final double x = (b + 0.5) / series.length * size.width;
+      final double y = size.height * (1 - series[b]);
+      path.lineTo(x, y);
+    }
+    path
+      ..lineTo(size.width, size.height)
+      ..close();
+    canvas.drawPath(path, Paint()..color = color);
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Paint bg = Paint()..color = const Color(0xFF0A0C0E);
+    canvas.drawRect(Offset.zero & size, bg);
+    final Paint graticule = Paint()
+      ..color = const Color(0x2EFFFFFF)
+      ..strokeWidth = 1;
+    for (final double f in <double>[0.25, 0.5, 0.75]) {
+      final double y = size.height * f;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), graticule);
+    }
+    _area(
+      canvas,
+      size,
+      _summed(data.lumaHist, data.lumaBins),
+      const Color(0x59E8E8E8),
+    );
+    _area(
+      canvas,
+      size,
+      _summed(data.rHist, data.channelBins),
+      const Color(0x66FF5252),
+    );
+    _area(
+      canvas,
+      size,
+      _summed(data.gHist, data.channelBins),
+      const Color(0x6669F0AE),
+    );
+    _area(
+      canvas,
+      size,
+      _summed(data.bHist, data.channelBins),
+      const Color(0x66448AFF),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_HistogramPainter oldDelegate) =>
+      oldDelegate.data != data;
+}
+
 /// Draws the mask-blur region over the stage: the area outside
 /// the region dimmed, the region outlined in silver — an oval
 /// or a rectangle, matching the region's shape.
@@ -25473,6 +25821,8 @@ class _ExportCard extends StatelessWidget {
     required this.previewingExport,
     required this.onExport,
     required this.onTogglePreview,
+    required this.onSaveToGallery,
+    required this.onShare,
     this.extraNote,
     this.gradeNote,
     this.audioNote,
@@ -25510,6 +25860,13 @@ class _ExportCard extends StatelessWidget {
   final bool previewingExport;
   final VoidCallback onExport;
   final VoidCallback onTogglePreview;
+
+  /// The finished export's way out of the app (audit F2):
+  /// publish the MP4 into the device Movies library, and open
+  /// the platform share sheet for it — the same ending the
+  /// photo and audio exports already had.
+  final VoidCallback onSaveToGallery;
+  final VoidCallback onShare;
 
   @override
   Widget build(BuildContext context) {
@@ -25765,6 +26122,27 @@ class _ExportCard extends StatelessWidget {
               label: Text(
                 previewingExport ? 'Back to source' : 'Play export',
               ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: GlassButton.icon(
+                    onPressed: onSaveToGallery,
+                    icon: const Icon(Icons.video_library_outlined,
+                        size: 16),
+                    label: const Text('Save to gallery'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: GlassButton.icon(
+                    onPressed: onShare,
+                    icon: const Icon(Icons.share_outlined, size: 16),
+                    label: const Text('Share'),
+                  ),
+                ),
+              ],
             ),
           ],
         ],

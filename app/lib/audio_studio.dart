@@ -1314,6 +1314,11 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             base.copyWith(
               sourceStartMs: base.sourceStartMs + shift,
               startMs: math.max(0, base.startMs + shift),
+              // A span change invalidates the FX render, exactly
+              // like the slider trims and split (audit F8): the
+              // render was baked from the old span, and a mixdown
+              // must never read it for the new one.
+              clearFxRender: true,
             ),
           );
         case 'trimR':
@@ -1325,7 +1330,10 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               dMs.clamp(-(base.spanMs - 250), math.max(0, maxShift));
           _updateClip(
             fromTrackId,
-            base.copyWith(sourceEndMs: base.sourceEndMs + shift),
+            base.copyWith(
+              sourceEndMs: base.sourceEndMs + shift,
+              clearFxRender: true,
+            ),
           );
         default: // move (same track; cross-track moves use
           // the panel's track buttons — a drag that re-parents

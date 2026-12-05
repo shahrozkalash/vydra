@@ -40,7 +40,13 @@ library;
 import 'project.dart';
 
 /// Door actions that are Vydra Pass features (editor_session.
-/// PREMIUM_ACTIONS): badged in the preview, never blocked.
+/// PREMIUM_ACTIONS): badged in the preview, and at apply time
+/// a plan carrying them is refused whole when no Pass is live
+/// and the trial has ended (the editor's _applyPlan gate) —
+/// on top of the feature-level gate on the AI Edit Session /
+/// Match This Edit panels themselves. (An earlier version of
+/// this comment claimed "never blocked"; that stopped being
+/// true in M5.)
 const Set<String> kPremiumPlanActions = <String>{
   'set_volume_envelope',
   'set_beat_pump',
