@@ -80,6 +80,36 @@ class MobileVideoPublisher {
     }
   }
 
+  static void Function()? _planLinkHandler;
+  static void Function(Map<dynamic, dynamic>)? _purchaseHandler;
+
+  /// The channel carries exactly one method-call handler, so
+  /// native→Dart nudges share a single dispatcher: `onPlanLink`
+  /// (Simple Door) and `onPassPurchase` (Vydra Pass billing,
+  /// M5) both arrive here and route to their registered slots.
+  static void _installDispatcher() {
+    _methods.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'onPlanLink') {
+        _planLinkHandler?.call();
+      } else if (call.method == 'onPassPurchase') {
+        final void Function(Map<dynamic, dynamic>)? h = _purchaseHandler;
+        final dynamic args = call.arguments;
+        if (h != null && args is Map) {
+          h(args);
+        }
+      }
+      return null;
+    });
+  }
+
+  static void _syncDispatcher() {
+    if (_planLinkHandler == null && _purchaseHandler == null) {
+      _methods.setMethodCallHandler(null);
+    } else {
+      _installDispatcher();
+    }
+  }
+
   /// Registers [handler] to be nudged when a `vydra://plan` link
   /// arrives while the app is running (Android onNewIntent). The
   /// handler should call [takePendingPlanLink] to consume the
@@ -88,13 +118,17 @@ class MobileVideoPublisher {
   /// stays pending until some editor takes it. Pass null to
   /// unregister.
   void setPlanLinkHandler(void Function()? handler) {
-    if (handler == null) {
-      _methods.setMethodCallHandler(null);
-      return;
-    }
-    _methods.setMethodCallHandler((MethodCall call) async {
-      if (call.method == 'onPlanLink') handler();
-      return null;
-    });
+    _planLinkHandler = handler;
+    _syncDispatcher();
+  }
+
+  /// Registers the Vydra Pass purchase listener: the native
+  /// billing layer calls `onPassPurchase` with the store-signed
+  /// purchase data whenever a purchase completes or is
+  /// restored. Pass null to unregister.
+  static void setPurchaseHandler(
+      void Function(Map<dynamic, dynamic>)? handler) {
+    _purchaseHandler = handler;
+    _syncDispatcher();
   }
 }

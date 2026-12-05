@@ -15,6 +15,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:mobile_video_pro/mobile_video_pro.dart';
 
 import 'premium.dart';
 import 'theme.dart';
@@ -83,31 +84,54 @@ class _PremiumBodyState extends State<PremiumBody> {
     super.dispose();
   }
 
-  void _buyTapped(PassPlanOption plan) {
-    // Store billing is wired through Google Play; on a build
-    // that did not come from the Play Store the billing layer
-    // reports unavailable, and this is the plain-words version
-    // of that state. The billing phase replaces this handler's
-    // body with the real purchase flow, which falls back to
-    // this same message whenever the store cannot sell yet.
+  void _snack(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Pass purchases open when Vydra reaches the Play Store. '
-          'Your trial and projects are unaffected.',
-        ),
-      ),
+      SnackBar(content: Text(message)),
     );
   }
 
-  void _restoreTapped() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Purchases are restored from your Play Store account '
-          'once Vydra is on the Play Store.',
-        ),
-      ),
+  /// The store note every unavailable-billing path lands on:
+  /// plain words, no cryptic error, nothing pretended.
+  static const String _storeNote =
+      'Pass purchases open when Vydra reaches the Play Store. '
+      'Your trial and projects are unaffected.';
+
+  Future<void> _buyTapped(PassPlanOption plan) async {
+    // The real Play Billing flow (M5-3): if the store can
+    // sell, the Play sheet opens and the entitlement arrives
+    // through the controller's purchase listener, from
+    // store-signed data. If it cannot (this build did not
+    // come from the Play Store — there is no listing yet),
+    // the plain store note is the whole answer.
+    final BillingAvailability availability =
+        await PassBilling.instance.status();
+    if (!mounted) return;
+    if (!availability.available) {
+      _snack(_storeNote);
+      return;
+    }
+    final String? error = await PassBilling.instance.buy(
+      plan.productId,
+      isSub: plan.isSubscription,
+    );
+    if (!mounted) return;
+    if (error != null) _snack(error);
+  }
+
+  Future<void> _restoreTapped() async {
+    final List<BillingPurchaseData>? restored =
+        await PassBilling.instance.restore();
+    if (!mounted) return;
+    if (restored == null) {
+      _snack(_storeNote);
+      return;
+    }
+    await PremiumController.instance.refreshFromStore();
+    if (!mounted) return;
+    _snack(
+      restored.isEmpty
+          ? 'No Pass purchase found on this Play account.'
+          : 'Your Pass is restored.',
     );
   }
 

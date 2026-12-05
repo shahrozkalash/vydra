@@ -46,4 +46,8 @@ dependencies {
     // This is the plugin's only ML dependency, isolated to that
     // one pass.
     implementation "com.microsoft.onnxruntime:onnxruntime-android:1.20.0"
+    // Google Play Billing (M5): Vydra Pass purchases. The
+    // client talks to Play only; entitlement is granted from
+    // the store-signed purchase data it returns.
+    implementation "com.android.billingclient:billing:7.1.1"
 }

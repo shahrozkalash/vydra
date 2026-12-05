@@ -1,5 +1,6 @@
 package dev.mobilevideopro.mobile_video_pro
 
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -94,6 +95,28 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
      *  not being ready (cold start, no editor open yet). */
     private var pendingPlanLink: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** Vydra Pass billing (M5): the current Activity (the Play
+     *  purchase sheet needs one) and the lazily built billing
+     *  manager. */
+    private var activity: Activity? = null
+    private var billingManager: BillingManager? = null
+
+    private fun billing(): BillingManager {
+        var m = billingManager
+        if (m == null) {
+            m = BillingManager(appContext, { activity }) { purchase ->
+                try {
+                    methods.invokeMethod("onPassPurchase", purchase)
+                } catch (ignored: Exception) {
+                    // Dart not ready: the purchase stays owned
+                    // in Play and a later restore re-reads it.
+                }
+            }
+            billingManager = m
+        }
+        return m
+    }
 
     private class ExportJob(
         val id: String,
@@ -431,6 +454,18 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 result.success(null)
             }
             "deviceFingerprint" -> result.success(deviceFingerprint())
+            "billingStatus" -> billing().status(result)
+            "billingProducts" -> billing().products(
+                call.argument<List<String>>("subIds") ?: emptyList(),
+                call.argument<String>("lifetimeId"),
+                result
+            )
+            "billingBuy" -> billing().buy(
+                call.argument<String>("productId"),
+                call.argument<Boolean>("isSub") ?: false,
+                result
+            )
+            "billingRestore" -> billing().restore(result)
             "takePendingPlanLink" -> {
                 val link = pendingPlanLink
                 pendingPlanLink = null
@@ -452,6 +487,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
     // ------------------------------------------------------------------
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        activity = binding.activity
         capturePlanLink(binding.activity.intent)
         binding.addOnNewIntentListener { intent ->
             if (capturePlanLink(intent)) {
@@ -466,7 +502,9 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }
     }
 
-    override fun onDetachedFromActivity() {}
+    override fun onDetachedFromActivity() {
+        activity = null
+    }
     override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
         onAttachedToActivity(binding)
     }

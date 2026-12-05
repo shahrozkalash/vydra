@@ -50,6 +50,11 @@ class PassProducts {
   static const List<String> all = <String>[monthly, yearly, lifetime];
 }
 
+/// The entitlement kind a Pass product grants: subscriptions
+/// renew (and can lapse), the lifetime product is permanent.
+String passKindForProduct(String productId) =>
+    productId == PassProducts.lifetime ? 'lifetime' : 'sub';
+
 /// One Pass plan as display data for the Premium screen. Prices
 /// are NOT hardcoded: the store purchase sheet shows the real
 /// price in the user's currency when billing is live.
@@ -440,6 +445,7 @@ class PremiumController extends ChangeNotifier {
     }
     _loaded = true;
     notifyListeners();
+    _wireBilling();
   }
 
   Future<PremiumState> _readStored() async {
@@ -524,6 +530,59 @@ class PremiumController extends ChangeNotifier {
     _state.storePurchases = purchases;
     await _save();
     notifyListeners();
+  }
+
+  bool _billingWired = false;
+
+  /// Converts store-signed billing data into a state record.
+  StorePurchaseRecord _recordFromBilling(BillingPurchaseData d) {
+    return StorePurchaseRecord(
+      productId: d.productId,
+      kind: passKindForProduct(d.productId),
+      orderId: d.orderId ?? '',
+      purchaseToken: d.purchaseToken,
+      purchasedMs: d.purchaseTimeMs,
+      expiryMs: null,
+      active: true,
+      verifiedMs: _nowMs,
+    );
+  }
+
+  /// Wires the billing layer's purchase listener (once) and
+  /// kicks a silent restore, so a Pass bought on this Play
+  /// account is honoured without the user doing anything.
+  /// Failures are silent by design: on a sideloaded build
+  /// billing is simply unavailable and the stored facts stay
+  /// exactly as they were.
+  void _wireBilling() {
+    if (_billingWired) return;
+    _billingWired = true;
+    PassBilling.instance.setPurchaseListener(_onBillingPurchase);
+    refreshFromStore();
+  }
+
+  Future<void> _onBillingPurchase(BillingPurchaseData data) async {
+    final List<StorePurchaseRecord> next = <StorePurchaseRecord>[
+      for (final StorePurchaseRecord r in _state.storePurchases)
+        if (r.productId != data.productId ||
+            r.purchaseToken != data.purchaseToken)
+          r,
+      _recordFromBilling(data),
+    ];
+    await recordStorePurchases(next);
+  }
+
+  /// Re-reads the purchases the Play account currently owns
+  /// and replaces the stored set with that truth: a
+  /// subscription that lapsed or was refunded stops counting.
+  /// A null restore (billing unavailable) changes nothing.
+  Future<void> refreshFromStore() async {
+    final List<BillingPurchaseData>? restored =
+        await PassBilling.instance.restore();
+    if (restored == null) return;
+    await recordStorePurchases(<StorePurchaseRecord>[
+      for (final BillingPurchaseData d in restored) _recordFromBilling(d),
+    ]);
   }
 
   /// Records a verified card grant (online check, server era)

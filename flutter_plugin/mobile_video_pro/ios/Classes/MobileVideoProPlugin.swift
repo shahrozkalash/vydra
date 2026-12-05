@@ -293,6 +293,17 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
             result(FlutterError(code: "license_not_supported",
                                 message: "Vydra Pass arrives with the iOS build.",
                                 details: nil))
+        case "billingStatus":
+            // Pass purchases arrive with the iOS build (and its
+            // store billing); reporting unavailable keeps the
+            // Premium screen in its honest state.
+            result(["available": false, "code": -1])
+        case "billingProducts":
+            result([])
+        case "billingBuy", "billingRestore":
+            result(FlutterError(code: "billing_not_supported",
+                                message: "Pass purchases arrive with the iOS build.",
+                                details: nil))
         case "takePendingPlanLink":
             // Simple Door deep links arrive with the iOS build;
             // the Dart side treats nil as "no link", never an
