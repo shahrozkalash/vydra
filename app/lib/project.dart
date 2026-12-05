@@ -591,7 +591,7 @@ class EditClip {
     this.muted = false,
     this.preChain = const <PreRenderStep>[],
     this.preChainSignature,
-    this.grade,
+    this.gradeLayers = const <GradeLayer>[],
     this.audio = const AudioSettings(),
     this.audioRenderPath,
     this.audioRenderKind,
@@ -694,12 +694,12 @@ class EditClip {
       muted: json['muted'] as bool? ?? false,
       preChain: chain,
       preChainSignature: chainSignature,
-      // Projects saved before Smart Continuity existed have no
-      // per-clip 'grade' key: no correction for this clip.
-      grade: json['grade'] == null
-          ? null
-          : GradeSettings.fromJson(
-              json['grade'] as Map<String, dynamic>?),
+      // The per-clip grade STACK (R3 fix round): the
+      // 'gradeLayers' list when present; a legacy single
+      // 'grade' (a Smart Continuity correction) migrates to
+      // one layer at full strength; no key at all means no
+      // correction for this clip.
+      gradeLayers: parseGradeLayers(json['gradeLayers'], json['grade']),
       // Projects saved before the Audio tab existed have none of
       // these keys: neutral audio settings, no audio render.
       audio: AudioSettings.fromJson(json),
@@ -767,14 +767,18 @@ class EditClip {
   final List<PreRenderStep> preChain;
   final String? preChainSignature;
 
-  /// This clip's Smart Continuity correction grade (M3 Color &
-  /// Image): a [GradeSettings] computed to match this clip toward
-  /// the timeline's reference clip. Null means no correction.
-  /// In export the clip's LUT is the COMPOSED cube (project grade
-  /// first, then this correction — see grade_lut.dart); in the
-  /// graded-still preview the same composed cube is used for a
-  /// playhead inside this clip.
-  final GradeSettings? grade;
+  /// This clip's grade STACK (R3 fix round): per-clip grade
+  /// layers, empty when the clip carries no correction. Smart
+  /// Continuity writes a single layer here (its computed
+  /// correction); the door's set_grade replaces layer 1. In
+  /// export the clip's LUT is the COMPOSED cube (the project
+  /// stack first, then this clip's layers — see
+  /// grade_lut.dart); the graded-still preview uses the same
+  /// composed cube for a playhead inside this clip.
+  final List<GradeLayer> gradeLayers;
+
+  /// True when this clip's stack can change its picture.
+  bool get hasGradeCorrection => gradeLayersHaveEffect(gradeLayers);
 
   /// This clip's audio settings (Audio tab): static volume,
   /// fades, volume envelope and beat pump — see [AudioSettings].
@@ -1112,7 +1116,7 @@ class EditClip {
     bool? muted,
     List<PreRenderStep>? preChain,
     String? preChainSignature,
-    GradeSettings? grade,
+    List<GradeLayer>? gradeLayers,
     AudioSettings? audio,
     String? audioRenderPath,
     String? audioRenderKind,
@@ -1148,7 +1152,8 @@ class EditClip {
       preChainSignature: clearChain
           ? null
           : (preChainSignature ?? this.preChainSignature),
-      grade: clearGrade ? null : (grade ?? this.grade),
+      gradeLayers:
+          clearGrade ? const <GradeLayer>[] : (gradeLayers ?? this.gradeLayers),
       audio: audio ?? this.audio,
       audioRenderPath: clearAudioRender
           ? null
@@ -1193,9 +1198,13 @@ class EditClip {
         ],
       if (preChain.isNotEmpty && preChainSignature != null)
         'preChainSignature': preChainSignature,
-      // The Smart Continuity correction: written only while set
-      // and non-neutral.
-      if (grade != null && !grade!.isNeutral) 'grade': grade!.toJson(),
+      // The per-clip grade stack: written only while it
+      // carries a correction (the legacy 'grade' key is no
+      // longer written; fromJson still reads it).
+      if (gradeLayers.isNotEmpty && !gradeLayersAreDefault(gradeLayers))
+        'gradeLayers': <Map<String, dynamic>>[
+          for (final GradeLayer l in gradeLayers) l.toJson(),
+        ],
       // The speed curve points: written only while the clip
       // carries a curve (the render lives in the chain above).
       if (speedCurve.isNotEmpty)
@@ -2362,6 +2371,139 @@ const List<String> kCurveChannelNames = <String>[
 /// spatial still pipeline in preview; the two implementations
 /// share one math spec (see NativeMedia.kt's grade shader and
 /// MobileVideoProPlugin.kt's spatial still pass).
+/// One layer in a grade STACK (R3 fix round): a full
+/// [GradeSettings] plus a strength 0..100 and an enabled
+/// flag. A stack applies its layers IN ORDER — layer 1
+/// grades the raw picture, layer 2 grades layer 1's result,
+/// and so on — each blended toward its input by its
+/// strength, composing into ONE transform (see
+/// buildLayeredGradeLut in grade_lut.dart). [name] is a
+/// display label (a Look added as a layer keeps the look's
+/// name); null shows as "Layer n" in the panel.
+class GradeLayer {
+  const GradeLayer({
+    this.settings = const GradeSettings(),
+    this.strength = 100,
+    this.enabled = true,
+    this.name,
+  });
+
+  factory GradeLayer.fromJson(Map<String, dynamic> json) {
+    return GradeLayer(
+      settings: GradeSettings.fromJson(
+        json['g'] as Map<String, dynamic>?,
+      ),
+      strength: ((json['s'] as num?)?.toInt() ?? 100).clamp(0, 100),
+      enabled: json['off'] != true,
+      name: json['n'] as String?,
+    );
+  }
+
+  final GradeSettings settings;
+  final int strength;
+  final bool enabled;
+  final String? name;
+
+  /// True when this layer can change the picture at all.
+  bool get hasEffect =>
+      enabled && strength > 0 && !settings.isNeutral;
+
+  /// The untouched default: neutral settings, full strength, on.
+  bool get isDefault =>
+      settings.isNeutral && strength == 100 && enabled;
+
+  GradeLayer copyWith({
+    GradeSettings? settings,
+    int? strength,
+    bool? enabled,
+    String? name,
+    bool clearName = false,
+  }) {
+    return GradeLayer(
+      settings: settings ?? this.settings,
+      strength: strength ?? this.strength,
+      enabled: enabled ?? this.enabled,
+      name: clearName ? null : (name ?? this.name),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'g': settings.toJson(),
+      if (strength != 100) 's': strength,
+      if (!enabled) 'off': true,
+      if (name != null) 'n': name,
+    };
+  }
+
+  /// This layer's cache identity (see [gradeLayersSignature]).
+  String get signature =>
+      '${settings.signature}@$strength:${enabled ? 1 : 0}';
+}
+
+/// Parses a saved grade stack: the 'gradeLayers' list when
+/// present, else a legacy single 'grade' object becomes one
+/// layer at full strength (the R3 migration), else no layers.
+List<GradeLayer> parseGradeLayers(
+  dynamic layersJson,
+  dynamic legacyGradeJson,
+) {
+  if (layersJson is List) {
+    return <GradeLayer>[
+      for (final dynamic raw in layersJson)
+        if (raw is Map<String, dynamic>) GradeLayer.fromJson(raw),
+    ];
+  }
+  if (legacyGradeJson is Map<String, dynamic>) {
+    return <GradeLayer>[
+      GradeLayer(settings: GradeSettings.fromJson(legacyGradeJson)),
+    ];
+  }
+  return const <GradeLayer>[];
+}
+
+/// True when [layers] is exactly the untouched default stack
+/// (one default layer) — the shape that is not written to JSON.
+bool gradeLayersAreDefault(List<GradeLayer> layers) =>
+    layers.length == 1 && layers.first.isDefault;
+
+/// True when any layer in the stack can change the picture.
+bool gradeLayersHaveEffect(List<GradeLayer> layers) =>
+    layers.any((GradeLayer l) => l.hasEffect);
+
+/// The stack's cache identity, for graded preview stills and
+/// filmstrip thumbnails.
+String gradeLayersSignature(List<GradeLayer> layers) =>
+    layers.map((GradeLayer l) => l.signature).join('>');
+
+/// The merged SPATIAL/geometry settings for a stack. The LUT
+/// composes every layer, but the native spatial pass takes a
+/// single parameter set, so per field the LAST enabled layer
+/// that sets the field wins. Strength does not scale spatial
+/// fields — the pass has no strength knob; the Adjust panel
+/// says so next to the layers list.
+GradeSettings spatialMergeOf(List<GradeLayer> layers) {
+  int pick(int Function(GradeSettings) read) {
+    int v = 0;
+    for (final GradeLayer l in layers) {
+      if (!l.enabled) continue;
+      final int x = read(l.settings);
+      if (x != 0) v = x;
+    }
+    return v;
+  }
+
+  return GradeSettings(
+    vignette: pick((GradeSettings g) => g.vignette),
+    grain: pick((GradeSettings g) => g.grain),
+    clarity: pick((GradeSettings g) => g.clarity),
+    noiseReduction: pick((GradeSettings g) => g.noiseReduction),
+    sharpen: pick((GradeSettings g) => g.sharpen),
+    perspectiveH: pick((GradeSettings g) => g.perspectiveH),
+    perspectiveV: pick((GradeSettings g) => g.perspectiveV),
+  );
+}
+
 class GradeSettings {
   const GradeSettings({
     this.exposure = 0,
@@ -2900,7 +3042,7 @@ class Project {
     this.filmstripColor = false,
     this.texts = const <TextItem>[],
     this.exportPreset = 'source',
-    this.grade = const GradeSettings(),
+    this.gradeLayers = const <GradeLayer>[GradeLayer()],
     this.maskBlur,
     this.normalizeAudio = false,
     this.beatGrid,
@@ -3046,11 +3188,17 @@ class Project {
       // key: they export at the source's own frame ('source').
       // Unknown ids also fall back to 'source' in the editor.
       exportPreset: json['exportPreset'] as String? ?? 'source',
-      // Projects saved before colour grading existed have no
-      // 'grade' key: the neutral grade.
-      grade: GradeSettings.fromJson(
-        json['grade'] as Map<String, dynamic>?,
-      ),
+      // The grade stack: the 'gradeLayers' list when present;
+      // a legacy single 'grade' becomes one layer at full
+      // strength; no key at all (pre-grading projects) means
+      // the default untouched layer.
+      gradeLayers: () {
+        final List<GradeLayer> parsed =
+            parseGradeLayers(json['gradeLayers'], json['grade']);
+        return parsed.isEmpty
+            ? const <GradeLayer>[GradeLayer()]
+            : parsed;
+      }(),
       // Projects saved before mask blur existed have no
       // 'maskBlur' key: no region.
       maskBlur: json['maskBlur'] == null
@@ -3221,12 +3369,16 @@ class Project {
   /// per project.
   String exportPreset;
 
-  /// The colour grade (M3): the point-op parameters render as
-  /// a 3D LUT in export and in the graded-still preview; the
-  /// spatial/geometry parameters render in the native grade
-  /// pass. Written to JSON only while non-neutral, so ungraded
+  /// The colour grade STACK (M3, layered by the R3 fix
+  /// round): an ordered list of [GradeLayer]s composing into
+  /// one 3D LUT in export and in the graded-still preview;
+  /// the spatial/geometry fields merge (last enabled layer
+  /// that sets a field wins — see [spatialMergeOf]) into the
+  /// native grade pass. Never empty in the editor (the
+  /// default is one untouched layer). Written to JSON only
+  /// while the stack differs from that default, so ungraded
   /// projects keep their old shape.
-  GradeSettings grade;
+  List<GradeLayer> gradeLayers;
 
   /// The mask-blur region (M3), or null when none is set.
   /// Rendered by the native grade pass at export and by the
@@ -3303,7 +3455,10 @@ class Project {
       'filmstripColor': filmstripColor,
       'texts': texts.map((TextItem t) => t.toJson()).toList(),
       'exportPreset': exportPreset,
-      if (!grade.isNeutral) 'grade': grade.toJson(),
+      if (!gradeLayersAreDefault(gradeLayers))
+        'gradeLayers': <Map<String, dynamic>>[
+          for (final GradeLayer l in gradeLayers) l.toJson(),
+        ],
       if (maskBlur != null) 'maskBlur': maskBlur!.toJson(),
       if (normalizeAudio) 'normalizeAudio': true,
       if (beatGrid != null) 'beat_grid': beatGrid!.toJson(),

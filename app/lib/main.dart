@@ -2535,11 +2535,48 @@ class _EditorScreenState extends State<EditorScreen> {
   /// id — the text panel edits this one. Null when none.
   String? _selectedTextId;
 
-  /// The project's colour grade, mirrored from the project on
-  /// load and persisted back on every change (M3, Color & Image
-  /// tab). All-neutral means no grade anywhere: no LUT in the
-  /// export, no graded still on the stage.
-  GradeSettings _grade = const GradeSettings();
+  /// The project's colour grade STACK, mirrored from the
+  /// project on load and persisted back on every change (M3,
+  /// layered by the R3 fix round). Never empty: the default is
+  /// one untouched layer, which means no grade anywhere — no
+  /// LUT in the export, no graded still on the stage.
+  List<GradeLayer> _gradeLayers = <GradeLayer>[const GradeLayer()];
+
+  /// Which layer the Adjust sliders, dials, wheels and curves
+  /// edit (the ACTIVE layer). Looks replace this layer when
+  /// tapped, or stack on top via their + button.
+  int _activeGradeLayer = 0;
+
+  /// The ACTIVE layer's settings — the [_grade] every slider
+  /// in the Adjust panel reads. Writing replaces the active
+  /// layer's settings in place (its strength, enabled flag
+  /// and name are kept).
+  GradeSettings get _grade {
+    final int i =
+        _activeGradeLayer.clamp(0, _gradeLayers.length - 1);
+    return _gradeLayers[i].settings;
+  }
+
+  set _grade(GradeSettings next) {
+    final int i =
+        _activeGradeLayer.clamp(0, _gradeLayers.length - 1);
+    _gradeLayers = <GradeLayer>[
+      for (int j = 0; j < _gradeLayers.length; j++)
+        j == i
+            ? _gradeLayers[j].copyWith(settings: next)
+            : _gradeLayers[j],
+    ];
+  }
+
+  /// Replaces the mirrored stack from a project's layers (on
+  /// load and on history restore): the active layer resets to
+  /// the first, like opening the panel fresh.
+  void _syncGradeLayers(List<GradeLayer> layers) {
+    _gradeLayers = layers.isEmpty
+        ? <GradeLayer>[const GradeLayer()]
+        : List<GradeLayer>.of(layers);
+    _activeGradeLayer = 0;
+  }
 
   /// Whether the Adjust panel (the grade sliders) is expanded
   /// above the Color & Image tools dock.
@@ -3047,7 +3084,7 @@ class _EditorScreenState extends State<EditorScreen> {
       // _initClipsFromProject mirrors the grade into the editor:
       // load it here, so a reopened photo project shows its
       // saved grade instead of neutral sliders.
-      _grade = widget.project.grade;
+      _syncGradeLayers(widget.project.gradeLayers);
       _maskBlur = widget.project.maskBlur;
       // Re-sync after healing (layer paths may have moved into
       // the media directory), then migrate: a photo project
@@ -3566,7 +3603,7 @@ class _EditorScreenState extends State<EditorScreen> {
       'youtube' => '16:9',
       _ => '9:16',
     };
-    _grade = widget.project.grade;
+    _syncGradeLayers(widget.project.gradeLayers);
     _maskBlur = widget.project.maskBlur;
     _gradedStillPath = null;
     _gradedStillKey = null;
@@ -5183,10 +5220,10 @@ class _EditorScreenState extends State<EditorScreen> {
     return const Size(1280, 720);
   }
 
-  /// Persists the colour grade on the project.
+  /// Persists the colour grade stack on the project.
   Future<void> _persistGrade() async {
     _pushHistory();
-    widget.project.grade = _grade;
+    widget.project.gradeLayers = List<GradeLayer>.of(_gradeLayers);
     await widget.store.update(widget.project);
   }
 
@@ -5198,9 +5235,10 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// True when anything on the Color tab changes the picture:
-  /// a non-neutral grade (LUT, spatial, or geometry) or a mask
-  /// region. The graded still runs while this holds.
-  bool get _gradeActive => !_grade.isNeutral || _maskBlur != null;
+  /// any effective grade layer (LUT, spatial, or geometry) or
+  /// a mask region. The graded still runs while this holds.
+  bool get _gradeActive =>
+      gradeLayersHaveEffect(_gradeLayers) || _maskBlur != null;
 
   /// The clip under the playhead (video projects), or null.
   EditClip? get _playheadClip {
@@ -5211,31 +5249,49 @@ class _EditorScreenState extends State<EditorScreen> {
     return _clips[_currentClipIndex];
   }
 
-  /// The playhead clip's Smart Continuity correction, when it
-  /// carries a non-neutral one.
-  GradeSettings? get _playheadClipGrade {
-    final GradeSettings? g = _playheadClip?.grade;
-    return (g != null && !g.isNeutral) ? g : null;
+  /// The playhead clip's grade layers (its Smart Continuity
+  /// correction stack), or an empty list when it carries no
+  /// effective correction.
+  List<GradeLayer> get _playheadClipLayers {
+    final EditClip? c = _playheadClip;
+    if (c == null || !c.hasGradeCorrection) {
+      return const <GradeLayer>[];
+    }
+    return c.gradeLayers;
   }
 
   /// True when the stage should show a graded still: any grade
   /// effect, a mask, or a correction on the playhead clip.
-  bool get _stillNeeded => _gradeActive || _playheadClipGrade != null;
+  bool get _stillNeeded =>
+      _gradeActive || _playheadClipLayers.isNotEmpty;
 
   /// The LUT for the preview still at the playhead: the
-  /// composed cube (project grade, then the playhead clip's
-  /// correction) when the clip is corrected, else the project's
-  /// own cube.
-  List<int> _previewLut() => _lutForGrade(_grade);
+  /// composed cube — the project stack's layers in order,
+  /// then the playhead clip's own layers.
+  List<int> _previewLut() {
+    return buildLayeredGradeLut(
+      _gradeLayers,
+      clipLayers: _playheadClipLayers,
+    );
+  }
 
-  /// The preview LUT as if [g] were the project grade (the
-  /// playhead clip's correction still composes on top).
+  /// The preview LUT as if [g] were the ACTIVE layer's
+  /// settings (the rest of the stack and the playhead clip's
+  /// correction still compose around it) — the Looks
+  /// thumbnails render through this, so a thumbnail shows
+  /// what tapping the look would produce.
   List<int> _lutForGrade(GradeSettings g) {
-    final GradeSettings? clipGrade = _playheadClipGrade;
-    if (clipGrade != null) {
-      return buildComposedGradeLut(g, clipGrade);
-    }
-    return buildGradeLut(g);
+    final int active =
+        _activeGradeLayer.clamp(0, _gradeLayers.length - 1);
+    return buildLayeredGradeLut(
+      <GradeLayer>[
+        for (int j = 0; j < _gradeLayers.length; j++)
+          j == active
+              ? _gradeLayers[j].copyWith(settings: g)
+              : _gradeLayers[j],
+      ],
+      clipLayers: _playheadClipLayers,
+    );
   }
 
   /// Renders the Looks thumbnails for the frame at the playhead
@@ -5281,7 +5337,9 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// Applies a preset look as ONE undoable step (the same
-  /// push-then-persist shape as every other grade change).
+  /// push-then-persist shape as every other grade change):
+  /// the look replaces the ACTIVE layer's settings, keeping
+  /// the one-tap feel the Looks row always had.
   void _applyLook(GradeLook look) {
     if (_grade.signature == look.grade.signature) return;
     HapticFeedback.selectionClick();
@@ -5290,11 +5348,133 @@ class _EditorScreenState extends State<EditorScreen> {
     _showSnack(context, 'Look applied: ${look.name}');
   }
 
-  /// The spatial spec for the preview still: the project's
-  /// spatial/geometry parameters plus its mask region, or null
-  /// when nothing spatial is active.
-  GradeSpatial? get _previewSpatial =>
-      GradeSpatial.fromMap(_grade.spatialParams(_maskBlur));
+  /// Stacks a preset look as a NEW layer on top of the grade
+  /// stack (the Looks tiles' + button) and makes it the
+  /// active layer, so its sliders are immediately editable.
+  void _addLookAsLayer(GradeLook look) {
+    if (look.id == 'original') return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _gradeLayers = <GradeLayer>[
+        ..._gradeLayers,
+        GradeLayer(settings: look.grade, name: look.name),
+      ];
+      _activeGradeLayer = _gradeLayers.length - 1;
+    });
+    _persistGrade();
+    _scheduleGradedStill();
+    _showSnack(
+      context,
+      '${look.name} added as layer ${_gradeLayers.length}',
+    );
+  }
+
+  /// Adds a fresh neutral grade layer on top of the stack and
+  /// makes it active (the Layers list's Add button).
+  void _addGradeLayer() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _gradeLayers = <GradeLayer>[
+        ..._gradeLayers,
+        const GradeLayer(),
+      ];
+      _activeGradeLayer = _gradeLayers.length - 1;
+    });
+    _persistGrade();
+    _scheduleGradedStill();
+  }
+
+  /// Selects the layer the Adjust sliders edit.
+  void _setActiveGradeLayer(int i) {
+    if (i == _activeGradeLayer) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _activeGradeLayer = i;
+    });
+    _scheduleGradedStill();
+  }
+
+  /// Sets one layer's strength (the Layers list slider): the
+  /// still updates live; the caller persists on release.
+  void _setGradeLayerStrength(int i, int strength) {
+    setState(() {
+      _gradeLayers = <GradeLayer>[
+        for (int j = 0; j < _gradeLayers.length; j++)
+          j == i
+              ? _gradeLayers[j].copyWith(strength: strength)
+              : _gradeLayers[j],
+      ];
+    });
+    _scheduleGradedStill();
+  }
+
+  /// Enables or disables one layer (the Layers list switch).
+  void _setGradeLayerEnabled(int i, bool enabled) {
+    setState(() {
+      _gradeLayers = <GradeLayer>[
+        for (int j = 0; j < _gradeLayers.length; j++)
+          j == i
+              ? _gradeLayers[j].copyWith(enabled: enabled)
+              : _gradeLayers[j],
+      ];
+    });
+    _persistGrade();
+    _scheduleGradedStill();
+  }
+
+  /// Deletes one layer (never the last one — the stack always
+  /// keeps at least one layer).
+  void _deleteGradeLayer(int i) {
+    if (_gradeLayers.length <= 1) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _gradeLayers = <GradeLayer>[
+        for (int j = 0; j < _gradeLayers.length; j++)
+          if (j != i) _gradeLayers[j],
+      ];
+      if (_activeGradeLayer >= _gradeLayers.length) {
+        _activeGradeLayer = _gradeLayers.length - 1;
+      } else if (_activeGradeLayer > i) {
+        _activeGradeLayer--;
+      }
+    });
+    _persistGrade();
+    _scheduleGradedStill();
+  }
+
+  /// Moves one layer one step up ([dir] −1) or down (+1) the
+  /// stack — application order is list order, so this changes
+  /// what grades what.
+  void _moveGradeLayer(int i, int dir) {
+    final int j = i + dir;
+    if (i < 0 || j < 0 || i >= _gradeLayers.length || j >= _gradeLayers.length) {
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      final List<GradeLayer> next = List<GradeLayer>.of(_gradeLayers);
+      final GradeLayer tmp = next[i];
+      next[i] = next[j];
+      next[j] = tmp;
+      if (_activeGradeLayer == i) {
+        _activeGradeLayer = j;
+      } else if (_activeGradeLayer == j) {
+        _activeGradeLayer = i;
+      }
+      _gradeLayers = next;
+    });
+    _persistGrade();
+    _scheduleGradedStill();
+  }
+
+  /// The spatial spec for the preview still and the export:
+  /// the stack's merged spatial/geometry parameters (per
+  /// field, the last enabled layer that sets it wins — see
+  /// [spatialMergeOf]) plus the mask region, or null when
+  /// nothing spatial is active.
+  GradeSpatial? get _previewSpatial => GradeSpatial.fromMap(
+        spatialMergeOf(_gradeLayers).spatialParams(_maskBlur),
+      );
 
   /// The current project state as a history snapshot: the
   /// project's own JSON form, which round-trips losslessly.
@@ -5396,7 +5576,7 @@ class _EditorScreenState extends State<EditorScreen> {
       p.filmstripColor = restored.filmstripColor;
       p.texts = restored.texts;
       p.exportPreset = restored.exportPreset;
-      p.grade = restored.grade;
+      p.gradeLayers = restored.gradeLayers;
       p.maskBlur = restored.maskBlur;
       p.imageOverlays = restored.imageOverlays;
       p.particles = restored.particles;
@@ -5408,7 +5588,7 @@ class _EditorScreenState extends State<EditorScreen> {
       if (p.isPhoto) {
         // Photo projects carry no player or timeline: the
         // grade mirror is the only editor state to re-sync.
-        _grade = restored.grade;
+        _syncGradeLayers(restored.gradeLayers);
         _maskBlur = restored.maskBlur;
         _gradedStillPath = null;
         _gradedStillKey = null;
@@ -5447,7 +5627,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _particles = <ParticleLayer>[];
         _splitScreen = null;
         _trackedPoints = <TrackedPoint>[];
-        _grade = restored.grade;
+        _syncGradeLayers(restored.gradeLayers);
         _maskBlur = restored.maskBlur;
         _gradedStillPath = null;
         _gradedStillKey = null;
@@ -5496,11 +5676,13 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// Master reset (the strip's Reset tile and the panel's own):
-  /// every parameter back to neutral, persisted at once.
+  /// the whole STACK goes back to one untouched layer,
+  /// persisted at once.
   void _resetGrade() {
-    if (_grade.isNeutral) return;
+    if (gradeLayersAreDefault(_gradeLayers)) return;
     setState(() {
-      _grade = const GradeSettings();
+      _gradeLayers = <GradeLayer>[const GradeLayer()];
+      _activeGradeLayer = 0;
     });
     _persistGrade();
     _scheduleGradedStill();
@@ -5677,16 +5859,19 @@ class _EditorScreenState extends State<EditorScreen> {
   /// (no grade, wrong tab, no media).
   String? _gradedStillKeyFor(String sourcePath) {
     final String maskPart = _maskBlur?.signature ?? '-';
-    final String clipPart = _playheadClipGrade?.signature ?? '-';
+    final List<GradeLayer> clipLayers = _playheadClipLayers;
+    final String clipPart =
+        clipLayers.isEmpty ? '-' : gradeLayersSignature(clipLayers);
+    final String stackPart = gradeLayersSignature(_gradeLayers);
     if (widget.project.isPhoto) {
-      return 'photo|$sourcePath|${_grade.signature}|$maskPart';
+      return 'photo|$sourcePath|$stackPart|$maskPart';
     }
     final VideoPlayerController? controller = _controller;
     if (controller == null || !controller.value.isInitialized) {
       return null;
     }
     final int tsMs = controller.value.position.inMilliseconds;
-    return 'video|$sourcePath|$tsMs|${_grade.signature}|$maskPart'
+    return 'video|$sourcePath|$tsMs|$stackPart|$maskPart'
         '|$clipPart|$_currentClipIndex';
   }
 
@@ -5844,8 +6029,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// grade signature; a grade change re-grades under the new
   /// key and the cells fall back to the raw frame meanwhile.
   void _ensureGradedFilmstripFrames(List<String?> frames) {
-    if (_grade.isNeutral || !Platform.isAndroid) return;
-    final String signature = _grade.signature;
+    if (!gradeLayersHaveEffect(_gradeLayers) || !Platform.isAndroid) {
+      return;
+    }
+    final String signature = gradeLayersSignature(_gradeLayers);
     final List<String> pending = <String>[];
     for (final String? path in frames) {
       if (path == null) continue;
@@ -5859,7 +6046,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (pending.isEmpty) return;
     MobileVideoGrade.applyLutToImages(
       imagePaths: pending,
-      lutCube: buildGradeLut(_grade),
+      lutCube: buildLayeredGradeLut(_gradeLayers),
       lutSize: kGradeLutSize,
     ).then((List<String?> graded) {
       for (int i = 0; i < pending.length; i++) {
@@ -6623,7 +6810,7 @@ class _EditorScreenState extends State<EditorScreen> {
           // A per-clip grade (Smart Continuity) must take the
           // clips route: only there does its item get its own
           // LUT — the plain path knows only the project LUT.
-          firstClip.grade == null &&
+          !firstClip.hasGradeCorrection &&
           // A per-part muted single clip must take the clips
           // route: only there does its item get the audio
           // removed — the plain path knows only the global mute.
@@ -6646,8 +6833,12 @@ class _EditorScreenState extends State<EditorScreen> {
       // (every timeline shape funnels through the same item
       // builder natively). Neutral sends nothing, so ungraded
       // exports are exactly what they were before.
-      final List<int>? gradeLut =
-          _grade.isNeutral ? null : buildGradeLut(_grade);
+      // The project STACK composed into the single cube the
+      // engine consumes (R3 fix round): no native change —
+      // the layers fold into one LUT on the Dart side.
+      final List<int>? gradeLut = gradeLayersHaveEffect(_gradeLayers)
+          ? buildLayeredGradeLut(_gradeLayers)
+          : null;
       final ExportConfig config = ExportConfig(
         inputPath: firstClip.effectiveSourcePath,
         outputPath: outputPath,
@@ -6666,16 +6857,15 @@ class _EditorScreenState extends State<EditorScreen> {
             : _clips
                 .map<ExportClip>(
                   (EditClip c) {
-                    // This clip's Smart Continuity correction,
-                    // composed into a single cube with the
-                    // project grade (project first, correction
-                    // second) when it carries one; the native
-                    // item builder then uses this cube instead
-                    // of the project-wide one for this clip.
-                    final GradeSettings? correction =
-                        (c.grade != null && !c.grade!.isNeutral)
-                            ? c.grade
-                            : null;
+                    // This clip's grade layers, composed into
+                    // a single cube with the project stack
+                    // (project layers first, the clip's own
+                    // layers second) when it carries an
+                    // effective correction; the native item
+                    // builder then uses this cube instead of
+                    // the project-wide one for this clip.
+                    final List<GradeLayer>? correction =
+                        c.hasGradeCorrection ? c.gradeLayers : null;
                     return ExportClip(
                       // The EFFECTIVE source and range: a reversed
                       // clip exports its derived file, whose own
@@ -6689,7 +6879,10 @@ class _EditorScreenState extends State<EditorScreen> {
                       muted: c.muted,
                       lutCube: correction == null
                           ? null
-                          : buildComposedGradeLut(_grade, correction),
+                          : buildLayeredGradeLut(
+                              _gradeLayers,
+                              clipLayers: correction,
+                            ),
                       lutSize: correction == null ? null : kGradeLutSize,
                     );
                   },
@@ -14340,7 +14533,11 @@ class _EditorScreenState extends State<EditorScreen> {
                 );
                 return correction.isNeutral
                     ? _clips[i].copyWith(clearGrade: true)
-                    : _clips[i].copyWith(grade: correction);
+                    : _clips[i].copyWith(
+                        gradeLayers: <GradeLayer>[
+                          GradeLayer(settings: correction),
+                        ],
+                      );
               }(),
         ];
         _continuitySummary = <String>[
@@ -15108,34 +15305,63 @@ class _EditorScreenState extends State<EditorScreen> {
                     onTap: () => _applyLook(look),
                     child: Column(
                       children: <Widget>[
-                        Container(
-                          width: 52,
-                          height: 52,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: active
-                                  ? VydraColors.silver
-                                  : VydraColors.border,
-                              width: active ? 2 : 1,
+                        Stack(
+                          children: <Widget>[
+                            Container(
+                              width: 52,
+                              height: 52,
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: active
+                                      ? VydraColors.silver
+                                      : VydraColors.border,
+                                  width: active ? 2 : 1,
+                                ),
+                                color: VydraColors.surfaceFrosted,
+                              ),
+                              child: thumb == null
+                                  ? const Icon(
+                                      Icons.image_outlined,
+                                      size: 18,
+                                      color: VydraColors.textTertiary,
+                                    )
+                                  : ClipRRect(
+                                      borderRadius:
+                                          BorderRadius.circular(9),
+                                      child: Image.file(
+                                        File(thumb),
+                                        width: 52,
+                                        height: 52,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    ),
                             ),
-                            color: VydraColors.surfaceFrosted,
-                          ),
-                          child: thumb == null
-                              ? const Icon(
-                                  Icons.image_outlined,
-                                  size: 18,
-                                  color: VydraColors.textTertiary,
-                                )
-                              : ClipRRect(
-                                  borderRadius: BorderRadius.circular(9),
-                                  child: Image.file(
-                                    File(thumb),
-                                    width: 52,
-                                    height: 52,
-                                    fit: BoxFit.cover,
+                            // The + badge stacks the look as a
+                            // NEW grade layer instead of
+                            // replacing the active one (R3).
+                            if (look.id != 'original')
+                              Positioned(
+                                right: 0,
+                                top: 0,
+                                child: GestureDetector(
+                                  onTap: () => _addLookAsLayer(look),
+                                  child: Container(
+                                    width: 18,
+                                    height: 18,
+                                    decoration: const BoxDecoration(
+                                      color: VydraColors.silver,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.add,
+                                      size: 12,
+                                      color: Color(0xFF1A1A1A),
+                                    ),
                                   ),
                                 ),
+                              ),
+                          ],
                         ),
                         const SizedBox(height: 4),
                         Text(
@@ -15156,6 +15382,141 @@ class _EditorScreenState extends State<EditorScreen> {
                 },
               ),
             ),
+          ],
+        ),
+      );
+    }
+
+    // The grade Layers list (R3 fix round): the stack the
+    // Looks row and the sliders feed. Layers apply in list
+    // order — layer 1 grades the raw picture, each next layer
+    // grades the result of the ones before it. Tapping a row
+    // makes it the ACTIVE layer (the one the sliders below
+    // edit); each row carries its own strength slider, on/off
+    // switch, reorder buttons and delete.
+    Widget layersCard() {
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const Text(
+                  'Grade layers',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: _addGradeLayer,
+                  child: const Text('Add layer'),
+                ),
+              ],
+            ),
+            _fxNote(
+              'Layers apply in order: the first grades the raw '
+              'picture, each next one grades the result. The '
+              'sliders below edit the selected layer. Vignette, '
+              'grain, clarity and perspective come from the '
+              'last layer that sets them.',
+            ),
+            const SizedBox(height: 6),
+            for (int i = 0; i < _gradeLayers.length; i++) ...<Widget>[
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: i == _activeGradeLayer
+                        ? VydraColors.silver
+                        : VydraColors.border,
+                    width: i == _activeGradeLayer ? 1.5 : 1,
+                  ),
+                  color: VydraColors.surfaceFrosted,
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => _setActiveGradeLayer(i),
+                        child: Text(
+                          _gradeLayers[i].name ??
+                              'Layer ${i + 1}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: i == _activeGradeLayer
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: _gradeLayers[i].enabled
+                                ? VydraColors.textPrimary
+                                : VydraColors.textTertiary,
+                          ),
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 92,
+                      child: Slider(
+                        value: _gradeLayers[i].strength.toDouble(),
+                        min: 0,
+                        max: 100,
+                        onChanged: _gradeLayers[i].enabled
+                            ? (double v) => _setGradeLayerStrength(
+                                  i,
+                                  v.round(),
+                                )
+                            : null,
+                        onChangeEnd: (double v) => _persistGrade(),
+                      ),
+                    ),
+                    Text(
+                      '${_gradeLayers[i].strength}%',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: VydraColors.textSecondary,
+                      ),
+                    ),
+                    Switch(
+                      value: _gradeLayers[i].enabled,
+                      onChanged: (bool v) =>
+                          _setGradeLayerEnabled(i, v),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.arrow_upward, size: 15),
+                      tooltip: 'Move layer up',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: i == 0
+                          ? null
+                          : () => _moveGradeLayer(i, -1),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.arrow_downward, size: 15),
+                      tooltip: 'Move layer down',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: i == _gradeLayers.length - 1
+                          ? null
+                          : () => _moveGradeLayer(i, 1),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.delete_outline, size: 16),
+                      tooltip: 'Delete layer',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _gradeLayers.length <= 1
+                          ? null
+                          : () => _deleteGradeLayer(i),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       );
@@ -15222,12 +15583,15 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
               const Spacer(),
               TextButton(
-                onPressed: _grade.isNeutral ? null : _resetGrade,
+                onPressed: gradeLayersAreDefault(_gradeLayers)
+                    ? null
+                    : _resetGrade,
                 child: const Text('Reset'),
               ),
             ],
           ),
           looksRow(),
+          layersCard(),
           // Hero dials (Premium Feel round): the four most-
           // reached-for parameters as rotary dials; the full
           // slider set stays in the sections below.
@@ -18819,22 +19183,23 @@ class _EditorScreenState extends State<EditorScreen> {
             for (int i = 0; i < _clips.length; i++)
               if (i == 0)
                 'Clip 1: reference — unchanged'
-              else if (_clips[i].grade != null &&
-                  !_clips[i].grade!.isNeutral)
+              else if (_clips[i].hasGradeCorrection)
+                // Continuity writes a single correction layer;
+                // its settings are what the summary reports.
                 'Clip ${i + 1}: exposure '
-                    '${_clips[i].grade!.exposure >= 0 ? '+' : ''}'
-                    '${_clips[i].grade!.exposure} · contrast '
-                    '${_clips[i].grade!.contrast >= 0 ? '+' : ''}'
-                    '${_clips[i].grade!.contrast} · temperature '
-                    '${_clips[i].grade!.temperature >= 0 ? '+' : ''}'
-                    '${_clips[i].grade!.temperature} · tint '
-                    '${_clips[i].grade!.tint >= 0 ? '+' : ''}'
-                    '${_clips[i].grade!.tint}'
+                    '${_clips[i].gradeLayers.first.settings.exposure >= 0 ? '+' : ''}'
+                    '${_clips[i].gradeLayers.first.settings.exposure} · contrast '
+                    '${_clips[i].gradeLayers.first.settings.contrast >= 0 ? '+' : ''}'
+                    '${_clips[i].gradeLayers.first.settings.contrast} · temperature '
+                    '${_clips[i].gradeLayers.first.settings.temperature >= 0 ? '+' : ''}'
+                    '${_clips[i].gradeLayers.first.settings.temperature} · tint '
+                    '${_clips[i].gradeLayers.first.settings.tint >= 0 ? '+' : ''}'
+                    '${_clips[i].gradeLayers.first.settings.tint}'
               else
                 'Clip ${i + 1}: no correction',
           ];
     final bool anyCorrection = _clips.any(
-      (EditClip c) => c.grade != null && !c.grade!.isNeutral,
+      (EditClip c) => c.hasGradeCorrection,
     );
     return _colorPanelCard(
       icon: Icons.compare,
@@ -21550,9 +21915,11 @@ class _EditorScreenState extends State<EditorScreen> {
     // current grade; the raw frame otherwise. The metallic
     // chrome treatment below is the filmstrip's own display
     // style and layers over whichever frame shows.
-    final String effectivePath = _grade.isNeutral
+    final String effectivePath = !gradeLayersHaveEffect(_gradeLayers)
         ? path
-        : (_gradedFramePaths['$path|${_grade.signature}'] ?? path);
+        : (_gradedFramePaths[
+                '$path|${gradeLayersSignature(_gradeLayers)}'] ??
+            path);
     final Widget image = Image.file(
       File(effectivePath),
       fit: BoxFit.cover,
@@ -22661,7 +23028,9 @@ class _EditorScreenState extends State<EditorScreen> {
             _DockTile(
               icon: Icons.restart_alt,
               label: 'Reset',
-              onTap: _grade.isNeutral ? null : _resetGrade,
+              onTap: gradeLayersAreDefault(_gradeLayers)
+                  ? null
+                  : _resetGrade,
             ),
           ] else if (tool.name == 'Clarity & Sharpen') ...<Widget>[
             _DockTile(
@@ -23001,12 +23370,16 @@ class _EditorScreenState extends State<EditorScreen> {
         sizeA: 1.0,
       ),
     ];
-    if (!_grade.isNeutral) {
+    // The saved grade stack becomes one adjustment layer per
+    // effective grade layer (R3 fix round), in stack order,
+    // so the migrated document keeps the whole grade.
+    for (final GradeLayer gl in _gradeLayers) {
+      if (!gl.hasEffect) continue;
       layers.add(PhotoLayer(
         id: _newPhotoLayerId(),
-        name: 'Adjustment',
+        name: gl.name ?? 'Adjustment',
         type: 'adjustment',
-        grade: _grade,
+        grade: gl.settings,
       ));
     }
     setState(() {
@@ -26040,16 +26413,17 @@ class _EditorScreenState extends State<EditorScreen> {
       photoProject: widget.project.isPhoto,
       hasVideo: widget.project.sourceVideoPath != null && !_videoMissing,
       rangeLabel: rangeLabel,
-      gradeNote: (_grade.isNeutral &&
+      gradeNote: (!gradeLayersHaveEffect(_gradeLayers) &&
               _maskBlur == null &&
               !_clips.any(
-                (EditClip c) => c.grade != null && !c.grade!.isNeutral,
+                (EditClip c) => c.hasGradeCorrection,
               ))
           ? null
           : <String>[
-              if (!_grade.isNeutral) 'Color grade applied',
+              if (gradeLayersHaveEffect(_gradeLayers))
+                'Color grade applied',
               if (_clips.any(
-                (EditClip c) => c.grade != null && !c.grade!.isNeutral,
+                (EditClip c) => c.hasGradeCorrection,
               ))
                 'Smart Continuity corrections applied',
               if (_maskBlur != null) 'Mask blur applied',

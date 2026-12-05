@@ -48,18 +48,64 @@ const int kGradeLutSize = 17;
 /// here — a LUT cannot express them; they live in the native
 /// grade pass (see project.dart).
 List<int> buildGradeLut(GradeSettings grade) {
+  return buildLayeredGradeLut(
+    <GradeLayer>[GradeLayer(settings: grade)],
+  );
+}
+
+/// One colour through ONE grade layer (R3 fix round): the
+/// layer's full pipeline, blended toward the layer's input
+/// by its strength — strength 100 is the pipeline itself,
+/// strength 0 (or a disabled layer, or neutral settings)
+/// passes the colour through untouched.
+(double, double, double) _gradeColourLayered(
+  double r,
+  double g,
+  double b,
+  GradeLayer layer,
+) {
+  if (!layer.enabled || layer.strength <= 0 || layer.settings.isNeutral) {
+    return (r, g, b);
+  }
+  final (double gr, double gg, double gb) =
+      _gradeColour(r, g, b, layer.settings);
+  if (layer.strength >= 100) return (gr, gg, gb);
+  final double t = layer.strength / 100.0;
+  return (
+    r + (gr - r) * t,
+    g + (gg - g) * t,
+    b + (gb - b) * t,
+  );
+}
+
+/// Builds the 3D LUT for a grade STACK (R3 fix round): every
+/// lattice colour runs through [layers] IN ORDER — layer 1's
+/// transform first, then layer 2's at its strength, and so
+/// on — followed by [clipLayers] (a clip's own stack, e.g. a
+/// Smart Continuity correction) the same way. The result is
+/// the single cube the native side already consumes: layering
+/// is entirely a Dart-side composition, no native change.
+/// Composition is exact, not a parameter merge, so stacked
+/// grades interact exactly as sequential renders would.
+List<int> buildLayeredGradeLut(
+  List<GradeLayer> layers, {
+  List<GradeLayer> clipLayers = const <GradeLayer>[],
+}) {
   const int n = kGradeLutSize;
   final List<int> cube = List<int>.filled(n * n * n, 0);
   int index = 0;
   for (int ri = 0; ri < n; ri++) {
     for (int gi = 0; gi < n; gi++) {
       for (int bi = 0; bi < n; bi++) {
-        final (double r, double g, double b) = _gradeColour(
-          ri / (n - 1),
-          gi / (n - 1),
-          bi / (n - 1),
-          grade,
-        );
+        double r = ri / (n - 1);
+        double g = gi / (n - 1);
+        double b = bi / (n - 1);
+        for (final GradeLayer layer in layers) {
+          (r, g, b) = _gradeColourLayered(r, g, b, layer);
+        }
+        for (final GradeLayer layer in clipLayers) {
+          (r, g, b) = _gradeColourLayered(r, g, b, layer);
+        }
         cube[index++] = 0xFF000000 |
             ((r * 255).round() << 16) |
             ((g * 255).round() << 8) |
@@ -400,39 +446,20 @@ const List<double> _hslBandCentres = <double>[
   return _hslToRgb(newHue, newSat, newLum);
 }
 
-/// Builds the COMPOSED LUT for one clip: the project grade
-/// applied first, then the clip's own correction grade — the
-/// cube the export and the graded-still preview use for a clip
-/// carrying a Smart Continuity correction. Composition is exact
-/// (each lattice colour runs through both pipelines in turn),
-/// not a parameter merge, so the two grades interact exactly as
-/// two sequential renders would.
+/// Builds the COMPOSED LUT for one clip from two single
+/// grades: the project grade applied first, then the clip's
+/// own correction grade. Kept for the call sites that still
+/// hold single grades (look thumbnails compose through the
+/// layered builder directly); it is exactly
+/// [buildLayeredGradeLut] with one layer on each side.
 List<int> buildComposedGradeLut(
   GradeSettings projectGrade,
   GradeSettings clipGrade,
 ) {
-  const int n = kGradeLutSize;
-  final List<int> cube = List<int>.filled(n * n * n, 0);
-  int index = 0;
-  for (int ri = 0; ri < n; ri++) {
-    for (int gi = 0; gi < n; gi++) {
-      for (int bi = 0; bi < n; bi++) {
-        final (double r1, double g1, double b1) = _gradeColour(
-          ri / (n - 1),
-          gi / (n - 1),
-          bi / (n - 1),
-          projectGrade,
-        );
-        final (double r, double g, double b) =
-            _gradeColour(r1, g1, b1, clipGrade);
-        cube[index++] = 0xFF000000 |
-            ((r * 255).round() << 16) |
-            ((g * 255).round() << 8) |
-            (b * 255).round();
-      }
-    }
-  }
-  return cube;
+  return buildLayeredGradeLut(
+    <GradeLayer>[GradeLayer(settings: projectGrade)],
+    clipLayers: <GradeLayer>[GradeLayer(settings: clipGrade)],
+  );
 }
 
 /// The Smart Continuity correction for one clip, following

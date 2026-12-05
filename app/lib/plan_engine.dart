@@ -621,10 +621,26 @@ String _applyStep(
       final (GradeSettings?, String?) converted = _convertDoorGrade(a['grade']);
       if (converted.$2 != null) _refuse(converted.$2!);
       final GradeSettings g = converted.$1!;
-      ws.clips[i] = ws.clips[i].copyWith(
-        grade: g.isNeutral ? null : g,
-        clearGrade: g.isNeutral,
-      );
+      // Door compatibility (R3 fix round): the door's grade
+      // dict addresses the clip's FIRST grade layer — it
+      // replaces layer 1's settings (keeping its strength and
+      // enabled flag), creates layer 1 when the clip has none,
+      // and a neutral grade clears the clip's layers, exactly
+      // as the single-grade door always behaved.
+      if (g.isNeutral) {
+        ws.clips[i] = ws.clips[i].copyWith(clearGrade: true);
+      } else if (ws.clips[i].gradeLayers.isEmpty) {
+        ws.clips[i] = ws.clips[i].copyWith(
+          gradeLayers: <GradeLayer>[GradeLayer(settings: g)],
+        );
+      } else {
+        ws.clips[i] = ws.clips[i].copyWith(
+          gradeLayers: <GradeLayer>[
+            ws.clips[i].gradeLayers.first.copyWith(settings: g),
+            ...ws.clips[i].gradeLayers.skip(1),
+          ],
+        );
+      }
       return 'Set the color grade on clip ${i + 1}';
     case 'set_volume':
       final int i = _indexArg(a, 'index', ws.clips.length);
@@ -887,7 +903,9 @@ String _stepAddClip(
     startMs: startMs,
     endMs: endMs,
     speed: speed,
-    grade: grade,
+    gradeLayers: grade == null
+        ? const <GradeLayer>[]
+        : <GradeLayer>[GradeLayer(settings: grade)],
     audio: AudioSettings(
       volume: volume,
       fadeInMs: fadeIn,
