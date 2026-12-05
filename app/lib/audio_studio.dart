@@ -74,6 +74,12 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   /// "create variations" action on the selected clip.
   final Set<double> _variationSteps = <double>{-7, -5, 5, 7};
 
+  // Export (7e): mixdown format + state.
+  String _exportFormat = 'm4a';
+  bool _exporting = false;
+  String? _exportedPath;
+  String? _exportError;
+
   @override
   void initState() {
     super.initState();
@@ -620,6 +626,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               _buildHeader(),
               _buildTransport(totalMs),
               _buildImportRow(),
+              _buildExportRow(),
               Expanded(child: _buildLanes()),
               if (_selectedClip() != null)
                 ConstrainedBox(
@@ -852,6 +859,209 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
         ],
       ),
     );
+  }
+
+  /// Export (7e): mixdown to a durable file in the project
+  /// media dir — WAV (PCM16) or M4A (AAC) at 48 kHz. No MP3:
+  /// there is no MP3 encoder in the stack, so it is not
+  /// offered. From the exported file: Save to gallery (the
+  /// device Music library) or Share.
+  Widget _buildExportRow() {
+    final bool hasContent = _doc.totalMs > 0;
+    Widget formatChip(String format, String label) {
+      final bool active = _exportFormat == format;
+      return GestureDetector(
+        onTap: () => setState(() => _exportFormat = format),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: active
+                ? VydraColors.glassSelected
+                : VydraColors.surfaceFrosted,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: active ? VydraColors.silver : VydraColors.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: active
+                  ? VydraColors.silver
+                  : VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              formatChip('wav', 'WAV'),
+              const SizedBox(width: 6),
+              formatChip('m4a', 'M4A'),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _StudioButton(
+                  icon: Icons.ios_share,
+                  label: _exporting ? 'Exporting…' : 'Export mixdown',
+                  onTap: (_exporting || !hasContent) ? null : _exportMix,
+                ),
+              ),
+            ],
+          ),
+          if (_exportError != null) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              _exportError!,
+              style: const TextStyle(
+                fontSize: 11,
+                color: VydraColors.error,
+              ),
+            ),
+          ],
+          if (_exportedPath != null) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              'Exported: ${_exportedPath!.split('/').last}',
+              style: const TextStyle(
+                fontSize: 11,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: _StudioButton(
+                    icon: Icons.library_music_outlined,
+                    label: 'Save to gallery',
+                    onTap: _saveExportToGallery,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _StudioButton(
+                    icon: Icons.share_outlined,
+                    label: 'Share',
+                    onTap: _shareExport,
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 4),
+          const Text(
+            'WAV is uncompressed PCM; M4A is AAC — both 48 kHz '
+            'stereo. No MP3: there is no MP3 encoder in the app.',
+            style: TextStyle(
+              fontSize: 10,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Renders the mixdown. Every audible clip with a
+  /// non-neutral FX chain is rendered first; if one still
+  /// has no render afterwards, the export stops honestly
+  /// rather than mixing the unprocessed source in its place.
+  Future<void> _exportMix() async {
+    if (_exporting) return;
+    final int totalMs = _doc.totalMs;
+    if (totalMs <= 0) {
+      _showNote('Add a clip before exporting.');
+      return;
+    }
+    final String? mediaDir = _mediaDirPath;
+    if (mediaDir == null) return;
+    setState(() {
+      _exporting = true;
+      _exportError = null;
+    });
+    try {
+      final List<Future<void>> pending = <Future<void>>[];
+      for (final AudioTrackItem t in _doc.audibleTracks) {
+        for (final AudioClipItem c in t.clips) {
+          if (!c.fx.isNeutral && c.fxRenderPath == null) {
+            pending.add(_renderFx(t, c));
+          }
+        }
+      }
+      if (pending.isNotEmpty) await Future.wait(pending);
+      if (!mounted) return;
+      bool missing = false;
+      for (final AudioTrackItem t in _doc.audibleTracks) {
+        for (final AudioClipItem c in t.clips) {
+          if (!c.fx.isNeutral && c.fxRenderPath == null) missing = true;
+        }
+      }
+      if (missing) {
+        setState(() {
+          _exportError = 'An effect render is missing — the '
+              'export stopped rather than mix the unprocessed '
+              'clip.';
+        });
+        return;
+      }
+      final String stamp =
+          DateTime.now().microsecondsSinceEpoch.toString();
+      final String out = '$mediaDir/mixdown_$stamp.$_exportFormat';
+      await mixAudioNative(
+        tracks: _mixSpec(),
+        totalMs: totalMs,
+        outputPath: out,
+        format: _exportFormat,
+        operationId: 'export-${widget.project.id}',
+      );
+      if (!mounted) return;
+      setState(() {
+        _exportedPath = out;
+      });
+      _showNote('Mixdown exported (${_exportFormat.toUpperCase()}).');
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _exportError = 'Export failed: $e';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _exporting = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _saveExportToGallery() async {
+    final String? path = _exportedPath;
+    if (path == null) return;
+    try {
+      await MobileVideoPublisher().publishToGallery(path);
+      _showNote('Saved to your music library');
+    } catch (e) {
+      _showNote('Gallery save failed: $e');
+    }
+  }
+
+  Future<void> _shareExport() async {
+    final String? path = _exportedPath;
+    if (path == null) return;
+    try {
+      await MobileVideoPublisher().shareFile(path);
+    } catch (e) {
+      _showNote('Share failed: $e');
+    }
   }
 
   Widget _buildLanes() {

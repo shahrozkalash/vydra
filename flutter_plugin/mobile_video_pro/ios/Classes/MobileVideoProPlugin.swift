@@ -1200,6 +1200,20 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
             return
         }
         let url = URL(fileURLWithPath: path)
+        // Phase 7e: the Photos library holds images and videos
+        // only — an audio mixdown cannot be published there.
+        // Refuse with a typed error (Share still works for
+        // audio via the activity sheet).
+        let audioExtensions: Set<String> = [
+            "m4a", "wav", "aac", "mp3", "ogg", "flac", "aif", "aiff",
+        ]
+        if audioExtensions.contains(url.pathExtension.lowercased()) {
+            result(FlutterError(
+                code: "gallery_audio_not_supported",
+                message: "The Photos library cannot store audio files. Use Share to send the mixdown instead.",
+                details: nil))
+            return
+        }
         let performSave: () -> Void = {
             var localIdentifier: String?
             PHPhotoLibrary.shared().performChanges({

@@ -4046,6 +4046,19 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             else -> null
         }
 
+    /** Audio MIME by extension (Phase 7e): the export
+     *  panel's WAV/M4A mixdowns publish as audio, not video. */
+    private fun audioMimeFor(file: File): String? =
+        when (file.extension.lowercase()) {
+            "m4a" -> "audio/mp4"
+            "wav" -> "audio/wav"
+            "aac" -> "audio/aac"
+            "mp3" -> "audio/mpeg"
+            "ogg" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            else -> null
+        }
+
     /** Publishes a still into the gallery's Pictures/Vydra
      *  album — the image twin of the video path below. */
     private fun publishImageToGallery(
@@ -4132,6 +4145,93 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }
     }
 
+    /** Publishes an audio file into the device's Music
+     *  library (MediaStore.Audio, Music/Vydra) — the audio
+     *  twin of the image path above (Phase 7e). */
+    private fun publishAudioToGallery(
+        file: File,
+        mime: String,
+        result: MethodChannel.Result
+    ) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = appContext.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
+                    put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                    put(
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        "Music/Vydra"
+                    )
+                    put(MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values
+                )
+                if (uri == null) {
+                    result.error(
+                        "publish_failed",
+                        "MediaStore insert returned no URI.", null
+                    )
+                    return
+                }
+                val copied = resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out) }
+                }
+                if (copied == null) {
+                    resolver.delete(uri, null, null)
+                    result.error(
+                        "publish_failed",
+                        "Could not open a MediaStore output stream.",
+                        null
+                    )
+                    return
+                }
+                values.clear()
+                values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                result.success(
+                    mapOf(
+                        "path" to file.absolutePath,
+                        "status" to "published",
+                        "location" to uri.toString()
+                    )
+                )
+            } else {
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_MUSIC
+                    ),
+                    "Vydra"
+                )
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, file.name)
+                file.copyTo(dest, overwrite = true)
+                MediaScannerConnection.scanFile(
+                    appContext, arrayOf(dest.absolutePath),
+                    arrayOf(mime)
+                ) { _, scannedUri ->
+                    mainHandler.post {
+                        result.success(
+                            mapOf(
+                                "path" to file.absolutePath,
+                                "status" to "published",
+                                "location" to (scannedUri?.toString()
+                                    ?: dest.absolutePath)
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: SecurityException) {
+            result.error("publish_permission_denied", e.message, null)
+        } catch (e: IOException) {
+            result.error("publish_failed", e.message, null)
+        } catch (e: Exception) {
+            result.error("publish_failed", e.message, null)
+        }
+    }
+
     private fun publishToGallery(path: String?, result: MethodChannel.Result) {
         if (path.isNullOrBlank() || !File(path).exists()) {
             result.error("input_missing", "No file exists at path: $path", null)
@@ -4141,6 +4241,11 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val imageMime = imageMimeFor(file)
         if (imageMime != null) {
             publishImageToGallery(file, imageMime, result)
+            return
+        }
+        val audioMime = audioMimeFor(file)
+        if (audioMime != null) {
+            publishAudioToGallery(file, audioMime, result)
             return
         }
         val mime = videoMimeFor(file)
@@ -4222,7 +4327,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             val authority = appContext.packageName + ".mobile_video_pro.fileprovider"
             val uri = FileProvider.getUriForFile(appContext, authority, file)
             val send = Intent(Intent.ACTION_SEND).apply {
-                type = imageMimeFor(file) ?: videoMimeFor(file)
+                type = imageMimeFor(file) ?: audioMimeFor(file)
+                    ?: videoMimeFor(file)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
