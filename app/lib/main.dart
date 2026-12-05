@@ -19550,8 +19550,16 @@ class _EditorScreenState extends State<EditorScreen> {
       final List<PhotoCompositeLayer> spec =
           await _photoSpecLayers(doc, w, h);
       final Directory tmp = await getTemporaryDirectory();
+      // A UNIQUE path per render is load-bearing: the stage's
+      // Image.file is served by Flutter's path-keyed image
+      // cache, so overwriting one fixed preview file forever
+      // (the old behaviour) left the FIRST composite on screen
+      // no matter how the document changed — sliders moved and
+      // "nothing happened". The render sequence in the name
+      // makes every composite a new image; the superseded file
+      // is evicted and deleted below.
       final String out = '${tmp.path}/vydra_photo_preview_'
-          '${widget.project.id}.png';
+          '${widget.project.id}_$seq.png';
       await compositePhotoNative(
         canvasWidth: w,
         canvasHeight: h,
@@ -19560,12 +19568,26 @@ class _EditorScreenState extends State<EditorScreen> {
         outputPath: out,
         format: 'png',
       );
-      if (!mounted || seq != _photoRenderSeq) return;
+      if (!mounted || seq != _photoRenderSeq) {
+        // A newer render superseded this one while it worked;
+        // its file is already orphaned — remove it.
+        try {
+          await File(out).delete();
+        } catch (_) {}
+        return;
+      }
+      final String? previous = _photoPreviewPath;
       setState(() {
         _photoPreviewPath = out;
         _photoPreviewKey = key;
         _photoPreviewBusy = false;
       });
+      if (previous != null && previous != out) {
+        await FileImage(File(previous)).evict();
+        try {
+          await File(previous).delete();
+        } catch (_) {}
+      }
       if (_showMask) _refreshMaskOverlay();
     } catch (_) {
       if (!mounted || seq != _photoRenderSeq) return;
