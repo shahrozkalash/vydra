@@ -5763,6 +5763,9 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final VideoPlayerController? active = _controller;
     if (active == null) return;
+    // Shield (M5 P5): a scattered verification moment — before
+    // an export, re-observe the build's signature.
+    unawaited(PremiumController.instance.runShieldCheck());
     VydraHaptics.action();
     setState(() {
       _exporting = true;
@@ -8008,6 +8011,9 @@ class _EditorScreenState extends State<EditorScreen> {
       openPremiumScreen(context);
       return false;
     }
+    // Shield (M5 P5): a scattered verification moment — before
+    // a plan applies, re-observe the build's signature.
+    unawaited(PremiumController.instance.runShieldCheck());
     setState(() {
       _planBusy = true;
       _planNote = null;

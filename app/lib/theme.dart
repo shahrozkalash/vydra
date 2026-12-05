@@ -278,7 +278,7 @@ class VydraMotion {
 /// Builds the single (dark-only) Vydra theme.
 /// The app version label shown on the Profile tab. Kept in
 /// step with pubspec.yaml's version by hand at each bump.
-const String kVydraVersionLabel = '0.11.19';
+const String kVydraVersionLabel = '0.11.20';
 
 /// Vydra's page transition (Premium Feel round): a short fade
 /// with a small rise, ease-out — calm and premium, never

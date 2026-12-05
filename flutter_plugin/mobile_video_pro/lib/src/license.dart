@@ -69,4 +69,44 @@ class LicenseChannel {
       return null;
     }
   }
+
+  /// Shield observations (M5 P5): this build's signing-cert
+  /// SHA-256, its installer package, and the integrity state
+  /// ('unavailable' until a Play project exists at M6). Any
+  /// field may be null; a null report means the platform could
+  /// not observe. Never throws.
+  Future<ShieldReport?> shieldReport() async {
+    try {
+      final Object? raw =
+          await _methods.invokeMethod<Object?>('shieldReport');
+      if (raw is Map) {
+        return ShieldReport(
+          signatureSha256: raw['signatureSha256'] as String?,
+          installerPackage: raw['installerPackage'] as String?,
+          integrity: raw['integrity'] as String? ?? 'unavailable',
+        );
+      }
+      return null;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+}
+
+/// One shield observation set (see [LicenseChannel.shieldReport]).
+class ShieldReport {
+  const ShieldReport({
+    required this.signatureSha256,
+    required this.installerPackage,
+    required this.integrity,
+  });
+
+  final String? signatureSha256;
+  final String? installerPackage;
+
+  /// 'unavailable' until the Play Integrity project exists
+  /// (M6); later 'pass' / 'fail' / 'error'.
+  final String integrity;
 }

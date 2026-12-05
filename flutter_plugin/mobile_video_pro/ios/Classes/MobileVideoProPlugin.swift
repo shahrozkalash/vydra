@@ -284,7 +284,7 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
             result(FlutterError(code: "ai_keys_not_supported",
                                 message: "AI keys arrive with the iOS build.",
                                 details: nil))
-        case "licenseLoad", "deviceFingerprint":
+        case "licenseLoad", "deviceFingerprint", "shieldReport":
             // Vydra Pass arrives with the iOS build; "no state"
             // keeps the premium core in its honest unstarted
             // state, and reads never throw.

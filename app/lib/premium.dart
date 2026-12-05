@@ -27,6 +27,7 @@
 /// routes (see PremiumController).
 library;
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -34,6 +35,17 @@ import 'package:mobile_video_pro/mobile_video_pro.dart';
 
 /// Trial length, settled 2026-12-03 (was one month).
 const int kTrialDays = 15;
+
+/// The expected signing-certificate SHA-256 for the shield's
+/// signature route (M5 P5). EMPTY in development: CI builds
+/// are signed with a per-runner debug key, so pinning now
+/// would false-positive every build. AT M6: set this to the
+/// Play App Signing certificate's SHA-256 (Play Console →
+/// Release → Setup → App signing), rebuild, and the signature
+/// route becomes a real verdict — a build signed with any
+/// other cert is treated as a modified copy. Until then the
+/// route observes and records only, by design.
+const String kSignaturePinSha256 = '';
 
 const int kDayMs = 24 * 60 * 60 * 1000;
 
@@ -187,6 +199,9 @@ class PremiumState {
     this.storePurchases = const <StorePurchaseRecord>[],
     this.lastNativeCheckMs,
     this.tamper = false,
+    this.lastSignatureSha256,
+    this.lastInstaller,
+    this.integrityState,
   });
 
   /// Device fingerprint this state belongs to (null until the
@@ -214,6 +229,15 @@ class PremiumState {
   /// this tombstone. Projects and media are never touched.
   bool tamper;
 
+  /// Shield observations (M5 P5): the signing cert and
+  /// installer seen at the last shield check, plus the
+  /// integrity state ('unavailable' until the Play project
+  /// exists at M6). Observations, not entitlements — the
+  /// verdict logic reads them against the pin.
+  String? lastSignatureSha256;
+  String? lastInstaller;
+  String? integrityState;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'v': 1,
         'fingerprint': fingerprint,
@@ -225,6 +249,9 @@ class PremiumState {
         ],
         'lastNativeCheckMs': lastNativeCheckMs,
         'tamper': tamper,
+        'lastSignatureSha256': lastSignatureSha256,
+        'lastInstaller': lastInstaller,
+        'integrityState': integrityState,
       };
 
   static PremiumState fromJson(Map<String, dynamic> m) {
@@ -248,6 +275,15 @@ class PremiumState {
           ? (m['lastNativeCheckMs'] as num).toInt()
           : null,
       tamper: m['tamper'] == true,
+      lastSignatureSha256: m['lastSignatureSha256'] is String
+          ? m['lastSignatureSha256'] as String
+          : null,
+      lastInstaller: m['lastInstaller'] is String
+          ? m['lastInstaller'] as String
+          : null,
+      integrityState: m['integrityState'] is String
+          ? m['integrityState'] as String
+          : null,
     );
   }
 }
@@ -446,6 +482,43 @@ class PremiumController extends ChangeNotifier {
     _loaded = true;
     notifyListeners();
     _wireBilling();
+    // Shield (M5 P5): observe at startup, and schedule the
+    // delayed re-check — the scattered-verification design
+    // wants a verdict that also lands AFTER the session has
+    // been running a while, not only at launch.
+    runShieldCheck();
+    Timer(const Duration(seconds: 45), () {
+      runShieldCheck();
+    });
+  }
+
+  /// The shield check (M5 P5, SAFE response level): pulls the
+  /// native observations (signing cert, installer, integrity
+  /// state), records them in the license state, stamps the
+  /// native-check time, and evaluates the verdict. A tamper
+  /// verdict requires POSITIVE evidence: a configured pin AND
+  /// an observed signature that differs from it. With no pin
+  /// (development, until M6) or no observation, nothing locks —
+  /// an unavailable verdict never punishes the user. On a
+  /// verdict, the response is the settled safe one: the
+  /// license data becomes a tombstone (premium locks + the
+  /// "modified copy" screen); projects and media are never
+  /// touched.
+  Future<void> runShieldCheck() async {
+    if (!_loaded) return;
+    final ShieldReport? report = await _channel.shieldReport();
+    if (report == null) return;
+    _state.lastSignatureSha256 = report.signatureSha256;
+    _state.lastInstaller = report.installerPackage;
+    _state.integrityState = report.integrity;
+    _state.lastNativeCheckMs = _nowMs;
+    await _save();
+    notifyListeners();
+    if (kSignaturePinSha256.isNotEmpty &&
+        report.signatureSha256 != null &&
+        report.signatureSha256 != kSignaturePinSha256) {
+      await markTamperConfirmed();
+    }
   }
 
   Future<PremiumState> _readStored() async {

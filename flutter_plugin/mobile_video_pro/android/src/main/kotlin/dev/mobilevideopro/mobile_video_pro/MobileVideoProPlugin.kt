@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -454,6 +455,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 result.success(null)
             }
             "deviceFingerprint" -> result.success(deviceFingerprint())
+            "shieldReport" -> result.success(shieldReport())
             "billingStatus" -> billing().status(result)
             "billingProducts" -> billing().products(
                 call.argument<List<String>>("subIds") ?: emptyList(),
@@ -720,6 +722,65 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             licensePrefs().edit().remove("blob_v1").apply()
             result.success(null)
         }
+    }
+
+    /** Shield observations (M5 P5): this build's signing-cert
+     *  SHA-256 and its installer package, reported to the Dart
+     *  side's scattered verification. Observation only — the
+     *  verdict and its pin live in Dart, and the pin is set at
+     *  store time (M6): with no pin configured, observations
+     *  are recorded and nothing locks. A Play Integrity verdict
+     *  needs a Play project, so integrity reports honestly as
+     *  "unavailable" until M6 wires it. */
+    private fun shieldReport(): Map<String, Any?> {
+        var signatureSha: String? = null
+        try {
+            val pm = appContext.packageManager
+            val pkg = appContext.packageName
+            val certs: List<ByteArray> =
+                if (Build.VERSION.SDK_INT >= 28) {
+                    val info = pm.getPackageInfo(
+                        pkg, PackageManager.GET_SIGNING_CERTIFICATES
+                    )
+                    info.signingInfo?.apkContentsSigners
+                        ?.map { it.toByteArray() } ?: emptyList()
+                } else {
+                    @Suppress("DEPRECATION")
+                    val info = pm.getPackageInfo(
+                        pkg, PackageManager.GET_SIGNATURES
+                    )
+                    @Suppress("DEPRECATION")
+                    info.signatures?.map { it.toByteArray() }
+                        ?: emptyList()
+                }
+            if (certs.isNotEmpty()) {
+                val digest = MessageDigest.getInstance("SHA-256")
+                    .digest(certs[0])
+                signatureSha =
+                    digest.joinToString("") { "%02x".format(it) }
+            }
+        } catch (e: Exception) {
+            signatureSha = null
+        }
+        var installer: String? = null
+        try {
+            installer = if (Build.VERSION.SDK_INT >= 30) {
+                appContext.packageManager
+                    .getInstallSourceInfo(appContext.packageName)
+                    .installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.packageManager
+                    .getInstallerPackageName(appContext.packageName)
+            }
+        } catch (e: Exception) {
+            installer = null
+        }
+        return mapOf(
+            "signatureSha256" to signatureSha,
+            "installerPackage" to installer,
+            "integrity" to "unavailable"
+        )
     }
 
     /** SHA-256 of this device's ANDROID_ID and the app package:

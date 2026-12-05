@@ -41,6 +41,18 @@ configure<ApplicationExtension> {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            // Shield (M5 P5): obfuscation for RELEASE builds
+            // only — the CI pipeline builds debug, which this
+            // never touches. R8 + resource shrinking raise the
+            // cost of patching the premium checks. The release
+            // build itself is first exercised at M6 (store
+            // signing), where any keep-rule fixes land.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 }
