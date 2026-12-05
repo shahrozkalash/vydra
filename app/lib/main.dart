@@ -6508,7 +6508,19 @@ class _EditorScreenState extends State<EditorScreen> {
   /// horizontal, at the bottom of the right column. The strip
   /// drops its portrait clearance here because the tab bar sits
   /// in the column flow instead of floating over the body.
+  /// The landscape WORKSTATION layout (Premium Feel round,
+  /// from Sheroz's desktop Aura reference): header on top;
+  /// centre-left the stage; RIGHT a docked inspector column
+  /// (~300-340dp) where the active tool panel lives as a
+  /// full-height scrolling rail; the tools strip riding above
+  /// the timeline (the cleaner option — the left edge stays
+  /// the stage's, and the strip keeps its full-width row);
+  /// BOTTOM the timeline spanning the full width; the glass
+  /// tab bar under everything. Portrait keeps its bottom-panel
+  /// system unchanged.
   Widget _buildLandscapeScaffold() {
+    final double inspectorWidth =
+        (MediaQuery.sizeOf(context).width * 0.34).clamp(300.0, 340.0);
     return Scaffold(
       body: Container(
         decoration: const BoxDecoration(
@@ -6520,33 +6532,31 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
         child: SafeArea(
           bottom: false,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: Column(
             children: <Widget>[
+              _buildEditorHeader(),
               Expanded(
-                flex: 11,
-                child: Column(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    _buildEditorHeader(),
                     Expanded(child: _buildPreview(fill: true)),
+                    SizedBox(
+                      width: inspectorWidth,
+                      child: _buildInspector(),
+                    ),
                   ],
                 ),
               ),
-              Expanded(
-                flex: 9,
-                child: Column(
-                  children: <Widget>[
-                    Expanded(child: _buildLandscapeSide()),
-                    // Same Export & License swap as portrait: no
-                    // strip while the export card is up (the tab
-                    // bar sits in this column's flow, so no
-                    // clearance spacer is needed).
-                    if (_tab != 5)
-                      _buildToolsStrip(reserveNavSpace: false),
-                    _buildNavBar(),
-                  ],
-                ),
-              ),
+              // Same Export & License swap as portrait: no
+              // strip while the export card is up.
+              if (_tab != 5) _buildToolsStrip(reserveNavSpace: false),
+              // The timeline follows the same rule as
+              // everywhere else (_showTimeline: the Edit tab
+              // with a ready clip) — here it spans the width
+              // under the stage, transport header included, as
+              // the settled transport rule keeps it.
+              if (_showTimeline) _buildTimeline(),
+              _buildNavBar(),
             ],
           ),
         ),
@@ -6554,31 +6564,46 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The right column's middle in landscape: the Export tab
-  /// keeps its scrolling card area; the editing tabs show the
-  /// open tool panels over the timeline block, scrolling
-  /// vertically when a short landscape screen cannot fit them.
-  Widget _buildLandscapeSide() {
+  /// The docked inspector: the ONE active panel (the same
+  /// _activePanel resolver as portrait — exclusivity by
+  /// construction) as a full-height scrolling column in a
+  /// glass dock; the colour panel reads as a grading rail
+  /// there (looks, dials, wheels, sliders in one scroll). The
+  /// Export tab docks its card area here instead. With no
+  /// panel open, a plain hint sits in the dock — never a fake
+  /// panel. The column scrolls internally, so the no-overflow
+  /// rule holds in landscape too.
+  Widget _buildInspector() {
     if (_tab == 5) {
       return _buildExportStage();
     }
-    // The same single active panel as portrait (exclusivity
-    // by construction via _activePanel); the side column
-    // itself scrolls, and the stage lives in the other
-    // column, so landscape never had the crush problem.
     final ({String id, Widget panel})? active = _activePanel();
-    return SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (active != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+    return Container(
+      margin: const EdgeInsets.fromLTRB(0, 12, 16, 4),
+      decoration: BoxDecoration(
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: active == null
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(20),
+                child: Text(
+                  'Pick a tool below — its panel docks here.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ),
+            )
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(8),
               child: active.panel,
             ),
-          if (_showTimeline) _buildTimeline(),
-        ],
-      ),
     );
   }
 
