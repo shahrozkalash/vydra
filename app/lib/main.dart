@@ -11,6 +11,7 @@ import 'package:mobile_video_pro/mobile_video_pro.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
+import 'ai_connect.dart';
 import 'audio_studio.dart';
 import 'grade_lut.dart';
 import 'photo_layers.dart';
@@ -167,6 +168,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
       EditorTool('Brush Tracker', Icons.brush, premium: true),
       EditorTool('Object Remover', Icons.auto_fix_high, premium: true),
       EditorTool('Best Thumbnail', Icons.image_search),
+      EditorTool('Connect AI', Icons.key_outlined),
     ],
   ),
   EditorTab(
@@ -986,6 +988,24 @@ class _ProjectCard extends StatelessWidget {
 /// whether a load is in flight. The editor's sync logic (see
 /// _EditorScreenState's _syncTrackPlayer) drives it from the
 /// main transport.
+/// One message in the Connect AI chat (Phase 8 revised).
+/// [planJson] carries a plan extracted SILENTLY from the AI's
+/// reply — the chat UI shows only the plain words plus an
+/// "Apply this edit" button, never the JSON itself.
+class _AiChatEntry {
+  const _AiChatEntry({
+    required this.fromUser,
+    required this.text,
+    this.planJson,
+    this.isError = false,
+  });
+
+  final bool fromUser;
+  final String text;
+  final String? planJson;
+  final bool isError;
+}
+
 class _TrackPlayer {
   VideoPlayerController? controller;
 
@@ -1415,6 +1435,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _photoDoc = widget.project.photoDoc;
     _prepareAndLoad();
     _loadJobs();
+    _loadAiConnection();
     // Simple Door (Phase 8): a vydra://plan link that launched
     // the app is waiting in the plugin's stash — take it once
     // the first frame is up; links that arrive while this
@@ -1635,6 +1656,8 @@ class _EditorScreenState extends State<EditorScreen> {
     _trackSub?.cancel();
     _planTextController.dispose();
     _askAiController.dispose();
+    _aiKeyController.dispose();
+    _aiChatController.dispose();
     MobileVideoPublisher().setPlanLinkHandler(null);
     _timelineScroll.dispose();
     _gradeStillTimer?.cancel();
@@ -5688,6 +5711,22 @@ class _EditorScreenState extends State<EditorScreen> {
   final TextEditingController _askAiController =
       TextEditingController();
 
+  /// Connect AI (Phase 8 revised): the connector-style BYOK
+  /// state. The key itself is NEVER held in a field — it lives
+  /// in the plugin's Keystore store and inside [_aiProvider]
+  /// (which needs it to sign requests); it is never written
+  /// to the project, prefs or logs.
+  bool _aiConnected = false;
+  bool _aiConnectBusy = false;
+  String? _aiConnectNote;
+  AiProvider? _aiProvider;
+  final TextEditingController _aiKeyController =
+      TextEditingController();
+  final TextEditingController _aiChatController =
+      TextEditingController();
+  final List<_AiChatEntry> _aiChat = <_AiChatEntry>[];
+  bool _aiChatBusy = false;
+
   // ------------------------------------------------------------------
   // Photo Editor (Phase 6): the layer document mirror, the
   // selected layer, the open photo panel, and the composite
@@ -6168,6 +6207,320 @@ class _EditorScreenState extends State<EditorScreen> {
     } catch (e) {
       _showSnack(context, 'Sharing failed — $e');
     }
+  }
+
+  // ------------------------------------------------------------------
+  // Connect AI (Phase 8 revised): connector-style BYOK. The
+  // user pastes their own Gemini API key; one tiny real
+  // request tests it; only a passing key is stored (in the
+  // plugin's Keystore-backed store). The chat box then talks
+  // to the provider directly from this phone — no Vydra
+  // server, no logging — and any plan in a reply is extracted
+  // silently into an "Apply this edit" button that runs the
+  // SAME check preview as every other door entry.
+  // ------------------------------------------------------------------
+
+  /// Restores the connection state from the key store: a
+  /// stored Gemini key means "connected" (the key was tested
+  /// when it was saved).
+  Future<void> _loadAiConnection() async {
+    final String? key = await AiKeyStore().readKey('gemini');
+    if (!mounted) return;
+    if (key != null && key.isNotEmpty) {
+      setState(() {
+        _aiProvider = GeminiProvider(key);
+        _aiConnected = true;
+      });
+    }
+  }
+
+  /// Test connection: one tiny real request with the pasted
+  /// key. Only on success is the key stored and the chat
+  /// unlocked — a bad key is never saved.
+  Future<void> _testAiConnection() async {
+    final String key = _aiKeyController.text.trim();
+    if (key.isEmpty) {
+      setState(() => _aiConnectNote = 'Paste your key first.');
+      return;
+    }
+    setState(() {
+      _aiConnectBusy = true;
+      _aiConnectNote = null;
+    });
+    final GeminiProvider probe = GeminiProvider(key);
+    try {
+      await probe.testConnection();
+    } on AiChatException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _aiConnectBusy = false;
+        _aiConnectNote = e.message;
+      });
+      return;
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _aiConnectBusy = false;
+        _aiConnectNote = 'Your AI couldn\'t be reached — '
+            'check the connection and try again.';
+      });
+      return;
+    }
+    await AiKeyStore().saveKey('gemini', key);
+    if (!mounted) return;
+    setState(() {
+      _aiConnectBusy = false;
+      _aiConnected = true;
+      _aiProvider = probe;
+      _aiConnectNote = null;
+      _aiKeyController.clear();
+    });
+    _showSnack(context, 'Connected — Gemini is ready.');
+  }
+
+  /// Disconnect: wipe the stored key and the whole chat.
+  Future<void> _disconnectAi() async {
+    await AiKeyStore().deleteKey('gemini');
+    if (!mounted) return;
+    setState(() {
+      _aiConnected = false;
+      _aiProvider = null;
+      _aiChat.clear();
+      _aiChatController.clear();
+      _aiConnectNote =
+          'Disconnected — your key was wiped from this phone.';
+    });
+  }
+
+  /// A compact, truthful summary of the open project for the
+  /// AI: clip count, per-clip durations, the total, existing
+  /// captions — so plans use real indices and timings.
+  String _projectSummary() {
+    if (_clips.isEmpty) {
+      return 'The project has no clips yet — plans will be '
+          'refused until a clip exists.';
+    }
+    final StringBuffer b = StringBuffer(
+        'The project has ${_clips.length} clip(s) on the main '
+        'track (indices are 0-based):');
+    for (int i = 0; i < _clips.length; i++) {
+      b.write(' clip $i runs '
+          '${(_clips[i].durationMs / 1000).toStringAsFixed(1)}s;');
+    }
+    b.write(' the whole edit is '
+        '${(_editDurationMs / 1000).toStringAsFixed(1)}s long.');
+    if (_texts.isNotEmpty) {
+      b.write(' It already has ${_texts.length} caption(s):');
+      for (final TextItem t in _texts.take(5)) {
+        b.write(' "${t.text}" '
+            '(${(t.startMs / 1000).toStringAsFixed(1)}s–'
+            '${(t.endMs / 1000).toStringAsFixed(1)}s);');
+      }
+    }
+    b.write(' Audio normalization is '
+        '${widget.project.normalizeAudio ? 'on' : 'off'}.');
+    return b.toString();
+  }
+
+  /// The system instruction for the connected chat: the door's
+  /// plan format and rules, plus the project summary.
+  String _aiSystemInstruction() {
+    return 'You are the editing assistant inside the Vydra '
+        'video editor, chatting with the user. ${_projectSummary()}\n\n'
+        'When the user asks for an edit, reply with one short '
+        'friendly sentence, then the plan as a JSON code block, '
+        'and nothing after the block. Plan format: {"steps": '
+        '[{"action": "...", "args": {...}, "reason": "..."}]} '
+        '— at most 6 steps. Use the real clip indices and '
+        'durations from the summary above.\n\n'
+        'Actions you may use:\n'
+        '- set_grade: args {"index": 0, "grade": {...}}. Grade '
+        'keys: exposure (-3 to 3), contrast (0 to 2, 1 = '
+        'unchanged), saturation (0 to 3, 1 = unchanged), '
+        'temperature, tint, highlights, shadows, whites, '
+        'blacks, vibrance, brilliance (all -1 to 1), fade, '
+        'vignette, grain (0 to 1).\n'
+        '- set_fades: args {"index": 0, "fade_in_ms": 600, '
+        '"fade_out_ms": 900} — audio fades in milliseconds.\n'
+        '- add_text: args {"text": "...", "start": 0, '
+        '"end": 3, "position": "bottom", "font_size": 56, '
+        '"color": "#FFFFFF"} — start and end in seconds; '
+        'position is top, center or bottom.\n'
+        '- set_normalize: args {"enabled": true}.\n'
+        '- set_volume: args {"index": 0, "volume": 1.2} — '
+        '0 to 2, 1 = unchanged.\n'
+        '- set_speed: args {"index": 0, "speed": 1.25} — '
+        '0.25 to 4.\n'
+        '- trim_clip: args {"index": 0, "start": 0, '
+        '"end": 5} — start and end in seconds.\n'
+        '- remove_clip: args {"index": 0}.\n\n'
+        'Plans cannot add transitions, per-clip fit or looks, '
+        'or DJ blends, and must never invent file paths. If '
+        'the user is just chatting or asking a question, '
+        'answer in plain words with NO plan and NO code block.';
+  }
+
+  /// Extracts a plan from an AI reply, silently. Returns the
+  /// words to show (with any JSON removed) and the plan JSON
+  /// when one validated. A reply whose JSON-looking part does
+  /// not validate never reaches the screen raw — the user
+  /// gets a plain note instead.
+  ({String text, String? planJson}) _extractPlan(String reply) {
+    String? candidate;
+    int spanStart = -1;
+    int spanEnd = -1;
+    final RegExp fenced =
+        RegExp(r'```(?:json)?\s*([\s\S]*?)```');
+    final Match? fm = fenced.firstMatch(reply);
+    if (fm != null) {
+      candidate = fm.group(1);
+      spanStart = fm.start;
+      spanEnd = fm.end;
+    } else {
+      final int openBrace = reply.indexOf('{');
+      final int openList = reply.indexOf('[');
+      final int open = openBrace < 0
+          ? openList
+          : (openList < 0 ? openBrace : math.min(openBrace, openList));
+      if (open >= 0) {
+        final int close =
+            math.max(reply.lastIndexOf('}'), reply.lastIndexOf(']'));
+        if (close > open) {
+          candidate = reply.substring(open, close + 1);
+          spanStart = open;
+          spanEnd = close + 1;
+        }
+      }
+    }
+    if (candidate == null) {
+      return (text: reply.trim(), planJson: null);
+    }
+    // Only a candidate that actually talks about plan steps
+    // counts as a plan attempt — a stray brace in prose is
+    // left exactly as the AI wrote it.
+    if (!candidate.contains('"action"') &&
+        !candidate.contains('"steps"')) {
+      return (text: reply.trim(), planJson: null);
+    }
+    final String clean = (reply.substring(0, spanStart) +
+            reply.substring(spanEnd))
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .trim();
+    final String? valid = _validatePlanJson(candidate.trim());
+    if (valid != null) {
+      return (
+        text: clean.isEmpty
+            ? 'Here\'s the edit you asked for — check it '
+                'below, then tap Apply.'
+            : clean,
+        planJson: valid,
+      );
+    }
+    return (
+      text: clean.isEmpty
+          ? 'Your AI sent an edit Vydra couldn\'t read — try '
+              'asking again in different words.'
+          : '$clean\n\n(Your AI also sent an edit Vydra '
+              'couldn\'t read — try asking again.)',
+      planJson: null,
+    );
+  }
+
+  /// Shape-checks a candidate plan: a list of steps, or an
+  /// object with a steps list, where every step is an object
+  /// with an action string. Returns the JSON to hand to the
+  /// door (bare lists are wrapped), or null.
+  String? _validatePlanJson(String raw) {
+    try {
+      final dynamic decoded = jsonDecode(raw);
+      bool stepsOk(dynamic steps) {
+        if (steps is! List || steps.isEmpty) return false;
+        for (final dynamic s in steps) {
+          if (s is! Map || s['action'] is! String) return false;
+        }
+        return true;
+      }
+
+      if (decoded is List && stepsOk(decoded)) {
+        return jsonEncode(<String, dynamic>{'steps': decoded});
+      }
+      if (decoded is Map && stepsOk(decoded['steps'])) {
+        return raw;
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
+
+  /// Sends the chat box's current words to the connected AI
+  /// and appends its reply — with any plan extracted into an
+  /// Apply button, and any failure as a plain chat message.
+  Future<void> _sendAiChat() async {
+    final AiProvider? provider = _aiProvider;
+    final String text = _aiChatController.text.trim();
+    if (provider == null || text.isEmpty || _aiChatBusy) return;
+    setState(() {
+      _aiChat.add(_AiChatEntry(fromUser: true, text: text));
+      _aiChatController.clear();
+      _aiChatBusy = true;
+    });
+    List<AiChatMessage> history = <AiChatMessage>[
+      for (final _AiChatEntry e in _aiChat)
+        if (!e.isError)
+          AiChatMessage(fromUser: e.fromUser, text: e.text),
+    ];
+    if (history.length > 12) {
+      history = history.sublist(history.length - 12);
+    }
+    try {
+      final String reply = await provider.chat(
+        systemInstruction: _aiSystemInstruction(),
+        history: history,
+      );
+      if (!mounted) return;
+      final ({String text, String? planJson}) parsed =
+          _extractPlan(reply);
+      setState(() {
+        _aiChatBusy = false;
+        _aiChat.add(_AiChatEntry(
+          fromUser: false,
+          text: parsed.text,
+          planJson: parsed.planJson,
+        ));
+      });
+    } on AiChatException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _aiChatBusy = false;
+        _aiChat.add(_AiChatEntry(
+            fromUser: false, text: e.message, isError: true));
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _aiChatBusy = false;
+        _aiChat.add(_AiChatEntry(
+          fromUser: false,
+          text: 'Your AI couldn\'t be reached — check the '
+              'key or connection and try again.',
+          isError: true,
+        ));
+      });
+    }
+  }
+
+  /// "Apply this edit" under a chat reply: the extracted plan
+  /// goes through the SAME check preview as every other door
+  /// entry, in the AI Edit Session panel.
+  void _applyChatPlan(_AiChatEntry entry) {
+    final String? planJson = entry.planJson;
+    if (planJson == null) return;
+    setState(() {
+      _tab = 4;
+      _aiPanel = 'session';
+    });
+    _loadSimplePlan('An edit from your AI', planJson);
   }
 
   /// Checks the plan text end to end (the door's propose_plan):
@@ -7249,6 +7602,8 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Widget _buildAiPanel() {
     switch (_aiPanel) {
+      case 'connect':
+        return _buildConnectCard();
       case 'match':
         return _buildMatchCard();
       case 'jobs':
@@ -7259,6 +7614,321 @@ class _EditorScreenState extends State<EditorScreen> {
       default:
         return _buildSessionCard();
     }
+  }
+
+  /// The Connect AI card (Phase 8 revised): connector-style
+  /// BYOK. Unconnected it is the connect screen (guide, key
+  /// paste field, Test connection); connected it becomes the
+  /// chat box. The key is never shown again once saved.
+  Widget _buildConnectCard() {
+    if (!_aiConnected) {
+      return _aiCardShell(
+        title: 'Connect your AI',
+        icon: Icons.key_outlined,
+        children: <Widget>[
+          const Text(
+            'Connect your own AI and chat with it right here. '
+            'Describe an edit, your AI plans it, Vydra checks '
+            'the plan, and you tap Apply — all without leaving '
+            'the app.',
+            style: TextStyle(
+                fontSize: 12, color: VydraColors.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'The free Gemini and ChatGPT apps can\'t be '
+            'connected — they don\'t accept connections. What '
+            'connects here is an API key, and Google gives '
+            'Gemini keys away free in AI Studio.',
+            style: TextStyle(
+                fontSize: 12, color: VydraColors.textSecondary),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            decoration: BoxDecoration(
+              color: VydraColors.surface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: VydraColors.border),
+            ),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            child: const Row(
+              children: <Widget>[
+                Icon(Icons.auto_awesome,
+                    size: 19, color: VydraColors.silver),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Google Gemini',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: VydraColors.textPrimary),
+                  ),
+                ),
+                Text(
+                  'Free key',
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: VydraColors.silver),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            '1. Get a free key — the button opens Google AI '
+            'Studio. Sign in, tap "Create API key", and copy '
+            'the key.\n'
+            '2. Paste the key here and tap Test connection. '
+            'Vydra makes one tiny request to check it works — '
+            'only then is the key saved.',
+            style: TextStyle(
+                fontSize: 12, color: VydraColors.textSecondary),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                try {
+                  await MobileVideoPublisher()
+                      .openUrl('https://aistudio.google.com/apikey');
+                } catch (_) {
+                  if (mounted) {
+                    _showSnack(context,
+                        'Couldn\'t open the browser — visit '
+                        'aistudio.google.com/apikey');
+                  }
+                }
+              },
+              icon: const Icon(Icons.open_in_browser, size: 15),
+              label: const Text('Get a free key from Google AI Studio'),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _aiKeyController,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textPrimary,
+              fontFamily: 'monospace',
+            ),
+            decoration: InputDecoration(
+              hintText: 'Paste your Gemini API key here',
+              hintStyle: const TextStyle(
+                  fontSize: 12, color: VydraColors.textTertiary),
+              filled: true,
+              fillColor: VydraColors.surface,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide:
+                    const BorderSide(color: VydraColors.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+                borderSide:
+                    const BorderSide(color: VydraColors.border),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _aiConnectBusy ? null : _testAiConnection,
+              icon: const Icon(Icons.wifi_tethering, size: 16),
+              label: Text(
+                  _aiConnectBusy ? 'Testing…' : 'Test connection'),
+            ),
+          ),
+          if (_aiConnectNote != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              _aiConnectNote!,
+              style: const TextStyle(
+                  fontSize: 12, color: VydraColors.error),
+            ),
+          ],
+          const SizedBox(height: 10),
+          const Text(
+            'Your key stays on this phone, encrypted in the '
+            'phone\'s secure keystore. Vydra sends it only to '
+            'Google when you chat — never to Vydra\'s makers, '
+            'and it is never written into your projects. '
+            'Disconnect wipes it. Chatting is free within '
+            'Google\'s free limits; heavy use can hit Google\'s '
+            'daily cap.\n\n'
+            'No key? In AI Edit Session you can also describe '
+            'an edit and share it to the AI app you already '
+            'use instead.',
+            style: TextStyle(
+                fontSize: 11, color: VydraColors.textTertiary),
+          ),
+        ],
+      );
+    }
+    // Connected: the chat box.
+    return _aiCardShell(
+      title: 'Your AI',
+      icon: Icons.forum_outlined,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            const Icon(Icons.check_circle_outline,
+                size: 16, color: VydraColors.silver),
+            const SizedBox(width: 6),
+            const Expanded(
+              child: Text(
+                'Connected to Gemini',
+                style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary),
+              ),
+            ),
+            TextButton(
+              onPressed: _disconnectAi,
+              child: const Text('Disconnect'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        if (_aiChat.isEmpty)
+          const Text(
+            'Ask for an edit in your own words — "make it '
+            'warmer and put my name at the start". Your AI '
+            'plans it, Vydra checks it, and you tap Apply. '
+            'You can also just ask questions about your video.',
+            style: TextStyle(
+                fontSize: 12, color: VydraColors.textSecondary),
+          ),
+        for (final _AiChatEntry entry in _aiChat) ...<Widget>[
+          _buildChatBubble(entry),
+          if (entry.planJson != null) ...<Widget>[
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () => _applyChatPlan(entry),
+                icon:
+                    const Icon(Icons.playlist_add_check, size: 16),
+                label: const Text('Apply this edit'),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+        ],
+        if (_aiChatBusy) ...<Widget>[
+          const Row(
+            children: <Widget>[
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(width: 8),
+              Text(
+                'Your AI is thinking…',
+                style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+        ],
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                controller: _aiChatController,
+                minLines: 1,
+                maxLines: 3,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: VydraColors.textPrimary,
+                ),
+                decoration: InputDecoration(
+                  hintText: 'Describe an edit…',
+                  hintStyle: const TextStyle(
+                      fontSize: 12.5,
+                      color: VydraColors.textTertiary),
+                  filled: true,
+                  fillColor: VydraColors.surface,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(
+                        color: VydraColors.border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(
+                        color: VydraColors.border),
+                  ),
+                ),
+                onSubmitted: (_) => _sendAiChat(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filled(
+              onPressed: _aiChatBusy ? null : _sendAiChat,
+              icon: const Icon(Icons.send, size: 17),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// One chat bubble: the user's words right-aligned on a
+  /// silver-tinted bubble, the AI's left-aligned on the plain
+  /// surface; failures read as plain error text.
+  Widget _buildChatBubble(_AiChatEntry entry) {
+    if (entry.isError) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Icon(Icons.error_outline,
+              size: 15, color: VydraColors.error),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              entry.text,
+              style: const TextStyle(
+                  fontSize: 12.5, color: VydraColors.error),
+            ),
+          ),
+        ],
+      );
+    }
+    return Align(
+      alignment:
+          entry.fromUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints:
+            BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
+        decoration: BoxDecoration(
+          color: entry.fromUser
+              ? VydraColors.accentSoft
+              : VydraColors.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: VydraColors.border),
+        ),
+        padding:
+            const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Text(
+          entry.text,
+          style: const TextStyle(
+              fontSize: 12.5, color: VydraColors.textPrimary),
+        ),
+      ),
+    );
   }
 
   /// A plain-words section header inside the AI Edit Session
@@ -14607,6 +15277,13 @@ class _EditorScreenState extends State<EditorScreen> {
       // Round 4 brains verify.
       final List<EditorTool> tools = kEditorTabs[_tab].tools;
       return <Widget>[
+        _DockTile(
+          icon: Icons.key_outlined,
+          label: 'Connect AI',
+          selected: _aiPanel == 'connect',
+          onTap: () => _toggleAiPanel('connect'),
+        ),
+        const SizedBox(width: 6),
         _DockTile(
           icon: Icons.movie_filter_outlined,
           label: 'Match This Edit',

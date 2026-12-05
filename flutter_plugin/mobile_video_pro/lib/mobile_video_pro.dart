@@ -17,3 +17,4 @@ export 'src/photo_composite.dart';
 export 'src/audio_studio.dart';
 export 'src/aaf.dart';
 export 'src/publisher.dart';
+export 'src/ai_keys.dart';

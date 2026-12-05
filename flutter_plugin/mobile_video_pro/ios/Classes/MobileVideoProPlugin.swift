@@ -264,6 +264,26 @@ public class MobileVideoProPlugin: NSObject, FlutterPlugin, FlutterStreamHandler
         case "shareText":
             let args = call.arguments as? [String: Any]
             shareText(text: args?["text"] as? String, result: result)
+        case "openUrl":
+            let args = call.arguments as? [String: Any]
+            if let urlString = args?["url"] as? String,
+               let url = URL(string: urlString) {
+                UIApplication.shared.open(url)
+                result(nil)
+            } else {
+                result(FlutterError(code: "open_failed",
+                                    message: "No URL to open.",
+                                    details: nil))
+            }
+        case "readAiKey":
+            // Connect AI keys arrive with the iOS build; "no
+            // key" keeps the panel in its honest unconnected
+            // state.
+            result(nil)
+        case "saveAiKey", "deleteAiKey":
+            result(FlutterError(code: "ai_keys_not_supported",
+                                message: "AI keys arrive with the iOS build.",
+                                details: nil))
         case "takePendingPlanLink":
             // Simple Door deep links arrive with the iOS build;
             // the Dart side treats nil as "no link", never an

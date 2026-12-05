@@ -50,6 +50,12 @@ class MobileVideoPublisher {
   Future<void> shareFile(String path) =>
       _methods.invokeMethod<void>('shareFile', {'path': path});
 
+  /// Opens [url] in the device browser (ACTION_VIEW on
+  /// Android, UIApplication.open on iOS). Connect AI's "Get a
+  /// free key" button uses it to reach Google AI Studio.
+  Future<void> openUrl(String url) =>
+      _methods.invokeMethod<void>('openUrl', {'url': url});
+
   /// Presents the platform share sheet carrying plain [text]
   /// (ACTION_SEND on Android, UIActivityViewController on iOS).
   /// The Simple Door's "Ask my AI" hand-off: the text is a fixed

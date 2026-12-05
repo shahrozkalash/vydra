@@ -42,6 +42,9 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -51,7 +54,12 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.KeyStore
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -406,6 +414,14 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "publishToGallery" -> publishToGallery(call.argument<String>("path"), result)
             "shareFile" -> shareFile(call.argument<String>("path"), result)
             "shareText" -> shareText(call.argument<String>("text"), result)
+            "openUrl" -> openUrl(call.argument<String>("url"), result)
+            "saveAiKey" -> saveAiKey(
+                call.argument<String>("provider"),
+                call.argument<String>("key"),
+                result
+            )
+            "readAiKey" -> readAiKey(call.argument<String>("provider"), result)
+            "deleteAiKey" -> deleteAiKey(call.argument<String>("provider"), result)
             "takePendingPlanLink" -> {
                 val link = pendingPlanLink
                 pendingPlanLink = null
@@ -458,6 +474,135 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         if (data.scheme != "vydra") return false
         pendingPlanLink = data.toString()
         return true
+    }
+
+    /** Opens a URL in the device browser — Connect AI's
+     *  "Get a free key" button. */
+    private fun openUrl(url: String?, result: MethodChannel.Result) {
+        if (url.isNullOrBlank()) {
+            result.error("open_failed", "No URL to open.", null)
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+            result.success(null)
+        } catch (e: Exception) {
+            result.error("open_failed", e.message, null)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Connect AI key store (Phase 8 revised): the user's own
+    // provider API keys, encrypted at rest with an Android
+    // Keystore AES/GCM key. The ciphertext lives in a private
+    // SharedPreferences file; the plaintext exists only in
+    // memory during a call and is never logged.
+    // ------------------------------------------------------------------
+
+    private fun aiSecretKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply {
+            load(null)
+        }
+        (ks.getKey("vydra_ai_key_v1", null) as? SecretKey)?.let {
+            return it
+        }
+        val gen = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore"
+        )
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                "vydra_ai_key_v1",
+                KeyProperties.PURPOSE_ENCRYPT or
+                    KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(
+                    KeyProperties.ENCRYPTION_PADDING_NONE
+                )
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    private fun aiKeyPrefs() = appContext.getSharedPreferences(
+        "vydra_ai_keys", Context.MODE_PRIVATE
+    )
+
+    private fun saveAiKey(
+        provider: String?,
+        key: String?,
+        result: MethodChannel.Result
+    ) {
+        if (provider.isNullOrBlank() || key.isNullOrBlank()) {
+            result.error(
+                "ai_key_invalid",
+                "A provider and a non-empty key are required.",
+                null
+            )
+            return
+        }
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, aiSecretKey())
+            val ct = cipher.doFinal(key.toByteArray(Charsets.UTF_8))
+            val packed =
+                Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
+                    ":" +
+                    Base64.encodeToString(ct, Base64.NO_WRAP)
+            aiKeyPrefs().edit()
+                .putString("key_$provider", packed).apply()
+            result.success(null)
+        } catch (e: Exception) {
+            result.error("ai_key_failed", e.message, null)
+        }
+    }
+
+    private fun readAiKey(
+        provider: String?,
+        result: MethodChannel.Result
+    ) {
+        if (provider.isNullOrBlank()) {
+            result.success(null)
+            return
+        }
+        val packed = aiKeyPrefs().getString("key_$provider", null)
+        if (packed == null) {
+            result.success(null)
+            return
+        }
+        try {
+            val parts = packed.split(":")
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                aiSecretKey(),
+                GCMParameterSpec(
+                    128,
+                    Base64.decode(parts[0], Base64.NO_WRAP)
+                )
+            )
+            val plain =
+                cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP))
+            result.success(String(plain, Charsets.UTF_8))
+        } catch (e: Exception) {
+            // Corrupt entry or a rotated Keystore key: wipe it
+            // and report "no key" rather than failing the panel.
+            aiKeyPrefs().edit().remove("key_$provider").apply()
+            result.success(null)
+        }
+    }
+
+    private fun deleteAiKey(
+        provider: String?,
+        result: MethodChannel.Result
+    ) {
+        if (!provider.isNullOrBlank()) {
+            aiKeyPrefs().edit().remove("key_$provider").apply()
+        }
+        result.success(null)
     }
 
     /** ACTION_SEND chooser carrying plain text — the Simple
