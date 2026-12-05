@@ -5698,6 +5698,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// the bottom image layer's raw photo instead of the stack.
   bool _photoComparing = false;
 
+  /// The red-tint mask overlay's raster (Phase 6b), refreshed
+  /// whenever the selected layer's mask changes.
+  String? _maskOverlayPath;
+  String? _maskOverlayLayerId;
+
   /// Canvas crop (Phase 6d): true while the crop rectangle is
   /// armed on the stage from the Canvas panel.
   bool _photoCropArmed = false;
@@ -14164,6 +14169,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _photoPreviewKey = key;
         _photoPreviewBusy = false;
       });
+      if (_showMask) _refreshMaskOverlay();
     } catch (_) {
       if (!mounted || seq != _photoRenderSeq) return;
       setState(() {
@@ -14440,6 +14446,10 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _buildPhotoDocStage() {
     final PhotoDoc doc = _photoDoc!;
     final PhotoLayer? selected = _selectedPhotoLayer;
+    final bool maskMode = _tab == 2 &&
+        _photoPanel == 'mask' &&
+        selected != null &&
+        selected.type != 'adjustment';
     final bool transformable = selected != null &&
         !selected.locked &&
         selected.visible &&
@@ -14486,7 +14496,49 @@ class _EditorScreenState extends State<EditorScreen> {
                         ),
                       ),
                     ),
-                  if (transformable)
+                  if (_showMask &&
+                      selected != null &&
+                      selected.hasMask &&
+                      _maskOverlayPath != null &&
+                      _maskOverlayLayerId == selected.id)
+                    Positioned.fill(
+                      child: Opacity(
+                        opacity: 0.55,
+                        child: ColorFiltered(
+                          colorFilter: const ColorFilter.mode(
+                            Color(0xFFFF3B30),
+                            BlendMode.srcIn,
+                          ),
+                          child: Image.file(
+                            File(_maskOverlayPath!),
+                            fit: BoxFit.fill,
+                            gaplessPlayback: true,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_maskStrokePoints != null)
+                    Positioned.fill(
+                      child: CustomPaint(
+                        painter: _MaskStrokePainter(
+                          points: _maskStrokePoints!,
+                          sizeFrac: _maskBrushSize,
+                          erase: _maskErase,
+                        ),
+                      ),
+                    ),
+                  if (maskMode)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onPanStart: (DragStartDetails details) =>
+                            _maskPanStart(details, rect.size),
+                        onPanUpdate: (DragUpdateDetails details) =>
+                            _maskPanUpdate(details, rect.size),
+                        onPanEnd: _maskPanEnd,
+                      ),
+                    )
+                  else if (transformable)
                     Positioned.fill(
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
@@ -14565,6 +14617,273 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   // ---------------------------------------------------------------
+  // Layer masks (Phase 6b): brush painting on the stage. A
+  // stroke is collected in canvas fractions, thinned, rounded
+  // and committed as ONE history entry; the compositor reads
+  // the rasterized mask's alpha as the reveal amount.
+  // ---------------------------------------------------------------
+
+  double _r4(double v) => (v * 10000).round() / 10000;
+
+  void _maskPanStart(DragStartDetails details, Size canvasPx) {
+    if (canvasPx.width <= 0 || canvasPx.height <= 0) return;
+    setState(() {
+      _maskStrokePoints = <double>[
+        _r4((details.localPosition.dx / canvasPx.width).clamp(0.0, 1.0)),
+        _r4((details.localPosition.dy / canvasPx.height).clamp(0.0, 1.0)),
+      ];
+    });
+  }
+
+  void _maskPanUpdate(DragUpdateDetails details, Size canvasPx) {
+    final List<double>? points = _maskStrokePoints;
+    if (points == null || points.length < 2) return;
+    final double x =
+        (details.localPosition.dx / canvasPx.width).clamp(0.0, 1.0);
+    final double y =
+        (details.localPosition.dy / canvasPx.height).clamp(0.0, 1.0);
+    final double dx = x - points[points.length - 2];
+    final double dy = y - points[points.length - 1];
+    if (dx * dx + dy * dy < 0.004 * 0.004) return;
+    setState(() {
+      points.add(_r4(x));
+      points.add(_r4(y));
+    });
+  }
+
+  void _maskPanEnd(DragEndDetails details) {
+    final List<double>? points = _maskStrokePoints;
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    setState(() {
+      _maskStrokePoints = null;
+    });
+    if (points == null || points.length < 2 || layer == null) return;
+    final PhotoMaskStroke stroke = PhotoMaskStroke(
+      erase: _maskErase,
+      size: _maskBrushSize,
+      softness: _maskBrushSoftness,
+      opacity: _maskBrushOpacity,
+      points: points,
+    );
+    setState(() {
+      _setPhotoLayer(layer.copyWith(
+        maskStrokes: <PhotoMaskStroke>[...layer.maskStrokes, stroke],
+      ));
+    });
+    _commitPhotoDoc();
+    _refreshMaskOverlay();
+  }
+
+  /// Re-rasterizes the selected layer's mask for the Show-mask
+  /// overlay, at the preview's render size.
+  Future<void> _refreshMaskOverlay() async {
+    final PhotoDoc? doc = _photoDoc;
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (!_showMask || doc == null || layer == null || !layer.hasMask) {
+      if (_maskOverlayPath != null && mounted) {
+        setState(() {
+          _maskOverlayPath = null;
+          _maskOverlayLayerId = null;
+        });
+      }
+      return;
+    }
+    final double scale = math.min(
+      1.0,
+      1024.0 / math.max(doc.canvasWidth, doc.canvasHeight),
+    );
+    final int w = math.max(2, (doc.canvasWidth * scale).round());
+    final int h = math.max(2, (doc.canvasHeight * scale).round());
+    final String? path = await _rasterizeMaskPng(layer, w, h);
+    if (!mounted) return;
+    setState(() {
+      _maskOverlayPath = path;
+      _maskOverlayLayerId = layer.id;
+    });
+  }
+
+  Widget _buildPhotoMaskPanel() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (layer == null || layer.type == 'adjustment') {
+      return _aiCardShell(
+        title: 'Mask brush',
+        icon: Icons.brush,
+        children: const <Widget>[
+          Text(
+            'Select a layer to paint its mask. Adjustment layers '
+            'have no mask — they grade what is below them.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+    return _aiCardShell(
+      title: 'Mask — ${layer.name}',
+      icon: Icons.brush,
+      children: <Widget>[
+        Text(
+          layer.hasMask
+              ? 'Painted areas are where this layer SHOWS; '
+                  'everything else is hidden. Erase cuts back. '
+                  'The strokes are saved in the project.'
+              : 'This layer has no mask yet — it shows in full. '
+                  'Paint on the photo to reveal only the painted '
+                  'areas; everything unpainted becomes hidden.',
+          style: const TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            for (final ({String label, bool erase}) mode
+                in <({String label, bool erase})>[
+              (label: 'Paint', erase: false),
+              (label: 'Erase', erase: true),
+            ])
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      _maskErase = mode.erase;
+                    });
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _maskErase == mode.erase
+                          ? VydraColors.glassSelected
+                          : VydraColors.surfaceFrosted,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: _maskErase == mode.erase
+                            ? VydraColors.silver
+                            : VydraColors.border,
+                      ),
+                    ),
+                    child: Text(
+                      mode.label,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: _maskErase == mode.erase
+                            ? VydraColors.silver
+                            : VydraColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            const Spacer(),
+            const Text(
+              'Show mask',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            Switch(
+              value: _showMask,
+              onChanged: (bool v) {
+                setState(() {
+                  _showMask = v;
+                });
+                _refreshMaskOverlay();
+              },
+            ),
+          ],
+        ),
+        _photoSliderRow(
+          'Brush size',
+          _maskBrushSize * 100,
+          2,
+          60,
+          '${(_maskBrushSize * 100).round()}%',
+          (double v) {
+            setState(() {
+              _maskBrushSize = v / 100;
+            });
+          },
+        ),
+        _photoSliderRow(
+          'Softness',
+          _maskBrushSoftness * 100,
+          0,
+          100,
+          '${(_maskBrushSoftness * 100).round()}%',
+          (double v) {
+            setState(() {
+              _maskBrushSoftness = v / 100;
+            });
+          },
+        ),
+        _photoSliderRow(
+          'Strength',
+          _maskBrushOpacity * 100,
+          10,
+          100,
+          '${(_maskBrushOpacity * 100).round()}%',
+          (double v) {
+            setState(() {
+              _maskBrushOpacity = v / 100;
+            });
+          },
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: GlassButton.icon(
+                onPressed: layer.hasMask
+                    ? () {
+                        setState(() {
+                          _setPhotoLayer(layer.copyWith(
+                            maskInverted: !layer.maskInverted,
+                          ));
+                        });
+                        _commitPhotoDoc();
+                      }
+                    : null,
+                icon: const Icon(Icons.flip, size: 16),
+                label: Text(
+                  layer.maskInverted ? 'Un-invert mask' : 'Invert mask',
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: GlassButton.icon(
+                onPressed: layer.hasMask
+                    ? () {
+                        setState(() {
+                          _setPhotoLayer(layer.copyWith(
+                            maskStrokes: const <PhotoMaskStroke>[],
+                            maskInverted: false,
+                          ));
+                        });
+                        _commitPhotoDoc();
+                        _refreshMaskOverlay();
+                      }
+                    : null,
+                icon: const Icon(Icons.clear, size: 16),
+                label: const Text('Clear mask'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------
   // Photo strip + panels.
   // ---------------------------------------------------------------
 
@@ -14624,10 +14943,16 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         ];
       case 2:
-        // The mask brush lands in Phase 6b, the next sub-push;
-        // until then this tab's strip is empty rather than
-        // carrying a tile that cannot work yet.
-        return const <Widget>[];
+        return <Widget>[
+          _DockTile(
+            icon: Icons.brush,
+            label: 'Mask Brush',
+            selected: _photoPanel == 'mask',
+            onTap: selected == null || selected.type == 'adjustment'
+                ? null
+                : () => _togglePhotoPanel('mask'),
+          ),
+        ];
       case 3:
         return <Widget>[
           _DockTile(
@@ -14664,6 +14989,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildLayersPanel();
       case 'adjust':
         return _buildPhotoAdjustPanel();
+      case 'mask':
+        return _buildPhotoMaskPanel();
       case 'text':
         return _buildPhotoTextPanel();
       case 'canvas':
@@ -18444,4 +18771,53 @@ class _LayerFramePainter extends CustomPainter {
   bool shouldRepaint(_LayerFramePainter oldDelegate) =>
       oldDelegate.bounds != bounds ||
       oldDelegate.rotationDeg != rotationDeg;
+}
+
+/// The in-progress mask stroke on the photo stage: the
+/// polyline being painted, at the brush's size — white for
+/// paint, red for erase, both translucent so the photo shows
+/// through while drawing.
+class _MaskStrokePainter extends CustomPainter {
+  const _MaskStrokePainter({
+    required this.points,
+    required this.sizeFrac,
+    required this.erase,
+  });
+
+  /// Flat canvas-fraction points [x0, y0, x1, y1, ...].
+  final List<double> points;
+  final double sizeFrac;
+  final bool erase;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (points.length < 2) return;
+    final Paint paint = Paint()
+      ..color = erase
+          ? const Color(0x99FF3B30)
+          : const Color(0x99FFFFFF)
+      ..strokeWidth = sizeFrac * size.width
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+    final Path path = Path();
+    path.moveTo(points[0] * size.width, points[1] * size.height);
+    for (int i = 2; i + 1 < points.length; i += 2) {
+      path.lineTo(points[i] * size.width, points[i + 1] * size.height);
+    }
+    canvas.drawPath(path, paint);
+    if (points.length == 2) {
+      canvas.drawCircle(
+        Offset(points[0] * size.width, points[1] * size.height),
+        sizeFrac * size.width / 2,
+        paint..style = PaintingStyle.fill,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_MaskStrokePainter oldDelegate) =>
+      oldDelegate.points != points ||
+      oldDelegate.sizeFrac != sizeFrac ||
+      oldDelegate.erase != erase;
 }
