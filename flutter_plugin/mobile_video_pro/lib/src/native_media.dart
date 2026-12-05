@@ -463,6 +463,17 @@ class ReverseResult {
 /// samples on the BASE clock — the centre shifts by the path
 /// offset at the frame time). Video overlays may carry a chroma
 /// key ([keyColorArgb] + [keyTolerance]).
+///
+/// A 'text' overlay (Curves & Time round, Phase A) renders
+/// [text] natively as a bitmap: [x]/[y] are its CENTRE as frame
+/// fractions, [textSize] is the font size as a fraction of the
+/// base height, [colorArgb] the text colour, [bold] the face.
+/// [sourcePath] is unused for text (pass ''). Keyframes ([kf])
+/// apply to all three kinds: a list of {tMs, easing, v} maps,
+/// tMs on the overlay's own window clock, v holding absolute
+/// channel values ('x', 'y', 'scale', 'rot', 'opacity',
+/// 'blend', 'mask'); driven channels replace the base fields
+/// per frame.
 class CompositeOverlay {
   const CompositeOverlay({
     required this.sourcePath,
@@ -481,6 +492,11 @@ class CompositeOverlay {
     this.animPreset = 'none',
     this.animDurationMs = 600,
     this.trackPath,
+    this.kf,
+    this.text,
+    this.textSize = 0.07,
+    this.colorArgb = 0xFFFFFFFF,
+    this.bold = false,
   });
 
   final String sourcePath;
@@ -500,6 +516,22 @@ class CompositeOverlay {
   final int animDurationMs;
   final List<Map<String, Object?>>? trackPath;
 
+  /// Keyframes for this overlay (Phase A): {tMs, easing, v}
+  /// maps on the overlay's own window clock. Null = none.
+  final List<Map<String, Object?>>? kf;
+
+  /// The text content for kind 'text' (null for other kinds).
+  final String? text;
+
+  /// Font size as a fraction of the base height ('text' kind).
+  final double textSize;
+
+  /// Text colour, ARGB ('text' kind).
+  final int colorArgb;
+
+  /// Bold face ('text' kind).
+  final bool bold;
+
   Map<String, Object?> toMap() => {
     'sourcePath': sourcePath,
     'startOffsetMs': startOffset.inMilliseconds,
@@ -518,6 +550,11 @@ class CompositeOverlay {
     if (animPreset != 'none') 'animPreset': animPreset,
     if (animPreset != 'none') 'animDurationMs': animDurationMs,
     if (trackPath != null) 'trackPath': trackPath,
+    if (kf != null && kf!.isNotEmpty) 'kf': kf,
+    if (kind == 'text') 'text': text ?? '',
+    if (kind == 'text') 'textSize': textSize,
+    if (kind == 'text') 'colorArgb': colorArgb,
+    if (kind == 'text' && bold) 'bold': true,
   };
 }
 

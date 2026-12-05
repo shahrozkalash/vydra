@@ -827,6 +827,7 @@ class OverlayClip {
     this.audioRenderSignature,
     this.keyColorArgb,
     this.keyTolerance = 50,
+    this.kf = const KfTrack(),
   });
 
   factory OverlayClip.fromJson(Map<String, dynamic> json) {
@@ -846,6 +847,7 @@ class OverlayClip {
       // the entry is not keyed.
       keyColorArgb: (json['keyColorArgb'] as num?)?.toInt(),
       keyTolerance: (json['keyTolerance'] as num?)?.toInt() ?? 50,
+      kf: KfTrack.fromJson(json['kf']),
     );
   }
 
@@ -902,6 +904,13 @@ class OverlayClip {
   final int? keyColorArgb;
   final int keyTolerance;
 
+  /// Keyframes (Phase A): driven channels replace the base
+  /// values at evaluation time — 'x'/'y'/'scale'/'rot' the
+  /// geometry (Phase C fields), 'opacity' the opacity,
+  /// 'blend' the blend-strength ramp (Phase C), 'mask' the
+  /// mask-edge position (Phase C).
+  final KfTrack kf;
+
   /// The file the preview/export read this entry's audio from.
   String get effectiveAudioPath => audioRenderPath ?? sourcePath;
 
@@ -922,6 +931,7 @@ class OverlayClip {
     int? keyColorArgb,
     int? keyTolerance,
     bool clearKey = false,
+    KfTrack? kf,
   }) {
     return OverlayClip(
       sourcePath: sourcePath ?? this.sourcePath,
@@ -941,6 +951,7 @@ class OverlayClip {
           : (audioRenderSignature ?? this.audioRenderSignature),
       keyColorArgb: clearKey ? null : (keyColorArgb ?? this.keyColorArgb),
       keyTolerance: keyTolerance ?? this.keyTolerance,
+      kf: kf ?? this.kf,
     );
   }
 
@@ -956,6 +967,7 @@ class OverlayClip {
       if (keyColorArgb != null) 'keyColorArgb': keyColorArgb,
       if (keyColorArgb != null && keyTolerance != 50)
         'keyTolerance': keyTolerance,
+      if (kf.isNotEmpty) 'kf': kf.toJson(),
     }..addAll(_audioJsonExtras());
   }
 
@@ -1104,6 +1116,201 @@ AnimFrame evaluateAnim(AnimSpec anim, int tMs, int startMs, int endMs) {
   }
 }
 
+/// The keyframe easings (Curves & Time round, Phase A). The
+/// name is stored on the keyframe the segment ENDS at: the
+/// segment from the previous keyframe into this one is eased
+/// by this point's easing. Mirrored in NativeMedia.kt
+/// (kfEase) — keep the two in step.
+const List<String> kKfEasings = <String>[
+  'linear',
+  'easeIn',
+  'easeOut',
+  'easeInOut',
+  'cubicIn',
+  'cubicOut',
+];
+
+/// Keyframe channel names. 'x' / 'y' are centre fractions of
+/// the frame; 'scale' is a width fraction of the frame for
+/// overlays and a multiplier on the font size for texts;
+/// 'rot' is degrees clockwise; 'opacity' is 0..1; 'blend' is
+/// the blend-strength ramp 0..1 (Phase C); 'mask' is the
+/// mask-edge position -1..1 (Phase C). A keyframe stores
+/// ABSOLUTE channel values (the CapCut model): where a
+/// channel is driven, its keyframed value replaces the
+/// item's base field.
+const List<String> kKfChannels = <String>[
+  'x',
+  'y',
+  'scale',
+  'rot',
+  'opacity',
+  'blend',
+  'mask',
+];
+
+/// Applies a keyframe easing to segment progress [t] (0..1).
+double kfEase(String easing, double t) {
+  final double c = t.clamp(0.0, 1.0).toDouble();
+  switch (easing) {
+    case 'easeIn':
+      return c * c;
+    case 'easeOut':
+      return 1 - (1 - c) * (1 - c);
+    case 'easeInOut':
+      return c * c * (3 - 2 * c);
+    case 'cubicIn':
+      return c * c * c;
+    case 'cubicOut':
+      return 1 - (1 - c) * (1 - c) * (1 - c);
+    default:
+      return c;
+  }
+}
+
+/// One keyframe: the channel values an item takes at [tMs]
+/// (milliseconds into the item's own window). [easing] eases
+/// the segment from the previous keyframe INTO this one.
+/// Channels absent from [v] are not driven by this point.
+class KfPoint {
+  const KfPoint({
+    required this.tMs,
+    this.easing = 'linear',
+    this.v = const <String, double>{},
+  });
+
+  final int tMs;
+  final String easing;
+  final Map<String, double> v;
+
+  factory KfPoint.fromJson(Map<String, dynamic> json) {
+    final Map<String, double> values = <String, double>{};
+    final dynamic rawV = json['v'];
+    if (rawV is Map) {
+      for (final MapEntry<dynamic, dynamic> e in rawV.entries) {
+        if (e.value is num) values['${e.key}'] = (e.value as num).toDouble();
+      }
+    }
+    return KfPoint(
+      tMs: (json['t'] as num?)?.toInt() ?? 0,
+      easing: json['e'] as String? ?? 'linear',
+      v: values,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      't': tMs,
+      if (easing != 'linear') 'e': easing,
+      'v': <String, dynamic>{
+        for (final MapEntry<String, double> e in v.entries) e.key: e.value,
+      },
+    };
+  }
+
+  KfPoint copyWith({int? tMs, String? easing, Map<String, double>? v}) {
+    return KfPoint(
+      tMs: tMs ?? this.tMs,
+      easing: easing ?? this.easing,
+      v: v ?? this.v,
+    );
+  }
+}
+
+/// All of an item's keyframes: points sorted by tMs, at most
+/// one point per tMs. Evaluation holds the first/last driven
+/// value outside the driven range and interpolates between
+/// neighbouring points with the later point's easing.
+class KfTrack {
+  const KfTrack([this.points = const <KfPoint>[]]);
+
+  final List<KfPoint> points;
+
+  bool get isEmpty => points.isEmpty;
+  bool get isNotEmpty => points.isNotEmpty;
+
+  factory KfTrack.fromJson(dynamic raw) {
+    if (raw is! List) return const KfTrack();
+    final List<KfPoint> parsed = <KfPoint>[
+      for (final dynamic e in raw)
+        if (e is Map<String, dynamic>) KfPoint.fromJson(e),
+    ];
+    parsed.sort((KfPoint a, KfPoint b) => a.tMs.compareTo(b.tMs));
+    return KfTrack(parsed);
+  }
+
+  List<Map<String, dynamic>> toJson() {
+    return <Map<String, dynamic>>[
+      for (final KfPoint p in points) p.toJson(),
+    ];
+  }
+
+  /// The point exactly at [localMs], if one exists.
+  KfPoint? pointAt(int localMs) {
+    for (final KfPoint p in points) {
+      if (p.tMs == localMs) return p;
+    }
+    return null;
+  }
+
+  /// The interpolated value of [channel] at [localMs], or
+  /// null when no keyframe drives that channel.
+  double? value(String channel, int localMs) {
+    KfPoint? prev;
+    KfPoint? next;
+    for (final KfPoint p in points) {
+      if (!p.v.containsKey(channel)) continue;
+      if (p.tMs <= localMs) prev = p;
+      if (p.tMs >= localMs && next == null) next = p;
+    }
+    if (prev == null && next == null) return null;
+    if (prev == null) return next!.v[channel];
+    if (next == null || next.tMs == prev.tMs) return prev.v[channel];
+    final double span = (next.tMs - prev.tMs).toDouble();
+    final double progress = span <= 0 ? 1 : (localMs - prev.tMs) / span;
+    final double eased = kfEase(next.easing, progress);
+    final double a = prev.v[channel]!;
+    final double b = next.v[channel]!;
+    return a + (b - a) * eased;
+  }
+
+  /// Every driven channel's value at [localMs].
+  Map<String, double> frameAt(int localMs) {
+    final Map<String, double> out = <String, double>{};
+    for (final String channel in kKfChannels) {
+      final double? v = value(channel, localMs);
+      if (v != null) out[channel] = v;
+    }
+    return out;
+  }
+
+  /// Inserts or replaces the point at [point]'s tMs, keeping
+  /// the list sorted.
+  KfTrack upsert(KfPoint point) {
+    final List<KfPoint> next = <KfPoint>[
+      for (final KfPoint p in points)
+        if (p.tMs != point.tMs) p,
+      point,
+    ];
+    next.sort((KfPoint a, KfPoint b) => a.tMs.compareTo(b.tMs));
+    return KfTrack(next);
+  }
+
+  KfTrack removeAt(int tMs) {
+    return KfTrack(<KfPoint>[
+      for (final KfPoint p in points)
+        if (p.tMs != tMs) p,
+    ]);
+  }
+
+  KfTrack withEasing(int tMs, String easing) {
+    return KfTrack(<KfPoint>[
+      for (final KfPoint p in points)
+        p.tMs == tMs ? p.copyWith(easing: easing) : p,
+    ]);
+  }
+}
+
 /// One still-image overlay on the edit (the Overlays tool,
 /// overlay_tools.py's image overlays): the image at
 /// [sourcePath] shown while the EDIT clock is inside
@@ -1129,6 +1336,7 @@ class ImageOverlay {
     this.keyColorArgb,
     this.keyTolerance = 50,
     this.trackId,
+    this.kf = const KfTrack(),
   });
 
   factory ImageOverlay.fromJson(Map<String, dynamic> json) {
@@ -1146,6 +1354,7 @@ class ImageOverlay {
       keyColorArgb: (json['keyColorArgb'] as num?)?.toInt(),
       keyTolerance: (json['keyTolerance'] as num?)?.toInt() ?? 50,
       trackId: json['trackId'] as String?,
+      kf: KfTrack.fromJson(json['kf']),
     );
   }
 
@@ -1163,6 +1372,11 @@ class ImageOverlay {
   final int keyTolerance;
   final String? trackId;
 
+  /// Keyframes (Phase A): driven channels ('x', 'y',
+  /// 'scale', 'rot', 'opacity') replace the base fields at
+  /// evaluation time, in the preview and in the export.
+  final KfTrack kf;
+
   ImageOverlay copyWith({
     String? sourcePath,
     int? startMs,
@@ -1178,6 +1392,7 @@ class ImageOverlay {
     bool clearKey = false,
     String? trackId,
     bool clearTrack = false,
+    KfTrack? kf,
   }) {
     return ImageOverlay(
       id: id,
@@ -1193,6 +1408,7 @@ class ImageOverlay {
       keyColorArgb: clearKey ? null : (keyColorArgb ?? this.keyColorArgb),
       keyTolerance: keyTolerance ?? this.keyTolerance,
       trackId: clearTrack ? null : (trackId ?? this.trackId),
+      kf: kf ?? this.kf,
     );
   }
 
@@ -1212,6 +1428,7 @@ class ImageOverlay {
       if (keyColorArgb != null && keyTolerance != 50)
         'keyTolerance': keyTolerance,
       if (trackId != null) 'trackId': trackId,
+      if (kf.isNotEmpty) 'kf': kf.toJson(),
     };
   }
 }
@@ -1443,6 +1660,7 @@ class TextItem {
     required this.bold,
     this.anim = const AnimSpec(),
     this.trackId,
+    this.kf = const KfTrack(),
   });
 
   factory TextItem.fromJson(Map<String, dynamic> json) {
@@ -1460,6 +1678,7 @@ class TextItem {
       // no 'anim' key: no animation.
       anim: AnimSpec.fromJson(json['anim'] as Map<String, dynamic>?),
       trackId: json['trackId'] as String?,
+      kf: KfTrack.fromJson(json['kf']),
     );
   }
 
@@ -1474,7 +1693,9 @@ class TextItem {
   final bool bold;
 
   /// This text's entrance/exit animation (the Animation tool).
-  /// In export the Media3 pass renders it STEPPED (the text is
+  /// On Android the composite pass renders texts as bitmaps
+  /// and evaluates the animation smoothly, per frame; on iOS
+  /// the Media3 pass renders it STEPPED (the text is
   /// re-emitted at bounded steps across the ramp); the stage
   /// preview evaluates it smoothly.
   final AnimSpec anim;
@@ -1482,6 +1703,12 @@ class TextItem {
   /// The id of the [TrackedPoint] this text follows, when
   /// attached from the 3D Track panel; null = static position.
   final String? trackId;
+
+  /// Keyframes (Phase A): driven channels replace the base
+  /// fields at evaluation time — 'x'/'y' the position, 'scale'
+  /// a multiplier on [size], 'rot' degrees clockwise,
+  /// 'opacity' 0..1 (texts have no base opacity field).
+  final KfTrack kf;
 
   TextItem copyWith({
     String? text,
@@ -1495,6 +1722,7 @@ class TextItem {
     AnimSpec? anim,
     String? trackId,
     bool clearTrack = false,
+    KfTrack? kf,
   }) {
     return TextItem(
       id: id,
@@ -1508,6 +1736,7 @@ class TextItem {
       bold: bold ?? this.bold,
       anim: anim ?? this.anim,
       trackId: clearTrack ? null : (trackId ?? this.trackId),
+      kf: kf ?? this.kf,
     );
   }
 
@@ -1524,6 +1753,7 @@ class TextItem {
       'bold': bold,
       if (!anim.isNone) 'anim': anim.toJson(),
       if (trackId != null) 'trackId': trackId,
+      if (kf.isNotEmpty) 'kf': kf.toJson(),
     };
   }
 }

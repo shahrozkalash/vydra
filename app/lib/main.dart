@@ -425,6 +425,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
       EditorTool('3D Track', Icons.view_in_ar),
       EditorTool('Overlays', Icons.layers_outlined),
       EditorTool('Animation', Icons.animation),
+      EditorTool('Keyframes', Icons.diamond_outlined),
       EditorTool('Cutout', Icons.person_remove),
       EditorTool('Particles', Icons.grain),
       EditorTool('Chroma Key', Icons.gradient),
@@ -2346,6 +2347,25 @@ class EditorScreen extends StatefulWidget {
   State<EditorScreen> createState() => _EditorScreenState();
 }
 
+/// A [KfTrack] in the composite pass's wire form (Phase A):
+/// one {tMs, easing, v} map per point, tMs on the item's own
+/// window clock. Null when the track is empty, so specs
+/// without keyframes stay byte-identical to before.
+List<Map<String, Object?>>? _kfToMaps(KfTrack kf) {
+  if (kf.isEmpty) return null;
+  return <Map<String, Object?>>[
+    for (final KfPoint p in kf.points)
+      <String, Object?>{
+        'tMs': p.tMs,
+        'easing': p.easing,
+        'v': <String, Object?>{
+          for (final MapEntry<String, double> e in p.v.entries)
+            e.key: e.value,
+        },
+      },
+  ];
+}
+
 class _EditorScreenState extends State<EditorScreen> {
   /// Selected bottom-navigation tab: an index into [kEditorTabs]
   /// (0 = Edit … 5 = Export & License).
@@ -2469,6 +2489,20 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The Animation panel's target: 'text:<id>' or 'image:<id>'.
   String? _animTargetKey;
+
+  /// The Keyframes panel's target (Phase A): 'text:<id>',
+  /// 'image:<id>' or 'video:<track>:<index>'.
+  String? _kfTargetKey;
+
+  /// Auto-keyframe: while armed, dragging an item on the stage
+  /// creates a keyframe at the playhead instead of moving the
+  /// item's base position (CapCut behaviour).
+  bool _kfArmed = false;
+
+  /// The easing the Keyframes panel stamps on the NEXT new
+  /// keyframe (and the chips' selection when no keyframe sits
+  /// exactly at the playhead).
+  String _kfEasingChoice = 'linear';
 
   /// The Chroma Key panel's target: 'video:<track>:<index>' for
   /// a video-track entry or 'image:<id>' for an image overlay.
@@ -6208,9 +6242,11 @@ class _EditorScreenState extends State<EditorScreen> {
           _sourceDurationOf(firstClip.sourcePath);
       // The text overlays for the export, clamped to the edit's
       // span (a text can outlive the edit after clips shrink);
-      // windows that end up empty drop out. Any text at all
-      // forces the clips route — the plain single-item path
-      // carries no overlays.
+      // windows that end up empty drop out. On iOS any text at
+      // all forces the clips route — the plain single-item path
+      // carries no overlays; on Android the texts ride the
+      // composite pass instead (see below), which runs after
+      // either route.
       final int editDuration = _editDurationMs;
       // A tracked text's path for the export: the tracked
       // point's clip-clock samples converted onto the EDIT
@@ -6243,27 +6279,36 @@ class _EditorScreenState extends State<EditorScreen> {
         return null;
       }
 
-      final List<ExportText> exportTexts = <ExportText>[
-        for (final TextItem item in _texts)
-          if (item.endMs > 0 && item.startMs < editDuration)
-            ExportText(
-              text: item.text,
-              start: Duration(
-                milliseconds: item.startMs.clamp(0, editDuration).toInt(),
-              ),
-              end: Duration(
-                milliseconds: item.endMs.clamp(0, editDuration).toInt(),
-              ),
-              x: item.x,
-              y: item.y,
-              sizeScale: item.size,
-              colorArgb: item.colorArgb,
-              bold: item.bold,
-              animPreset: item.anim.preset,
-              animDurationMs: item.anim.durationMs,
-              trackPath: exportTrackPath(item),
-            ),
-      ].where((ExportText t) => t.end > t.start).toList();
+      // On Android the texts render in the composite pass as
+      // native bitmaps (Phase A: smooth per-frame animation,
+      // keyframes included) — the Media3 text list stays for
+      // iOS only, where the composite pass does not exist and
+      // the text render is stepped, as the Export card says.
+      final List<ExportText> exportTexts = Platform.isAndroid
+          ? <ExportText>[]
+          : <ExportText>[
+              for (final TextItem item in _texts)
+                if (item.endMs > 0 && item.startMs < editDuration)
+                  ExportText(
+                    text: item.text,
+                    start: Duration(
+                      milliseconds:
+                          item.startMs.clamp(0, editDuration).toInt(),
+                    ),
+                    end: Duration(
+                      milliseconds:
+                          item.endMs.clamp(0, editDuration).toInt(),
+                    ),
+                    x: item.x,
+                    y: item.y,
+                    sizeScale: item.size,
+                    colorArgb: item.colorArgb,
+                    bold: item.bold,
+                    animPreset: item.anim.preset,
+                    animDurationMs: item.anim.durationMs,
+                    trackPath: exportTrackPath(item),
+                  ),
+            ].where((ExportText t) => t.end > t.start).toList();
       // The extra audio tracks for the export: each A-track's
       // entries, clamped to the edit's span (an entry can
       // outlive the edit after clips shrink; its tail is cut,
@@ -6338,8 +6383,17 @@ class _EditorScreenState extends State<EditorScreen> {
                     p.startMs < editDuration && p.endMs > 0,
               ) ||
               _splitScreen != null);
-      final bool compositeNeeded =
-          overlayEntries.isNotEmpty || fxCompositeNeeded;
+      // Phase A: on Android the composite pass also runs for
+      // TEXTS (rendered natively in the pass, smoothly), even
+      // with nothing else to composite.
+      final bool textCompositeNeeded = Platform.isAndroid &&
+          _texts.any(
+            (TextItem item) =>
+                item.endMs > 0 && item.startMs < editDuration,
+          );
+      final bool compositeNeeded = overlayEntries.isNotEmpty ||
+          fxCompositeNeeded ||
+          textCompositeNeeded;
       // The spatial grade pass (grade round 2): when any spatial
       // op, perspective tilt, or the mask is active, a native GL
       // grade pass runs AFTER the Media3 pass and BEFORE the
@@ -6507,6 +6561,8 @@ class _EditorScreenState extends State<EditorScreen> {
               // panel enabled one.
               keyColorArgb: item.entry.keyColorArgb,
               keyTolerance: item.entry.keyTolerance,
+              // The entry's keyframes (Phase A).
+              kf: _kfToMaps(item.entry.kf),
             ),
           );
           // The split partner's index in this list, resolved
@@ -6570,6 +6626,44 @@ class _EditorScreenState extends State<EditorScreen> {
               animPreset: o.anim.preset,
               animDurationMs: o.anim.durationMs,
               trackPath: imageTrackPath,
+              kf: _kfToMaps(o.kf),
+            ),
+          );
+        }
+        // Texts, LAST in the list — the preview's stacking
+        // (texts over images over PiP insets), which also ends
+        // the old preview/export stacking mismatch: exports
+        // used to draw images OVER texts (the Media3 text path
+        // ran before the composite pass). The native pass
+        // renders each text to a bitmap and evaluates its
+        // animation AND keyframes per frame — smooth, like
+        // the preview.
+        for (final TextItem item in _texts) {
+          if (item.startMs >= editDuration || item.endMs <= 0) {
+            continue;
+          }
+          final int start = item.startMs.clamp(0, editDuration).toInt();
+          final int end = item.endMs.clamp(0, editDuration).toInt();
+          if (end <= start) continue;
+          compositeSpecs.add(
+            CompositeOverlay(
+              kind: 'text',
+              sourcePath: '',
+              startOffset: Duration(milliseconds: start),
+              duration: Duration(milliseconds: end - start),
+              sourceIn: Duration.zero,
+              x: item.x,
+              y: item.y,
+              width: 0,
+              height: 0,
+              animPreset: item.anim.preset,
+              animDurationMs: item.anim.durationMs,
+              trackPath: exportTrackPath(item),
+              kf: _kfToMaps(item.kf),
+              text: item.text,
+              textSize: item.size * 0.07,
+              colorArgb: item.colorArgb,
+              bold: item.bold,
             ),
           );
         }
@@ -14381,6 +14475,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildOverlaysCard();
       case 'animation':
         return _buildAnimationCard();
+      case 'keyframes':
+        return _buildKeyframesCard();
       case 'cutout':
         return _buildCutoutCard();
       case 'particles':
@@ -15002,6 +15098,576 @@ class _EditorScreenState extends State<EditorScreen> {
             'stretch. The duration never exceeds the window.',
           ),
         ],
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Keyframes (Curves & Time, Phase A): the general keyframe
+  // engine's UI. A target is a text, an image overlay or a
+  // video overlay entry; its keyframes live on the item (the
+  // KfTrack in project.dart) and are evaluated identically by
+  // the stage preview and the export's composite pass.
+  // ------------------------------------------------------------------
+
+  /// The playhead on the edit clock, for the keyframe tools.
+  int get _kfPlayheadMs => _controller == null
+      ? 0
+      : _editPositionMs(_controller!.value.position.inMilliseconds);
+
+  /// Every keyframable item right now, as panel targets: the
+  /// item's window, its keyframes, and its BASE channel frame
+  /// (the values undriven channels fall back to). A video
+  /// overlay's base is its corner-inset placement (centre
+  /// ≈ (0.825, 0.8), width 0.35) until Phase C gives entries
+  /// authored geometry.
+  List<
+      ({
+        String key,
+        String label,
+        int startMs,
+        int endMs,
+        KfTrack kf,
+        Map<String, double> base,
+      })> _kfTargets() {
+    return <
+        ({
+          String key,
+          String label,
+          int startMs,
+          int endMs,
+          KfTrack kf,
+          Map<String, double> base,
+        })>[
+      for (final TextItem t in _texts)
+        (
+          key: 'text:${t.id}',
+          label: 'Text “${t.text}”',
+          startMs: t.startMs,
+          endMs: t.endMs,
+          kf: t.kf,
+          base: <String, double>{
+            'x': t.x,
+            'y': t.y,
+            'scale': 1.0,
+            'rot': 0.0,
+            'opacity': 1.0,
+          },
+        ),
+      for (int i = 0; i < _imageOverlays.length; i++)
+        (
+          key: 'image:${_imageOverlays[i].id}',
+          label: 'Image ${i + 1}',
+          startMs: _imageOverlays[i].startMs,
+          endMs: _imageOverlays[i].endMs,
+          kf: _imageOverlays[i].kf,
+          base: <String, double>{
+            'x': _imageOverlays[i].x,
+            'y': _imageOverlays[i].y,
+            'scale': _imageOverlays[i].scale,
+            'rot': _imageOverlays[i].rotationDeg,
+            'opacity': _imageOverlays[i].opacity,
+          },
+        ),
+      for (int t = 0; t < _vTracks.length; t++)
+        for (int i = 0; i < _vTracks[t].length; i++)
+          (
+            key: 'video:$t:$i',
+            label:
+                'Overlay ${_videoTrackLabel(t)} clip ${i + 1}',
+            startMs: _vTracks[t][i].startOffsetMs,
+            endMs: _vTracks[t][i].endOffsetMs,
+            kf: _vTracks[t][i].kf,
+            base: <String, double>{
+              'x': 0.825,
+              'y': 0.8,
+              'scale': 0.35,
+              'rot': 0.0,
+              'opacity': 1.0,
+            },
+          ),
+    ];
+  }
+
+  /// Writes a new keyframe track back to the item [key] names.
+  void _kfApplyTrack(String key, KfTrack next, {bool persist = true}) {
+    if (key.startsWith('text:')) {
+      _updateText(
+        key.substring(5),
+        (TextItem t) => t.copyWith(kf: next),
+        persist: persist,
+      );
+    } else if (key.startsWith('image:')) {
+      _updateImageOverlay(
+        key.substring(6),
+        (ImageOverlay o) => o.copyWith(kf: next),
+        persist: persist,
+      );
+    } else if (key.startsWith('video:')) {
+      final List<String> parts = key.split(':');
+      _updateVideoEntry(
+        int.parse(parts[1]),
+        int.parse(parts[2]),
+        (OverlayClip e) => e.copyWith(kf: next),
+        persist: persist,
+      );
+    }
+  }
+
+  /// Replaces one video-track entry (the overlay mutation
+  /// helper the keyframe tools share).
+  void _updateVideoEntry(
+    int track,
+    int index,
+    OverlayClip Function(OverlayClip) fn, {
+    bool persist = true,
+  }) {
+    if (track < 0 || track >= _vTracks.length) return;
+    if (index < 0 || index >= _vTracks[track].length) return;
+    setState(() {
+      final List<OverlayClip> entries =
+          List<OverlayClip>.of(_vTracks[track]);
+      entries[index] = fn(entries[index]);
+      _vTracks[track] = entries;
+    });
+    if (persist) _persistOverlays();
+  }
+
+  void _kfPersistTarget(String key) {
+    if (key.startsWith('text:')) {
+      _persistTexts();
+    } else if (key.startsWith('image:')) {
+      _persistImageOverlays();
+    } else {
+      _persistOverlays();
+    }
+  }
+
+  /// A target's full channel frame at [localMs]: the base
+  /// fields with driven channels replaced by their keyframed
+  /// values.
+  Map<String, double> _kfFrameAt(
+    ({
+      String key,
+      String label,
+      int startMs,
+      int endMs,
+      KfTrack kf,
+      Map<String, double> base,
+    }) target,
+    int localMs,
+  ) {
+    final Map<String, double> frame =
+        Map<String, double>.of(target.base);
+    frame.addAll(target.kf.frameAt(localMs));
+    return frame;
+  }
+
+  /// Upserts a keyframe at [localMs] on [target], merging
+  /// [channels] over the evaluated frame there (so a new
+  /// keyframe starts from exactly what is on screen).
+  void _kfUpsert(
+    ({
+      String key,
+      String label,
+      int startMs,
+      int endMs,
+      KfTrack kf,
+      Map<String, double> base,
+    }) target,
+    int localMs,
+    Map<String, double> channels, {
+    bool persist = true,
+  }) {
+    final KfPoint? existing = target.kf.pointAt(localMs);
+    final Map<String, double> v = _kfFrameAt(target, localMs)
+      ..addAll(channels);
+    final KfPoint point = KfPoint(
+      tMs: localMs,
+      easing: existing?.easing ?? _kfEasingChoice,
+      v: v,
+    );
+    _kfApplyTrack(target.key, target.kf.upsert(point), persist: persist);
+  }
+
+  /// The diamond toggle: remove the keyframe at the playhead
+  /// when one sits there, else add one holding the item's
+  /// current evaluated frame.
+  void _kfToggleAtPlayhead(
+    ({
+      String key,
+      String label,
+      int startMs,
+      int endMs,
+      KfTrack kf,
+      Map<String, double> base,
+    }) target,
+  ) {
+    final int windowMs = target.endMs - target.startMs;
+    final int localMs =
+        (_kfPlayheadMs - target.startMs).clamp(0, windowMs).toInt();
+    HapticFeedback.selectionClick();
+    if (target.kf.pointAt(localMs) != null) {
+      _kfApplyTrack(target.key, target.kf.removeAt(localMs));
+    } else {
+      _kfUpsert(target, localMs, const <String, double>{});
+    }
+  }
+
+  /// A stage drag on a keyframed (or auto-keyframe-armed)
+  /// text: the drag edits the keyframe at the playhead,
+  /// creating it from the evaluated frame when needed.
+  void _kfDragText(TextItem item, int localMs, double nx, double ny) {
+    final KfPoint? existing = item.kf.pointAt(localMs);
+    final Map<String, double> v = item.kf.frameAt(localMs);
+    v['x'] = nx;
+    v['y'] = ny;
+    final KfPoint point = KfPoint(
+      tMs: localMs,
+      easing: existing?.easing ?? _kfEasingChoice,
+      v: v,
+    );
+    _updateText(
+      item.id,
+      (TextItem t) => t.copyWith(kf: item.kf.upsert(point)),
+      persist: false,
+    );
+  }
+
+  /// The image-overlay twin of [_kfDragText].
+  void _kfDragImage(
+    ImageOverlay item,
+    int localMs,
+    double nx,
+    double ny,
+  ) {
+    final KfPoint? existing = item.kf.pointAt(localMs);
+    final Map<String, double> v = item.kf.frameAt(localMs);
+    v['x'] = nx;
+    v['y'] = ny;
+    final KfPoint point = KfPoint(
+      tMs: localMs,
+      easing: existing?.easing ?? _kfEasingChoice,
+      v: v,
+    );
+    _updateImageOverlay(
+      item.id,
+      (ImageOverlay o) => o.copyWith(kf: item.kf.upsert(point)),
+      persist: false,
+    );
+  }
+
+  /// Deletes one keyframe from a text (lane diamond tap).
+  void _kfDeleteTextPoint(TextItem t, int tMs) {
+    HapticFeedback.selectionClick();
+    _updateText(
+      t.id,
+      (TextItem x) => x.copyWith(kf: x.kf.removeAt(tMs)),
+    );
+  }
+
+  /// Deletes one keyframe from a video overlay entry (lane
+  /// diamond tap).
+  void _kfDeleteVideoPoint(int track, int index, int tMs) {
+    HapticFeedback.selectionClick();
+    _updateVideoEntry(
+      track,
+      index,
+      (OverlayClip e) => e.copyWith(kf: e.kf.removeAt(tMs)),
+    );
+  }
+
+  /// One keyframe diamond marker for the timeline lanes: a
+  /// small gold rotated square; tapping it deletes that
+  /// keyframe (undo covers the delete — history is pushed by
+  /// the persist the delete routes through).
+  Widget _kfDiamond(VoidCallback onTap) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        width: 11,
+        height: 11,
+        alignment: Alignment.center,
+        child: Transform.rotate(
+          angle: 0.7853981633974483,
+          child: Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: VydraColors.accent,
+              border: Border.all(color: Colors.black54, width: 0.6),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Opens the Keyframes panel aimed at [key] (the floating
+  /// clip bar's diamond button).
+  void _openKeyframesFor(String key) {
+    if (_tab != 2) _onTabSelected(2);
+    setState(() {
+      _kfTargetKey = key;
+      _fxPanel = 'keyframes';
+    });
+  }
+
+  /// The Keyframes panel: target picker, the playhead diamond
+  /// toggle, per-channel sliders that write keyframes at the
+  /// playhead, easing chips, and the keyframe list (tap a
+  /// chip to delete that keyframe).
+  Widget _buildKeyframesCard() {
+    final List<
+        ({
+          String key,
+          String label,
+          int startMs,
+          int endMs,
+          KfTrack kf,
+          Map<String, double> base,
+        })> targets = _kfTargets();
+    if (targets.isEmpty) {
+      return _colorPanelCard(
+        icon: Icons.diamond_outlined,
+        title: 'Keyframes',
+        children: <Widget>[
+          _fxNote(
+            'Nothing to keyframe yet — add a text (Edit tab), an '
+            'image overlay or a video overlay first.',
+          ),
+        ],
+      );
+    }
+    final target = targets.firstWhere(
+      (t) => t.key == _kfTargetKey,
+      orElse: () => targets.first,
+    );
+    const Map<String, String> easingLabels = <String, String>{
+      'linear': 'Linear',
+      'easeIn': 'Ease in',
+      'easeOut': 'Ease out',
+      'easeInOut': 'Ease in-out',
+      'cubicIn': 'Cubic in',
+      'cubicOut': 'Cubic out',
+    };
+    return _colorPanelCard(
+      icon: Icons.diamond_outlined,
+      title: 'Keyframes',
+      children: <Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final t in targets)
+                _panelActionChip(
+                  t.label,
+                  selected: t.key == target.key,
+                  onTap: () {
+                    setState(() {
+                      _kfTargetKey = t.key;
+                    });
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Builder(
+            builder: (BuildContext context) {
+              final int windowMs = target.endMs - target.startMs;
+              final int playhead = _kfPlayheadMs;
+              final bool inside = playhead >= target.startMs &&
+                  playhead < target.endMs;
+              final int localMs =
+                  (playhead - target.startMs).clamp(0, windowMs).toInt();
+              final KfPoint? atPlayhead = target.kf.pointAt(localMs);
+              final Map<String, double> frame =
+                  _kfFrameAt(target, localMs);
+              final bool isText = target.key.startsWith('text:');
+              final List<
+                  ({
+                    String channel,
+                    String label,
+                    double min,
+                    double max,
+                    String Function(double) fmt,
+                  })> sliders =
+                  <({
+                    String channel,
+                    String label,
+                    double min,
+                    double max,
+                    String Function(double) fmt,
+                  })>[
+                (
+                  channel: 'x',
+                  label: 'X',
+                  min: 0.0,
+                  max: 1.0,
+                  fmt: (double v) => '${(v * 100).round()}%',
+                ),
+                (
+                  channel: 'y',
+                  label: 'Y',
+                  min: 0.0,
+                  max: 1.0,
+                  fmt: (double v) => '${(v * 100).round()}%',
+                ),
+                (
+                  channel: 'scale',
+                  label: 'Size',
+                  min: isText ? 0.2 : 0.05,
+                  max: isText ? 3.0 : 2.0,
+                  fmt: isText
+                      ? (double v) => '×${v.toStringAsFixed(2)}'
+                      : (double v) => '${(v * 100).round()}%',
+                ),
+                (
+                  channel: 'rot',
+                  label: 'Spin',
+                  min: -180.0,
+                  max: 180.0,
+                  fmt: (double v) => '${v.round()}°',
+                ),
+                (
+                  channel: 'opacity',
+                  label: 'Opacity',
+                  min: 0.0,
+                  max: 1.0,
+                  fmt: (double v) => '${(v * 100).round()}%',
+                ),
+              ];
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  _fxNote(
+                    inside
+                        ? 'Playhead is '
+                            '${_formatDuration(Duration(milliseconds: localMs))} '
+                            'into this item '
+                            '(${_formatDuration(Duration(milliseconds: windowMs))} long).'
+                        : 'Move the playhead inside this item to '
+                            'place keyframes.',
+                  ),
+                  if (inside) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        _panelActionChip(
+                          atPlayhead != null
+                              ? '◆ Remove keyframe here'
+                              : '◆ Add keyframe here',
+                          selected: atPlayhead != null,
+                          onTap: () => _kfToggleAtPlayhead(target),
+                        ),
+                        _panelActionChip(
+                          _kfArmed
+                              ? 'Auto-keyframe: on'
+                              : 'Auto-keyframe: off',
+                          selected: _kfArmed,
+                          onTap: () {
+                            setState(() {
+                              _kfArmed = !_kfArmed;
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                    for (final s in sliders)
+                      _fxSliderRow(
+                        label: s.label,
+                        value: frame[s.channel] ?? 0,
+                        min: s.min,
+                        max: s.max,
+                        display: s.fmt(frame[s.channel] ?? 0),
+                        onChanged: (double v) => _kfUpsert(
+                          target,
+                          localMs,
+                          <String, double>{s.channel: v},
+                          persist: false,
+                        ),
+                        onChangeEnd: () =>
+                            _kfPersistTarget(target.key),
+                      ),
+                    const SizedBox(height: 4),
+                    _fxNote(
+                      'Easing shapes the move INTO the keyframe '
+                      'at the playhead (or the next one you add):',
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        for (final String e in kKfEasings)
+                          _panelActionChip(
+                            easingLabels[e]!,
+                            selected:
+                                (atPlayhead?.easing ??
+                                        _kfEasingChoice) ==
+                                    e,
+                            onTap: () {
+                              if (atPlayhead != null) {
+                                _kfApplyTrack(
+                                  target.key,
+                                  target.kf.withEasing(localMs, e),
+                                );
+                              } else {
+                                setState(() {
+                                  _kfEasingChoice = e;
+                                });
+                              }
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (target.kf.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 8),
+                    _fxNote('Keyframes — tap one to delete it:'),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        for (final KfPoint p in target.kf.points)
+                          _panelActionChip(
+                            '◆ ${_formatDuration(Duration(milliseconds: p.tMs))}',
+                            selected: inside && p.tMs == localMs,
+                            onTap: () {
+                              _kfApplyTrack(
+                                target.key,
+                                target.kf.removeAt(p.tMs),
+                              );
+                            },
+                          ),
+                        _panelActionChip(
+                          'Clear all',
+                          selected: false,
+                          onTap: () {
+                            _kfApplyTrack(
+                              target.key,
+                              const KfTrack(),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 4),
+                  _fxNote(
+                    'Keyframes play live in the preview and '
+                    'render into the export. On Android, text '
+                    'keyframes render smoothly in exports too — '
+                    'texts now draw in the same pass as overlays.',
+                  ),
+                ],
+              );
+            },
+          ),
       ],
     );
   }
@@ -17008,6 +17674,14 @@ class _EditorScreenState extends State<EditorScreen> {
                   overlayClip.muted ? 'Unmute part' : 'Mute part',
                   _toggleSelectedOverlayMuted,
                 ),
+              if (overlay!.video)
+                _barAction(
+                  Icons.diamond_outlined,
+                  'Keyframes',
+                  () => _openKeyframesFor(
+                    'video:${overlay.track}:${overlay.index}',
+                  ),
+                ),
               _barAction(
                 Icons.zoom_in,
                 'Zoom to selection',
@@ -17019,6 +17693,11 @@ class _EditorScreenState extends State<EditorScreen> {
               _DeleteIconButton(onPressed: _deleteSelectedOverlay),
             ] else if (selText != null) ...<Widget>[
               _barAction(Icons.edit, 'Edit text', _toggleTextPanel),
+              _barAction(
+                Icons.diamond_outlined,
+                'Keyframes',
+                () => _openKeyframesFor('text:${selText!.id}'),
+              ),
               _barAction(
                 Icons.zoom_in,
                 'Zoom to selection',
@@ -17952,6 +18631,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       totalMs,
                       _vTracks[t],
                       height: laneHeight,
+                      kfTrackIndex: t,
                       selectedIndex: (selectedOverlay != null &&
                               selectedOverlay.video &&
                               selectedOverlay.track == t)
@@ -19235,30 +19915,58 @@ class _EditorScreenState extends State<EditorScreen> {
                   width: math.max(xFor(t.endMs) - xFor(t.startMs), 24.0),
                   top: 4,
                   bottom: 4,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF4A3F78),
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(
-                        color: t.id == _selectedTextId
-                            ? VydraColors.accent
-                            : const Color(0xFF8E7CC3),
-                        width: t.id == _selectedTextId ? 1.4 : 0.8,
-                      ),
-                    ),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        t.text,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 9,
-                          color: Color(0xFFF2EDFF),
+                  child: Stack(
+                    children: <Widget>[
+                      Positioned.fill(
+                        child: Container(
+                          padding:
+                              const EdgeInsets.symmetric(horizontal: 5),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF4A3F78),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: t.id == _selectedTextId
+                                  ? VydraColors.accent
+                                  : const Color(0xFF8E7CC3),
+                              width: t.id == _selectedTextId ? 1.4 : 0.8,
+                            ),
+                          ),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              t.text,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 9,
+                                color: Color(0xFFF2EDFF),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      // Keyframe diamonds (Phase A): one per
+                      // keyframe, at its position inside the
+                      // item's window; tap deletes it.
+                      for (final KfPoint p in t.kf.points)
+                        Positioned(
+                          left: math.max(
+                            0.0,
+                            math.max(
+                                      xFor(t.endMs) - xFor(t.startMs),
+                                      24.0,
+                                    ) *
+                                    (t.endMs > t.startMs
+                                        ? p.tMs / (t.endMs - t.startMs)
+                                        : 0.0) -
+                                5.5,
+                          ),
+                          top: height / 2 - 5.5,
+                          child: _kfDiamond(
+                            () => _kfDeleteTextPoint(t, p.tMs),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
           ],
@@ -19542,6 +20250,7 @@ class _EditorScreenState extends State<EditorScreen> {
     int? selectedIndex,
     bool muted = false,
     bool video = true,
+    int? kfTrackIndex,
   }) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
@@ -19564,39 +20273,72 @@ class _EditorScreenState extends State<EditorScreen> {
                   bottom: 2,
                   width: xFor(entries[i].endOffsetMs / totalMs) -
                       xFor(entries[i].startOffsetMs / totalMs),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      // Type tints: video blocks plum; audio
-                      // blocks deep green (layout rescue — the
-                      // mockup's audio lanes are green, mint
-                      // waveforms inside, like A1's).
-                      color: muted
-                          ? (video
-                              ? const Color(0xFF241B2C)
-                              : const Color(0xFF14231B))
-                          : (video
-                              ? const Color(0xFF3D2C46)
-                              : const Color(0xFF1E3329)),
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(
-                        color: selectedIndex == i
-                            ? VydraColors.silver
-                            : VydraColors.border,
-                        width: selectedIndex == i ? 1.5 : 1,
-                      ),
-                    ),
-                    child: video
-                        ? null
-                        : ClipRRect(
+                  child: Stack(
+                    children: <Widget>[
+                      Positioned.fill(
+                        child: Container(
+                          decoration: BoxDecoration(
+                            // Type tints: video blocks plum; audio
+                            // blocks deep green (layout rescue — the
+                            // mockup's audio lanes are green, mint
+                            // waveforms inside, like A1's).
+                            color: muted
+                                ? (video
+                                    ? const Color(0xFF241B2C)
+                                    : const Color(0xFF14231B))
+                                : (video
+                                    ? const Color(0xFF3D2C46)
+                                    : const Color(0xFF1E3329)),
                             borderRadius: BorderRadius.circular(4),
-                            child: _entryWaveBars(
-                              entries[i],
-                              xFor(entries[i].endOffsetMs / totalMs) -
-                                  xFor(entries[i].startOffsetMs / totalMs),
-                              height - 4,
-                              muted: muted || entries[i].muted,
+                            border: Border.all(
+                              color: selectedIndex == i
+                                  ? VydraColors.silver
+                                  : VydraColors.border,
+                              width: selectedIndex == i ? 1.5 : 1,
                             ),
                           ),
+                          child: video
+                              ? null
+                              : ClipRRect(
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: _entryWaveBars(
+                                    entries[i],
+                                    xFor(entries[i].endOffsetMs /
+                                            totalMs) -
+                                        xFor(entries[i].startOffsetMs /
+                                            totalMs),
+                                    height - 4,
+                                    muted: muted || entries[i].muted,
+                                  ),
+                                ),
+                        ),
+                      ),
+                      // Keyframe diamonds (Phase A, video
+                      // entries): tap deletes the keyframe.
+                      if (video && kfTrackIndex != null)
+                        for (final KfPoint p in entries[i].kf.points)
+                          Positioned(
+                            left: math.max(
+                              0.0,
+                              (xFor(entries[i].endOffsetMs / totalMs) -
+                                          xFor(entries[i]
+                                              .startOffsetMs /
+                                          totalMs)) *
+                                      (entries[i].durationMs > 0
+                                          ? p.tMs / entries[i].durationMs
+                                          : 0.0) -
+                                  5.5,
+                            ),
+                            top: height / 2 - 5.5,
+                            child: _kfDiamond(
+                              () => _kfDeleteVideoPoint(
+                                kfTrackIndex,
+                                i,
+                                p.tMs,
+                              ),
+                            ),
+                          ),
+                    ],
                   ),
                 ),
           ],
@@ -19906,6 +20648,13 @@ class _EditorScreenState extends State<EditorScreen> {
               label: tool.name,
               selected: _fxPanel == 'animation',
               onTap: () => _toggleFxPanel('animation'),
+            ),
+          ] else if (tool.name == 'Keyframes') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'keyframes',
+              onTap: () => _toggleFxPanel('keyframes'),
             ),
           ] else if (tool.name == 'Cutout') ...<Widget>[
             _DockTile(
@@ -24438,26 +25187,77 @@ class _EditorScreenState extends State<EditorScreen> {
                             _vPlayers[t].activeIndex < 0) {
                           continue;
                         }
-                        insets.add(
-                          Positioned(
-                            right: 10.0 + t * 12,
-                            bottom: 10.0 + t * 12,
-                            width: constraints.maxWidth * 0.35,
-                            child: Container(
-                              decoration: BoxDecoration(
-                                border:
-                                    Border.all(color: VydraColors.border),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(9),
-                                child: AspectRatio(
-                                  aspectRatio: _safeAspectRatio(overlay),
-                                  child: VideoPlayer(overlay),
-                                ),
-                              ),
+                        // The active entry's keyframes (Phase
+                        // A): a driven centre/size/rotation/
+                        // opacity replaces the fixed inset
+                        // placement for this frame.
+                        final OverlayClip? activeEntry =
+                            t < _vTracks.length &&
+                                    _vPlayers[t].activeIndex >= 0 &&
+                                    _vPlayers[t].activeIndex <
+                                        _vTracks[t].length
+                                ? _vTracks[t][_vPlayers[t].activeIndex]
+                                : null;
+                        final Map<String, double> kfv =
+                            activeEntry == null
+                                ? const <String, double>{}
+                                : activeEntry.kf.frameAt(
+                                    editMsInsets -
+                                        activeEntry.startOffsetMs,
+                                  );
+                        final double insetW = (kfv['scale'] ?? 0.35) *
+                            constraints.maxWidth;
+                        final double insetH =
+                            insetW / _safeAspectRatio(overlay);
+                        final Widget insetBody = Container(
+                          decoration: BoxDecoration(
+                            border: Border.all(color: VydraColors.border),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(9),
+                            child: AspectRatio(
+                              aspectRatio: _safeAspectRatio(overlay),
+                              child: VideoPlayer(overlay),
                             ),
                           ),
+                        );
+                        insets.add(
+                          kfv.containsKey('x') || kfv.containsKey('y')
+                              ? Positioned(
+                                  left: (kfv['x'] ?? 0.825) *
+                                          constraints.maxWidth -
+                                      insetW / 2,
+                                  top: (kfv['y'] ?? 0.8) *
+                                          constraints.maxHeight -
+                                      insetH / 2,
+                                  width: insetW,
+                                  child: Opacity(
+                                    opacity: (kfv['opacity'] ?? 1.0)
+                                        .clamp(0.0, 1.0)
+                                        .toDouble(),
+                                    child: Transform.rotate(
+                                      angle: (kfv['rot'] ?? 0.0) *
+                                          0.017453292519943295,
+                                      child: insetBody,
+                                    ),
+                                  ),
+                                )
+                              : Positioned(
+                                  right: 10.0 + t * 12,
+                                  bottom: 10.0 + t * 12,
+                                  width: insetW,
+                                  child: Opacity(
+                                    opacity: (kfv['opacity'] ?? 1.0)
+                                        .clamp(0.0, 1.0)
+                                        .toDouble(),
+                                    child: Transform.rotate(
+                                      angle: (kfv['rot'] ?? 0.0) *
+                                          0.017453292519943295,
+                                      child: insetBody,
+                                    ),
+                                  ),
+                                ),
                         );
                       }
                       if (insets.isEmpty) {
@@ -24471,13 +25271,14 @@ class _EditorScreenState extends State<EditorScreen> {
                   // The image overlays (Phase C): over the PiP
                   // insets, under the texts — the stacking the
                   // export's composite pass uses (video overlays
-                  // first, then images in list order; texts are
-                  // burned in by the earlier Media3 pass). Each
-                  // evaluates its animation and its tracked-point
-                  // attachment at the playhead, exactly as the
-                  // GL pass evaluates them per frame. Dragging
-                  // moves the centre; a tap selects it for the
-                  // Overlays panel.
+                  // first, then images in list order, then texts
+                  // in the same pass). Each evaluates its
+                  // animation, its keyframes and its
+                  // tracked-point attachment at the playhead,
+                  // exactly as the GL pass evaluates them per
+                  // frame. Dragging moves the centre (a keyframed
+                  // centre edits its keyframe at the playhead);
+                  // a tap selects it for the Overlays panel.
                   ValueListenableBuilder<VideoPlayerValue>(
                     valueListenable: controller,
                     builder: (
@@ -24516,18 +25317,23 @@ class _EditorScreenState extends State<EditorScreen> {
                                       item.startMs,
                                       item.endMs,
                                     );
+                                    final int localMs =
+                                        editMs - item.startMs;
+                                    final Map<String, double> kfv =
+                                        item.kf.frameAt(localMs);
                                     final ({double x, double y}) centre =
                                         _trackedCentre(
                                       item.trackId,
-                                      item.x,
-                                      item.y,
+                                      kfv['x'] ?? item.x,
+                                      kfv['y'] ?? item.y,
                                       editMs,
                                     );
                                     final double cx = centre.x + af.dx;
                                     final double cy = centre.y + af.dy;
-                                    final double w = item.scale *
-                                        af.scaleMul *
-                                        box.maxWidth;
+                                    final double w =
+                                        (kfv['scale'] ?? item.scale) *
+                                            af.scaleMul *
+                                            box.maxWidth;
                                     return Align(
                                       alignment: Alignment(
                                         cx * 2 - 1,
@@ -24550,35 +25356,63 @@ class _EditorScreenState extends State<EditorScreen> {
                                         onPanUpdate: (
                                           DragUpdateDetails details,
                                         ) {
-                                          _updateImageOverlay(
-                                            item.id,
-                                            (ImageOverlay o) =>
-                                                o.copyWith(
-                                              x: (o.x +
+                                          if (kfv.containsKey('x') ||
+                                              kfv.containsKey('y') ||
+                                              _kfArmed) {
+                                            // Keyframed centre (or
+                                            // auto-keyframe armed):
+                                            // the drag edits the
+                                            // keyframe at the
+                                            // playhead, starting
+                                            // from the evaluated
+                                            // centre.
+                                            _kfDragImage(
+                                              item,
+                                              localMs,
+                                              ((kfv['x'] ?? item.x) +
                                                       details.delta.dx /
                                                           box.maxWidth)
                                                   .clamp(0.0, 1.0)
                                                   .toDouble(),
-                                              y: (o.y +
+                                              ((kfv['y'] ?? item.y) +
                                                       details.delta.dy /
                                                           box.maxHeight)
                                                   .clamp(0.0, 1.0)
                                                   .toDouble(),
-                                            ),
-                                            persist: false,
-                                          );
+                                            );
+                                          } else {
+                                            _updateImageOverlay(
+                                              item.id,
+                                              (ImageOverlay o) =>
+                                                  o.copyWith(
+                                                x: (o.x +
+                                                        details.delta.dx /
+                                                            box.maxWidth)
+                                                    .clamp(0.0, 1.0)
+                                                    .toDouble(),
+                                                y: (o.y +
+                                                        details.delta.dy /
+                                                            box.maxHeight)
+                                                    .clamp(0.0, 1.0)
+                                                    .toDouble(),
+                                              ),
+                                              persist: false,
+                                            );
+                                          }
                                         },
                                         onPanEnd: (_) {
                                           _overlayDragActive = false;
                                           _persistImageOverlays();
                                         },
                                         child: Opacity(
-                                          opacity: (item.opacity *
+                                          opacity: ((kfv['opacity'] ??
+                                                  item.opacity) *
                                                   af.opacityMul)
                                               .clamp(0.0, 1.0)
                                               .toDouble(),
                                           child: Transform.rotate(
-                                            angle: (item.rotationDeg +
+                                            angle: ((kfv['rot'] ??
+                                                        item.rotationDeg) +
                                                     af.rotationDegAdd) *
                                                 0.017453292519943295,
                                             child: Container(
@@ -24705,18 +25539,27 @@ class _EditorScreenState extends State<EditorScreen> {
                               Positioned.fill(
                                 child: Align(
                                   // The evaluated centre: the
-                                  // authored centre plus the
-                                  // tracked-point offset and the
-                                  // animation's slide offset at
-                                  // the playhead (the preview
-                                  // evaluates smoothly; the
-                                  // export's text render is
-                                  // stepped — see project.dart).
+                                  // keyframed centre (driven
+                                  // channels replace the authored
+                                  // one) plus the tracked-point
+                                  // offset and the animation's
+                                  // slide offset at the playhead.
+                                  // The preview and the export's
+                                  // composite pass evaluate the
+                                  // same composition, smoothly.
                                   alignment: Alignment(
                                     ((_trackedCentre(
                                               item.trackId,
-                                              item.x,
-                                              item.y,
+                                              item.kf.value(
+                                                    'x',
+                                                    editMs - item.startMs,
+                                                  ) ??
+                                                  item.x,
+                                              item.kf.value(
+                                                    'y',
+                                                    editMs - item.startMs,
+                                                  ) ??
+                                                  item.y,
                                               editMs,
                                             ).x +
                                             evaluateAnim(
@@ -24729,8 +25572,16 @@ class _EditorScreenState extends State<EditorScreen> {
                                         1),
                                     ((_trackedCentre(
                                               item.trackId,
-                                              item.x,
-                                              item.y,
+                                              item.kf.value(
+                                                    'x',
+                                                    editMs - item.startMs,
+                                                  ) ??
+                                                  item.x,
+                                              item.kf.value(
+                                                    'y',
+                                                    editMs - item.startMs,
+                                                  ) ??
+                                                  item.y,
                                               editMs,
                                             ).y +
                                             evaluateAnim(
@@ -24743,19 +25594,31 @@ class _EditorScreenState extends State<EditorScreen> {
                                         1),
                                   ),
                                   child: Opacity(
-                                    opacity: evaluateAnim(
-                                      item.anim,
-                                      editMs,
-                                      item.startMs,
-                                      item.endMs,
-                                    ).opacityMul.clamp(0.0, 1.0).toDouble(),
+                                    opacity: ((item.kf.value(
+                                              'opacity',
+                                              editMs - item.startMs,
+                                            ) ??
+                                            1.0) *
+                                        evaluateAnim(
+                                          item.anim,
+                                          editMs,
+                                          item.startMs,
+                                          item.endMs,
+                                        ).opacityMul)
+                                        .clamp(0.0, 1.0)
+                                        .toDouble(),
                                     child: Transform.rotate(
-                                      angle: evaluateAnim(
-                                            item.anim,
-                                            editMs,
-                                            item.startMs,
-                                            item.endMs,
-                                          ).rotationDegAdd *
+                                      angle: (evaluateAnim(
+                                                item.anim,
+                                                editMs,
+                                                item.startMs,
+                                                item.endMs,
+                                              ).rotationDegAdd +
+                                              (item.kf.value(
+                                                    'rot',
+                                                    editMs - item.startMs,
+                                                  ) ??
+                                                  0.0)) *
                                           0.017453292519943295,
                                       child: Transform.scale(
                                         scale: evaluateAnim(
@@ -24763,7 +25626,12 @@ class _EditorScreenState extends State<EditorScreen> {
                                           editMs,
                                           item.startMs,
                                           item.endMs,
-                                        ).scaleMul,
+                                        ).scaleMul *
+                                            (item.kf.value(
+                                                  'scale',
+                                                  editMs - item.startMs,
+                                                ) ??
+                                                1.0),
                                         child: GestureDetector(
                                     onTap: () {
                                       setState(() {
@@ -24782,22 +25650,51 @@ class _EditorScreenState extends State<EditorScreen> {
                                     onPanUpdate: (
                                       DragUpdateDetails details,
                                     ) {
-                                      _updateText(
-                                        item.id,
-                                        (TextItem t) => t.copyWith(
-                                          x: (t.x +
-                                                  details.delta.dx /
-                                                      constraints.maxWidth)
-                                              .clamp(0.0, 1.0)
-                                              .toDouble(),
-                                          y: (t.y +
-                                                  details.delta.dy /
-                                                      constraints.maxHeight)
-                                              .clamp(0.0, 1.0)
-                                              .toDouble(),
-                                        ),
-                                        persist: false,
-                                      );
+                                      // Drag from the EVALUATED
+                                      // centre (keyframed when
+                                      // driven), not the base
+                                      // fields.
+                                      final int localMs =
+                                          editMs - item.startMs;
+                                      final double curX =
+                                          item.kf.value('x', localMs) ??
+                                              item.x;
+                                      final double curY =
+                                          item.kf.value('y', localMs) ??
+                                              item.y;
+                                      final double nx = (curX +
+                                              details.delta.dx /
+                                                  constraints.maxWidth)
+                                          .clamp(0.0, 1.0)
+                                          .toDouble();
+                                      final double ny = (curY +
+                                              details.delta.dy /
+                                                  constraints.maxHeight)
+                                          .clamp(0.0, 1.0)
+                                          .toDouble();
+                                      if (item.kf.value('x', localMs) !=
+                                              null ||
+                                          item.kf.value('y', localMs) !=
+                                              null ||
+                                          _kfArmed) {
+                                        // The position is
+                                        // keyframed — or
+                                        // auto-keyframe is armed:
+                                        // the drag edits the
+                                        // keyframe at the
+                                        // playhead (CapCut
+                                        // behaviour).
+                                        _kfDragText(item, localMs, nx, ny);
+                                      } else {
+                                        _updateText(
+                                          item.id,
+                                          (TextItem t) => t.copyWith(
+                                            x: nx,
+                                            y: ny,
+                                          ),
+                                          persist: false,
+                                        );
+                                      }
                                     },
                                     onPanEnd: (_) {
                                       _overlayDragActive = false;

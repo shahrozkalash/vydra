@@ -92,7 +92,30 @@ internal class NativeMediaEngine(
         val keyTolerance: Int = 50,
         val animPreset: String = "none",
         val animDurationMs: Long = 600,
-        val trackPath: List<Triple<Long, Double, Double>>? = null
+        val trackPath: List<Triple<Long, Double, Double>>? = null,
+        // Curves & Time (Phase A): keyframes on the overlay's
+        // own window clock — driven channels ('x', 'y',
+        // 'scale', 'rot', 'opacity', 'blend', 'mask') replace
+        // the base fields per frame. kind 'text' renders [text]
+        // as a bitmap: x/y are the CENTRE as frame fractions,
+        // [textSize] the font size as a fraction of the base
+        // height, [colorArgb] the text colour, [bold] the face;
+        // sourcePath/width/height are unused for text.
+        val kf: List<KfPoint>? = null,
+        val text: String? = null,
+        val textSize: Double = 0.07,
+        val colorArgb: Long = 0xFFFFFFFFL,
+        val bold: Boolean = false
+    )
+
+    /** One keyframe (the Kotlin mirror of project.dart's
+     *  KfPoint): [tMs] on the item's own window clock,
+     *  [easing] easing the segment INTO this point, [v] the
+     *  absolute channel values this point drives. */
+    data class KfPoint(
+        val tMs: Long,
+        val easing: String,
+        val v: Map<String, Double>
     )
 
     /** One procedural particle layer for the composite pass:
@@ -220,6 +243,51 @@ internal class NativeMediaEngine(
             } else {
                 best.second to best.third
             }
+        }
+
+        /** The keyframe easings (the mirror of project.dart's
+         *  kfEase — keep the two in step). */
+        fun kfEase(easing: String, t: Double): Double {
+            val c = t.coerceIn(0.0, 1.0)
+            return when (easing) {
+                "easeIn" -> c * c
+                "easeOut" -> 1 - (1 - c) * (1 - c)
+                "easeInOut" -> c * c * (3 - 2 * c)
+                "cubicIn" -> c * c * c
+                "cubicOut" -> 1 - (1 - c) * (1 - c) * (1 - c)
+                else -> c
+            }
+        }
+
+        /** One channel's keyframed value at [localMs] (the
+         *  mirror of project.dart's KfTrack.value): null when
+         *  no keyframe drives the channel; outside the driven
+         *  range the nearest driven value holds; between
+         *  neighbours the later point's easing shapes the
+         *  interpolation. */
+        fun kfValue(
+            points: List<KfPoint>?,
+            channel: String,
+            localMs: Long
+        ): Double? {
+            if (points.isNullOrEmpty()) return null
+            var prev: KfPoint? = null
+            var next: KfPoint? = null
+            for (p in points) {
+                if (!p.v.containsKey(channel)) continue
+                if (p.tMs <= localMs) prev = p
+                if (p.tMs >= localMs && next == null) next = p
+            }
+            if (prev == null && next == null) return null
+            if (prev == null) return next!!.v[channel]
+            if (next == null || next.tMs == prev.tMs) return prev.v[channel]
+            val span = (next.tMs - prev.tMs).toDouble()
+            val progress = if (span <= 0) 1.0
+                else (localMs - prev.tMs) / span
+            val eased = kfEase(next.easing, progress)
+            val a = prev.v.getValue(channel)
+            val b = next.v.getValue(channel)
+            return a + (b - a) * eased
         }
     }
 
@@ -1174,14 +1242,17 @@ internal class NativeMediaEngine(
             throw NativeException("invalid_arguments", "No overlays to composite.")
         }
         for (spec in overlays) {
-            if (!File(spec.sourcePath).exists()) {
+            // 'text' overlays carry no file: their content is
+            // rendered to a bitmap in the pass itself.
+            if (spec.kind != "text" && !File(spec.sourcePath).exists()) {
                 throw NativeException(
                     "input_missing",
                     "Overlay file does not exist: ${spec.sourcePath}"
                 )
             }
-            if (spec.durationMs <= 0 || spec.width <= 0 ||
-                (spec.kind == "video" && spec.height <= 0)
+            if (spec.durationMs <= 0 ||
+                (spec.kind == "video" && (spec.width <= 0 || spec.height <= 0)) ||
+                (spec.kind == "image" && spec.width <= 0)
             ) {
                 throw NativeException(
                     "invalid_arguments",
@@ -1536,6 +1607,11 @@ internal class NativeMediaEngine(
         val overlayRotations = overlays.map {
             if (it.kind == "video") metadata(it.sourcePath).third else 0
         }
+        // Overlay source dimensions (stored orientation), for
+        // the keyframed fraction geometry's aspect.
+        val overlayDims = overlays.map {
+            if (it.kind == "video") metadata(it.sourcePath) else Triple(0, 0, 0)
+        }
         // Image overlays: bitmap textures decoded once, keyed by
         // overlay index — (texture id, pixel width, pixel height).
         val imageTextures = mutableMapOf<Int, Triple<Int, Int, Int>>()
@@ -1692,6 +1768,91 @@ internal class NativeMediaEngine(
                 } catch (e: Exception) {
                     null
                 } ?: return null
+                val ids = IntArray(1)
+                GLES20.glGenTextures(1, ids, 0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
+                    GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER,
+                    GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
+                    GLES20.GL_CLAMP_TO_EDGE
+                )
+                GLES20.glTexParameteri(
+                    GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,
+                    GLES20.GL_CLAMP_TO_EDGE
+                )
+                android.opengl.GLUtils.texImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, bitmap, 0
+                )
+                val entry = Triple(ids[0], bitmap.width, bitmap.height)
+                bitmap.recycle()
+                imageTextures[index] = entry
+                return entry
+            }
+
+            /** Renders a 'text' overlay's content to a bitmap
+             *  once (Curves & Time, Phase A — texts moved from
+             *  the Media3 text path into this pass so keyframed
+             *  text animates SMOOTHLY, per frame, like images).
+             *  The font size is [OverlaySpec.textSize] of the
+             *  output height — the same 7%-of-height unit the
+             *  stage preview uses — lines are centred, and the
+             *  soft dark shadow matches the preview's. Cached
+             *  in [imageTextures] like an image (the draw code
+             *  is shared); null when the text is empty. */
+            fun textTexture(index: Int, spec: OverlaySpec): Triple<Int, Int, Int>? {
+                imageTextures[index]?.let { return it }
+                val content = spec.text
+                if (content.isNullOrEmpty()) return null
+                val fontPx = (spec.textSize * outH).toFloat()
+                    .coerceAtLeast(8f)
+                val paint = android.graphics.Paint(
+                    android.graphics.Paint.ANTI_ALIAS_FLAG
+                )
+                paint.textSize = fontPx
+                paint.typeface = if (spec.bold) {
+                    android.graphics.Typeface.DEFAULT_BOLD
+                } else {
+                    android.graphics.Typeface.DEFAULT
+                }
+                paint.color = android.graphics.Color.argb(
+                    ((spec.colorArgb shr 24) and 0xFF).toInt(),
+                    ((spec.colorArgb shr 16) and 0xFF).toInt(),
+                    ((spec.colorArgb shr 8) and 0xFF).toInt(),
+                    (spec.colorArgb and 0xFF).toInt()
+                )
+                paint.textAlign = android.graphics.Paint.Align.CENTER
+                paint.setShadowLayer(
+                    fontPx * 0.06f + 2f, 0f, fontPx * 0.03f,
+                    android.graphics.Color.argb(138, 0, 0, 0)
+                )
+                val lines = content.split("\n")
+                var maxW = 0f
+                for (line in lines) {
+                    val w = paint.measureText(line)
+                    if (w > maxW) maxW = w
+                }
+                val fm = paint.fontMetrics
+                val lineH = fm.descent - fm.ascent
+                val pad = fontPx * 0.35f
+                val bmpW = (maxW + pad * 2).toInt().coerceAtLeast(2)
+                val bmpH = (lineH * lines.size + pad * 2).toInt()
+                    .coerceAtLeast(2)
+                val bitmap = android.graphics.Bitmap.createBitmap(
+                    bmpW, bmpH, android.graphics.Bitmap.Config.ARGB_8888
+                )
+                val canvas = android.graphics.Canvas(bitmap)
+                var baseline = pad - fm.ascent
+                for (line in lines) {
+                    canvas.drawText(line, bmpW / 2f, baseline, paint)
+                    baseline += lineH
+                }
                 val ids = IntArray(1)
                 GLES20.glGenTextures(1, ids, 0)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
@@ -1931,17 +2092,39 @@ internal class NativeMediaEngine(
                     }
                     // The frame's evaluated animation + track
                     // offset (the shared animation spec, evaluated
-                    // per frame — image animation is SMOOTH here;
-                    // only Media3 text animation is stepped).
+                    // per frame — SMOOTH here for every kind,
+                    // texts included; only the iOS Media3 text
+                    // path is stepped).
                     val anim = evaluateAnim(spec, ptsMs)
                     val (trackDx, trackDy) =
                         trackOffsetAt(spec.trackPath, ptsMs)
-                    if (spec.kind == "image") {
-                        val tex = imageTexture(index, spec.sourcePath)
-                            ?: continue
-                        val cx = spec.x + anim.dx + trackDx
-                        val cy = spec.y + anim.dy + trackDy
-                        val wNdc = spec.width * 2 * anim.scaleMul
+                    // Keyframes (Phase A): driven channels
+                    // replace the base fields for this frame.
+                    val localMs = ptsMs - spec.startOffsetMs
+                    val kfX = kfValue(spec.kf, "x", localMs)
+                    val kfY = kfValue(spec.kf, "y", localMs)
+                    val kfScale = kfValue(spec.kf, "scale", localMs)
+                    val kfRot = kfValue(spec.kf, "rot", localMs)
+                    val kfOpacity = kfValue(spec.kf, "opacity", localMs)
+                    if (spec.kind == "image" || spec.kind == "text") {
+                        val tex = if (spec.kind == "text") {
+                            textTexture(index, spec)
+                        } else {
+                            imageTexture(index, spec.sourcePath)
+                        } ?: continue
+                        val cx = (kfX ?: spec.x) + anim.dx + trackDx
+                        val cy = (kfY ?: spec.y) + anim.dy + trackDy
+                        // Images: the width is a frame fraction
+                        // (a driven 'scale' channel IS that
+                        // fraction). Texts: the bitmap's natural
+                        // size, scaled by the driven 'scale'
+                        // channel (a multiplier for text).
+                        val wNdc = if (spec.kind == "text") {
+                            (tex.second.toDouble() / outW) * 2 *
+                                anim.scaleMul * (kfScale ?: 1.0)
+                        } else {
+                            (kfScale ?: spec.width) * 2 * anim.scaleMul
+                        }
                         val hNdc = wNdc * (outW.toDouble() / outH) *
                             (tex.third.toDouble() / tex.second)
                         val mvp = FloatArray(16)
@@ -1952,8 +2135,8 @@ internal class NativeMediaEngine(
                         )
                         Matrix.rotateM(
                             mvp, 0,
-                            -(spec.rotationDeg + anim.rotationDegAdd)
-                                .toFloat(),
+                            -((kfRot ?: spec.rotationDeg) +
+                                anim.rotationDegAdd).toFloat(),
                             0f, 0f, 1f
                         )
                         Matrix.scaleM(
@@ -1962,7 +2145,7 @@ internal class NativeMediaEngine(
                         )
                         drawQuad2d(
                             tex.first, mvp,
-                            (spec.opacity * anim.opacityMul)
+                            ((kfOpacity ?: spec.opacity) * anim.opacityMul)
                                 .coerceIn(0.0, 1.0).toFloat(),
                             spec.keyColorArgb, spec.keyTolerance
                         )
@@ -1973,22 +2156,54 @@ internal class NativeMediaEngine(
                     }
                     val wantUs = spec.sourceInMs * 1000 + (pts - startUs)
                     if (!source.advanceTo(wantUs)) continue
-                    // The preview's rectangle, in output pixels:
-                    // x/y arrive as the top-left corner (y down);
-                    // NDC y is up, so the quad's centre flips. The
-                    // animation/track offsets shift the centre by
-                    // frame fractions; spin/scale act on the quad.
-                    val cxPx = spec.x + spec.width / 2 +
-                        (anim.dx + trackDx) * outW
-                    val cyPx = spec.y + spec.height / 2 +
-                        (anim.dy + trackDy) * outH
-                    val nx0 = (cxPx - spec.width * anim.scaleMul / 2) /
+                    // The frame's effective rectangle, in output
+                    // pixels. The base spec is the pixel rect
+                    // (x/y the top-left corner, y down; NDC y is
+                    // up, so the quad's centre flips below). A
+                    // driven keyframe channel switches the
+                    // geometry to frame fractions — centre x/y
+                    // and a width fraction, the height following
+                    // the overlay source's own display aspect.
+                    // The animation/track offsets shift the
+                    // centre by frame fractions; spin/scale act
+                    // on the quad.
+                    val fracGeom = kfX != null || kfY != null ||
+                        kfScale != null
+                    val effW: Double
+                    val effH: Double
+                    val cxPx: Double
+                    val cyPx: Double
+                    if (fracGeom) {
+                        val dims = overlayDims[index]
+                        val rotated = dims.third == 90 || dims.third == 270
+                        val dispW = if (rotated) dims.second else dims.first
+                        val dispH = if (rotated) dims.first else dims.second
+                        val aspect = if (dispH > 0) {
+                            dispW.toDouble() / dispH
+                        } else {
+                            16.0 / 9.0
+                        }
+                        effW = (kfScale ?: (spec.width / outW)) * outW
+                        effH = effW / aspect
+                        cxPx = (kfX ?: ((spec.x + spec.width / 2) / outW)) *
+                            outW + (anim.dx + trackDx) * outW
+                        cyPx = (kfY ?: ((spec.y + spec.height / 2) / outH)) *
+                            outH + (anim.dy + trackDy) * outH
+                    } else {
+                        effW = spec.width
+                        effH = spec.height
+                        cxPx = spec.x + spec.width / 2 +
+                            (anim.dx + trackDx) * outW
+                        cyPx = spec.y + spec.height / 2 +
+                            (anim.dy + trackDy) * outH
+                    }
+                    val nx0 = (cxPx - effW * anim.scaleMul / 2) /
                         outW * 2 - 1
-                    val nx1 = (cxPx + spec.width * anim.scaleMul / 2) /
+                    val nx1 = (cxPx + effW * anim.scaleMul / 2) /
                         outW * 2 - 1
-                    val nyTop = 1 - (cyPx - spec.height * anim.scaleMul / 2) /
+                    val nyTop = 1 - (cyPx - effH * anim.scaleMul / 2) /
                         outH * 2
-                    val nyBottom = 1 - (cyPx + spec.height * anim.scaleMul / 2) /
+                    val nyBottom = 1 - (cyPx + effH * anim.scaleMul / 2) /
                         outH * 2
                     val mvp = FloatArray(16)
                     Matrix.setIdentityM(mvp, 0)
@@ -1999,7 +2214,8 @@ internal class NativeMediaEngine(
                     )
                     Matrix.rotateM(
                         mvp, 0,
-                        -(spec.rotationDeg + anim.rotationDegAdd).toFloat(),
+                        -((kfRot ?: spec.rotationDeg) +
+                            anim.rotationDegAdd).toFloat(),
                         0f, 0f, 1f
                     )
                     Matrix.scaleM(
@@ -2010,7 +2226,7 @@ internal class NativeMediaEngine(
                     drawQuad(
                         source.textureId, source.transformMatrix, mvp,
                         texRotationMatrix(overlayRotations[index]),
-                        (spec.opacity * anim.opacityMul)
+                        ((kfOpacity ?: spec.opacity) * anim.opacityMul)
                             .coerceIn(0.0, 1.0).toFloat(),
                         spec.keyColorArgb, spec.keyTolerance
                     )

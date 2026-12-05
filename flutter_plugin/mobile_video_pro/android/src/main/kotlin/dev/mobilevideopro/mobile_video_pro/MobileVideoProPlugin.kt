@@ -1989,6 +1989,29 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                         Triple(t, dx, dy)
                     }
                 }
+            // Curves & Time extras (Phase A): keyframes — a
+            // list of {tMs, easing, v} maps on the overlay's
+            // own window clock, v holding absolute channel
+            // values — and the 'text' kind's content fields.
+            val kf = (map?.get("kf") as? List<*>)
+                ?.mapNotNull { e ->
+                    val p = e as? Map<*, *>
+                    val t = (p?.get("tMs") as? Number)?.toLong()
+                    val rawV = p?.get("v") as? Map<*, *>
+                    if (t == null || rawV == null) {
+                        null
+                    } else {
+                        val values = mutableMapOf<String, Double>()
+                        for ((k, v) in rawV) {
+                            if (v is Number) values[k.toString()] = v.toDouble()
+                        }
+                        NativeMediaEngine.KfPoint(
+                            t,
+                            p["easing"] as? String ?: "linear",
+                            values
+                        )
+                    }
+                }
             specs.add(
                 NativeMediaEngine.OverlaySpec(
                     path, start, duration, sourceIn, x, y, w, h,
@@ -2006,7 +2029,15 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     animDurationMs =
                         (map?.get("animDurationMs") as? Number)?.toLong()
                             ?: 600,
-                    trackPath = trackPath?.takeIf { it.isNotEmpty() }
+                    trackPath = trackPath?.takeIf { it.isNotEmpty() },
+                    kf = kf?.takeIf { it.isNotEmpty() },
+                    text = map?.get("text") as? String,
+                    textSize =
+                        (map?.get("textSize") as? Number)?.toDouble() ?: 0.07,
+                    colorArgb =
+                        (map?.get("colorArgb") as? Number)?.toLong()
+                            ?: 0xFFFFFFFFL,
+                    bold = map?.get("bold") as? Boolean ?: false
                 )
             )
         }
