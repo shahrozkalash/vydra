@@ -5453,6 +5453,24 @@ class _EditorScreenState extends State<EditorScreen> {
   /// frame); on Edit the trim sliders pin under the stage when Trim
   /// is open. Export & License keeps its original layout — the
   /// aspect-shaped preview over the scrolling export card.
+  /// One open tool panel in its capped shell (panel layout
+  /// round, 2026-12-05): the panel gets at most ~42% of the
+  /// center area's height (≈75% expanded via the shell's
+  /// chevron) and scrolls internally — the stage keeps the
+  /// rest, guaranteed. [id] keys the shell per panel identity
+  /// so every panel opens collapsed and scrolled to the top.
+  Widget _panelSlot(String id, double areaHeight, Widget panel) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: _PanelShell(
+        key: ValueKey<String>('panel-$id'),
+        collapsedHeight: areaHeight * 0.42,
+        expandedHeight: areaHeight * 0.75,
+        child: panel,
+      ),
+    );
+  }
+
   Widget _buildCenterSection() {
     if (_tab == 5) {
       return Column(
@@ -5469,56 +5487,58 @@ class _EditorScreenState extends State<EditorScreen> {
       children: <Widget>[
         _buildEditorHeader(),
         Expanded(
-          child: Column(
-            children: <Widget>[
-              Expanded(child: _buildPreview(fill: true)),
-              if (_tab == 0 && _trimOpen && _canTrim)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: _buildTrimCard(),
-                ),
-              if (_tab == 0 && _speedOpen && _canTrim)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: _buildSpeedCard(),
-                ),
-              if (_tab == 0 && _textOpen && _canTrim)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: _buildTextCard(),
-                ),
-              if (_tab == 1 && _gradeOpen)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: _buildGradeCard(),
-                ),
-              if (_tab == 1 && _colorPanel != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: _buildColorPanel(),
-                ),
-              if (_tab == 2 && _fxPanel != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: _buildFxPanel(),
-                ),
-              if (_tab == 3 && _audioPanel != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: _buildAudioPanel(),
-                ),
-              if (_tab == 4 && _aiPanel != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: _buildAiPanel(),
-                ),
-              if (_photoMode && _photoPanel != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: _buildPhotoPanel(),
-                ),
-              if (_showTimeline) _buildTimeline(),
-            ],
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              // The height of [preview + panels + timeline]:
+              // the panel shells take their caps from it, so
+              // the stage's share is guaranteed by construction
+              // (panel layout round, 2026-12-05).
+              final double areaHeight = constraints.maxHeight;
+              return Column(
+                children: <Widget>[
+                  Expanded(child: _buildPreview(fill: true)),
+                  if (_tab == 0 && _trimOpen && _canTrim)
+                    _panelSlot('trim', areaHeight, _buildTrimCard()),
+                  if (_tab == 0 && _speedOpen && _canTrim)
+                    _panelSlot('speed', areaHeight, _buildSpeedCard()),
+                  if (_tab == 0 && _textOpen && _canTrim)
+                    _panelSlot('text', areaHeight, _buildTextCard()),
+                  if (_tab == 1 && _gradeOpen)
+                    _panelSlot('grade', areaHeight, _buildGradeCard()),
+                  if (_tab == 1 && _colorPanel != null)
+                    _panelSlot(
+                      'color-$_colorPanel',
+                      areaHeight,
+                      _buildColorPanel(),
+                    ),
+                  if (_tab == 2 && _fxPanel != null)
+                    _panelSlot(
+                      'fx-$_fxPanel',
+                      areaHeight,
+                      _buildFxPanel(),
+                    ),
+                  if (_tab == 3 && _audioPanel != null)
+                    _panelSlot(
+                      'audio-$_audioPanel',
+                      areaHeight,
+                      _buildAudioPanel(),
+                    ),
+                  if (_tab == 4 && _aiPanel != null)
+                    _panelSlot(
+                      'ai-$_aiPanel',
+                      areaHeight,
+                      _buildAiPanel(),
+                    ),
+                  if (_photoMode && _photoPanel != null)
+                    _panelSlot(
+                      'photo-$_photoPanel',
+                      areaHeight,
+                      _buildPhotoPanel(),
+                    ),
+                  if (_showTimeline) _buildTimeline(),
+                ],
+              );
+            },
           ),
         ),
       ],
@@ -12728,7 +12748,15 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
           if (_splitScreen != null) ...<Widget>[
             const SizedBox(height: 8),
-            Row(
+            // Wrap, not Row (panel layout round, 2026-12-05):
+            // the two layout chips + Clear sum to ~312dp —
+            // inside the panel on wide phones, over it on
+            // narrow ones. Same defect class as the Mask Blur
+            // row; wrapping removes the risk.
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
                 _panelActionChip(
                   'Side by side',
@@ -12741,7 +12769,6 @@ class _EditorScreenState extends State<EditorScreen> {
                     _persistSplitScreen();
                   },
                 ),
-                const SizedBox(width: 8),
                 _panelActionChip(
                   'Top / bottom',
                   selected: _splitScreen!.layout == 'top',
@@ -12752,7 +12779,6 @@ class _EditorScreenState extends State<EditorScreen> {
                     _persistSplitScreen();
                   },
                 ),
-                const Spacer(),
                 TextButton(
                   onPressed: () {
                     setState(() {
@@ -12966,7 +12992,17 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
         const SizedBox(height: 4),
-        Row(
+        // A Wrap, not a Row (panel layout round, 2026-12-05):
+        // the four controls — Draw region (whose label grows
+        // to "Drawing… tap the stage" while active), Rect,
+        // Oval, Clear — summed wider than the panel on real
+        // phones and painted the "RIGHT OVERFLOWED" stripe
+        // over the Strength row. Wrapping moves the overflow
+        // to a second line instead.
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
             _panelActionChip(
               _maskDrawMode ? 'Drawing… tap the stage' : 'Draw region',
@@ -12984,7 +13020,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 });
               },
             ),
-            const SizedBox(width: 8),
             _panelActionChip(
               'Rect',
               selected: region.shape == 'rect',
@@ -12993,7 +13028,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 _persistMaskBlur();
               },
             ),
-            const SizedBox(width: 8),
             _panelActionChip(
               'Oval',
               selected: region.shape == 'oval',
@@ -13002,7 +13036,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 _persistMaskBlur();
               },
             ),
-            const Spacer(),
             TextButton(
               onPressed: _maskBlur == null
                   ? null
@@ -20499,6 +20532,85 @@ class _MaskRegionPainter extends CustomPainter {
 /// parameter name, a −100..+100 slider in the trim rows'
 /// chrome styling, and the signed value. Long-pressing the
 /// label resets just this parameter to neutral.
+/// The capped, internally scrolling shell every open tool
+/// panel sits in (panel layout round, 2026-12-05, from
+/// Sheroz's device test: the Color Tools panel used to take
+/// nearly the whole screen and crush the stage to a sliver).
+/// The shell caps the panel at [collapsedHeight] — about 42%
+/// of the center area, first section visible, the rest
+/// reached by scrolling INSIDE the panel — and the chevron
+/// at its top-right expands it to [expandedHeight] (~75%)
+/// for users who want the room. The stage above always keeps
+/// what is left; it can never be squeezed to a sliver by a
+/// panel again. Each panel identity gets its own shell state
+/// (keyed by the caller), so a panel always opens collapsed
+/// and scrolled to the top.
+class _PanelShell extends StatefulWidget {
+  const _PanelShell({
+    super.key,
+    required this.collapsedHeight,
+    required this.expandedHeight,
+    required this.child,
+  });
+
+  final double collapsedHeight;
+  final double expandedHeight;
+  final Widget child;
+
+  @override
+  State<_PanelShell> createState() => _PanelShellState();
+}
+
+class _PanelShellState extends State<_PanelShell> {
+  bool _expanded = false;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final double cap =
+        _expanded ? widget.expandedHeight : widget.collapsedHeight;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: cap),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Align(
+            alignment: Alignment.centerRight,
+            child: IconButton(
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(
+                minWidth: 32,
+                minHeight: 24,
+              ),
+              iconSize: 20,
+              tooltip: _expanded ? 'Collapse panel' : 'Expand panel',
+              icon: Icon(
+                _expanded ? Icons.expand_more : Icons.expand_less,
+                color: VydraColors.textSecondary,
+              ),
+              onPressed: () => setState(() => _expanded = !_expanded),
+            ),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              controller: _scroll,
+              child: widget.child,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _GradeSliderRow extends StatelessWidget {
   const _GradeSliderRow({
     required this.label,
