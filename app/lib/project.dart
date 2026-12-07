@@ -702,6 +702,7 @@ class EditClip {
     this.fxFlavour = 'both',
     this.kf = const KfTrack(),
     this.fxKf = const KfTrack(),
+    this.depth = 1.0,
   });
 
   factory EditClip.fromJson(Map<String, dynamic> json) {
@@ -833,6 +834,11 @@ class EditClip {
       fxFlavour: json['fxFlavour'] as String? ?? 'both',
       kf: KfTrack.fromJson(json['kf']),
       fxKf: KfTrack.fromJson(json['fxKf']),
+      // Projects saved before the Camera round have no key:
+      // depth 1.0 — the camera moves the clip like the frame.
+      depth: ((json['depth'] as num?)?.toDouble() ?? 1.0)
+          .clamp(0.2, 2.0)
+          .toDouble(),
     );
   }
 
@@ -1083,6 +1089,13 @@ class EditClip {
   /// reads any channel a point carries.)
   final KfTrack fxKf;
 
+  /// The camera depth (the Camera round): how strongly the
+  /// project camera's move applies to this clip — 1.0 moves
+  /// with the frame, higher drifts further (foreground),
+  /// lower stays nearer the screen (background). Range
+  /// 0.2–2.0, clamped on load.
+  final double depth;
+
   bool get hasSpeedCurve => speedCurve.isNotEmpty;
 
   /// The chain step of [kind], when the chain carries one.
@@ -1316,6 +1329,7 @@ class EditClip {
     String? fxFlavour,
     KfTrack? kf,
     KfTrack? fxKf,
+    double? depth,
     bool clearChain = false,
     bool clearGrade = false,
     bool clearAudioRender = false,
@@ -1382,6 +1396,7 @@ class EditClip {
       fxKf: clearKf
           ? const KfTrack()
           : (fxKf ?? this.fxKf.retime(kfFactor)),
+      depth: depth ?? this.depth,
     );
   }
 
@@ -1437,6 +1452,8 @@ class EditClip {
       // carry points, so untouched clips keep their old shape.
       if (kf.isNotEmpty) 'kf': kf.toJson(),
       if (fxKf.isNotEmpty) 'fxKf': fxKf.toJson(),
+      // The camera depth: written only while non-default.
+      if (depth != 1.0) 'depth': depth,
     }..addAll(audioJsonExtras());
   }
 
@@ -1510,6 +1527,8 @@ class OverlayClip {
     this.outlineWidth = 0.35,
     this.outlineOpacity = 1.0,
     this.outlineGlow = false,
+    this.nullId,
+    this.depth = 1.0,
   });
 
   factory OverlayClip.fromJson(Map<String, dynamic> json) {
@@ -1555,6 +1574,14 @@ class OverlayClip {
       outlineWidth: (json['outlineWidth'] as num?)?.toDouble() ?? 0.35,
       outlineOpacity: (json['outlineOpacity'] as num?)?.toDouble() ?? 1.0,
       outlineGlow: json['outlineGlow'] as bool? ?? false,
+      // Projects saved before Nulls existed have no key: the
+      // entry is not linked to a null.
+      nullId: json['nullId'] as String?,
+      // Projects saved before the Camera round have no key:
+      // depth 1.0 — the camera moves the entry like the frame.
+      depth: ((json['depth'] as num?)?.toDouble() ?? 1.0)
+          .clamp(0.2, 2.0)
+          .toDouble(),
     );
   }
 
@@ -1696,6 +1723,19 @@ class OverlayClip {
   final double outlineOpacity;
   final bool outlineGlow;
 
+  /// The id of the [NullLayer] this entry is linked to (the
+  /// Nulls round), or null when unlinked. A link is by stable
+  /// id only — deleting the null unlinks the entry, and a
+  /// stale id (the null is gone) simply means "no parent".
+  final String? nullId;
+
+  /// The camera depth (the Camera round): how strongly the
+  /// project camera's move applies to this entry — 1.0 moves
+  /// with the frame, higher drifts further (foreground),
+  /// lower stays nearer the screen (background). Range
+  /// 0.2–2.0, clamped on load.
+  final double depth;
+
   bool get hasOutline =>
       outlineColorArgb != null &&
       (alphaMaskPath != null || paintMaskPath != null);
@@ -1745,6 +1785,9 @@ class OverlayClip {
     double? outlineOpacity,
     bool? outlineGlow,
     bool clearOutline = false,
+    String? nullId,
+    bool clearNull = false,
+    double? depth,
   }) {
     return OverlayClip(
       sourcePath: sourcePath ?? this.sourcePath,
@@ -1787,6 +1830,8 @@ class OverlayClip {
       outlineWidth: outlineWidth ?? this.outlineWidth,
       outlineOpacity: outlineOpacity ?? this.outlineOpacity,
       outlineGlow: outlineGlow ?? this.outlineGlow,
+      nullId: clearNull ? null : (nullId ?? this.nullId),
+      depth: depth ?? this.depth,
     );
   }
 
@@ -1830,6 +1875,10 @@ class OverlayClip {
       if (outlineColorArgb != null && outlineOpacity != 1.0)
         'outlineOpacity': outlineOpacity,
       if (outlineColorArgb != null && outlineGlow) 'outlineGlow': true,
+      // The null link is written only while linked.
+      if (nullId != null) 'nullId': nullId,
+      // The camera depth: written only while non-default.
+      if (depth != 1.0) 'depth': depth,
     }..addAll(_audioJsonExtras());
   }
 
@@ -2186,6 +2235,289 @@ class KfTrack {
   }
 }
 
+/// A null object (the Nulls round): a layer-stack entry with
+/// NO media of its own — an invisible controller whose
+/// keyframed transform (the same [KfTrack] channels, on the
+/// EDIT clock — a null spans the whole edit) linked children
+/// inherit. Children (video overlay entries, image overlays,
+/// texts) store the null's [id] in their own nullId field —
+/// a reference by stable id, never positional. The
+/// composition (the parent's transform applied over the
+/// child's own) is evaluated identically by the stage preview
+/// and by the export — the export bakes it into the child's
+/// keyframe track, so the native pass needs no new concept.
+/// A null's BASE frame is the identity — centre (0.5, 0.5),
+/// scale 1.0 (a multiplier), no rotation — and children
+/// inherit the DELTA from that rest frame, pivoting on the
+/// null's rest centre (see _nullParentXform in main.dart).
+/// Deleting a null unlinks its children; it never deletes
+/// them. Nulls cannot nest: a null is never itself a child.
+class NullLayer {
+  const NullLayer({
+    required this.id,
+    required this.name,
+    this.kf = const KfTrack(),
+  });
+
+  factory NullLayer.fromJson(Map<String, dynamic> json) {
+    return NullLayer(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? 'Null',
+      kf: KfTrack.fromJson(json['kf']),
+    );
+  }
+
+  final String id;
+  final String name;
+
+  /// The null's transform keyframes, on the EDIT clock (point
+  /// times are edit milliseconds, not window-local).
+  final KfTrack kf;
+
+  NullLayer copyWith({String? name, KfTrack? kf}) {
+    return NullLayer(
+      id: id,
+      name: name ?? this.name,
+      kf: kf ?? this.kf,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'name': name,
+      if (kf.isNotEmpty) 'kf': kf.toJson(),
+    };
+  }
+}
+
+/// The project camera (the Camera round): a 2D camera over
+/// the whole edit — pan (x/y), zoom (scale) and rotation,
+/// keyframed on the EDIT clock with the same [KfTrack]
+/// channels, from the same rest frame as a null
+/// (kParentRestFrame in main.dart). It is a FLAT camera: no
+/// perspective, no true 3D. Each layer's own depth factor
+/// weights how strongly the camera's move applies to it,
+/// which is what makes foreground layers drift further than
+/// background ones (parallax). [enabled] is the panel's
+/// switch; a camera with no keyframes moves nothing.
+class CameraSpec {
+  const CameraSpec({this.enabled = false, this.kf = const KfTrack()});
+
+  factory CameraSpec.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const CameraSpec();
+    return CameraSpec(
+      enabled: json['enabled'] as bool? ?? false,
+      kf: KfTrack.fromJson(json['kf']),
+    );
+  }
+
+  final bool enabled;
+
+  /// The camera's keyframes, on the EDIT clock.
+  final KfTrack kf;
+
+  bool get isDefault => !enabled && kf.isEmpty;
+
+  CameraSpec copyWith({bool? enabled, KfTrack? kf}) {
+    return CameraSpec(
+      enabled: enabled ?? this.enabled,
+      kf: kf ?? this.kf,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      if (enabled) 'enabled': true,
+      if (kf.isNotEmpty) 'kf': kf.toJson(),
+    };
+  }
+}
+
+/// A vector layer in the VIDEO editor (Phase 3 of the
+/// Nulls/Camera round): a shape (rect / rounded rect /
+/// ellipse / line / triangle / star / polygon) or a pen path,
+/// drawn ONCE into a PNG at the project resolution and then
+/// composited through the image-overlay path — its render
+/// twin is the [ImageOverlay] whose id is [overlayId] (the
+/// twin's own shapeId points back here). Everything after the
+/// draw — placement, keyframes, null links, camera depth,
+/// opacity, animation — is the twin's, exactly like any image
+/// overlay. This entry carries only the DRAWING: geometry,
+/// fill, stroke. The drawing is fixed once drawn; it does
+/// not bend or redraw per keyframe (the panel says so).
+///
+/// Coordinates: shape geometry lives in a box of
+/// [sizeFracW] x [sizeFracH] (frame fractions) centred on the
+/// frame centre; pen points are absolute frame fractions,
+/// with per-point curve handles as flat
+/// [inX, inY, outX, outY] offsets in frame fractions (the
+/// Photo Editor pen's model). [pngVersion] bumps on every
+/// redraw so the twin's PNG filename changes with the
+/// drawing (the preview's path-keyed image cache can never
+/// serve a stale drawing).
+class ShapeLayer {
+  const ShapeLayer({
+    required this.id,
+    required this.kind,
+    required this.overlayId,
+    this.shapeKind = 'rect',
+    this.fillArgb,
+    this.strokeArgb,
+    this.strokeWidthFrac = 0.012,
+    this.cornerRadiusFrac = 0.0,
+    this.shapeSides = 5,
+    this.sizeFracW = 0.45,
+    this.sizeFracH = 0.3,
+    this.pathPoints = const <double>[],
+    this.pathHandles = const <double>[],
+    this.pathClosed = false,
+    this.pngVersion = 1,
+  });
+
+  factory ShapeLayer.fromJson(Map<String, dynamic> json) {
+    List<double> doubles(dynamic raw) {
+      if (raw is! List) return const <double>[];
+      return <double>[
+        for (final dynamic e in raw) (e as num).toDouble(),
+      ];
+    }
+
+    return ShapeLayer(
+      id: json['id'] as String? ?? '',
+      kind: json['kind'] as String? ?? 'shape',
+      overlayId: json['overlayId'] as String? ?? '',
+      shapeKind: json['shape'] as String? ?? 'rect',
+      fillArgb: (json['fill'] as num?)?.toInt(),
+      strokeArgb: (json['stroke'] as num?)?.toInt(),
+      strokeWidthFrac:
+          ((json['strokeW'] as num?)?.toDouble() ?? 0.012)
+              .clamp(0.0, 0.2)
+              .toDouble(),
+      cornerRadiusFrac:
+          ((json['cornerR'] as num?)?.toDouble() ?? 0.0)
+              .clamp(0.0, 0.5)
+              .toDouble(),
+      shapeSides: ((json['sides'] as num?)?.toInt() ?? 5)
+          .clamp(3, 12)
+          .toInt(),
+      sizeFracW: ((json['w'] as num?)?.toDouble() ?? 0.45)
+          .clamp(0.02, 1.0)
+          .toDouble(),
+      sizeFracH: ((json['h'] as num?)?.toDouble() ?? 0.3)
+          .clamp(0.02, 1.0)
+          .toDouble(),
+      pathPoints: doubles(json['path']),
+      pathHandles: doubles(json['pathH']),
+      pathClosed: json['closed'] as bool? ?? false,
+      pngVersion: (json['pngV'] as num?)?.toInt() ?? 1,
+    );
+  }
+
+  final String id;
+
+  /// 'shape' or 'pen'.
+  final String kind;
+
+  /// The render twin's [ImageOverlay.id].
+  final String overlayId;
+
+  /// For kind 'shape': rect / rrect / ellipse / line /
+  /// triangle / star / polygon.
+  final String shapeKind;
+
+  /// Fill colour (ARGB); null = no fill.
+  final int? fillArgb;
+
+  /// Stroke colour (ARGB); null = no stroke.
+  final int? strokeArgb;
+
+  /// Stroke width as a fraction of the frame width.
+  final double strokeWidthFrac;
+
+  /// Rounded-rect corner radius, fraction of the frame width.
+  final double cornerRadiusFrac;
+
+  /// Star points / polygon sides.
+  final int shapeSides;
+
+  /// The shape box size, frame fractions.
+  final double sizeFracW;
+  final double sizeFracH;
+
+  /// Pen anchors: flat [x, y] frame fractions.
+  final List<double> pathPoints;
+
+  /// Pen handles: flat [inX, inY, outX, outY] per anchor,
+  /// offsets in frame fractions; all-zero = straight segment.
+  final List<double> pathHandles;
+
+  /// Pen: true joins the last anchor back to the first (and
+  /// lets the fill apply).
+  final bool pathClosed;
+
+  /// Bumped on every redraw; part of the twin's PNG filename.
+  final int pngVersion;
+
+  bool get isPen => kind == 'pen';
+
+  ShapeLayer copyWith({
+    String? shapeKind,
+    int? fillArgb,
+    bool clearFill = false,
+    int? strokeArgb,
+    bool clearStroke = false,
+    double? strokeWidthFrac,
+    double? cornerRadiusFrac,
+    int? shapeSides,
+    double? sizeFracW,
+    double? sizeFracH,
+    List<double>? pathPoints,
+    List<double>? pathHandles,
+    bool? pathClosed,
+    int? pngVersion,
+  }) {
+    return ShapeLayer(
+      id: id,
+      kind: kind,
+      overlayId: overlayId,
+      shapeKind: shapeKind ?? this.shapeKind,
+      fillArgb: clearFill ? null : (fillArgb ?? this.fillArgb),
+      strokeArgb:
+          clearStroke ? null : (strokeArgb ?? this.strokeArgb),
+      strokeWidthFrac: strokeWidthFrac ?? this.strokeWidthFrac,
+      cornerRadiusFrac: cornerRadiusFrac ?? this.cornerRadiusFrac,
+      shapeSides: shapeSides ?? this.shapeSides,
+      sizeFracW: sizeFracW ?? this.sizeFracW,
+      sizeFracH: sizeFracH ?? this.sizeFracH,
+      pathPoints: pathPoints ?? this.pathPoints,
+      pathHandles: pathHandles ?? this.pathHandles,
+      pathClosed: pathClosed ?? this.pathClosed,
+      pngVersion: pngVersion ?? this.pngVersion,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'kind': kind,
+      'overlayId': overlayId,
+      if (kind == 'shape') 'shape': shapeKind,
+      if (fillArgb != null) 'fill': fillArgb,
+      if (strokeArgb != null) 'stroke': strokeArgb,
+      if (strokeWidthFrac != 0.012) 'strokeW': strokeWidthFrac,
+      if (cornerRadiusFrac != 0.0) 'cornerR': cornerRadiusFrac,
+      if (shapeSides != 5) 'sides': shapeSides,
+      if (kind == 'shape' && sizeFracW != 0.45) 'w': sizeFracW,
+      if (kind == 'shape' && sizeFracH != 0.3) 'h': sizeFracH,
+      if (pathPoints.isNotEmpty) 'path': pathPoints,
+      if (pathHandles.isNotEmpty) 'pathH': pathHandles,
+      if (pathClosed) 'closed': true,
+      if (pngVersion != 1) 'pngV': pngVersion,
+    };
+  }
+}
+
 /// One still-image overlay on the edit (the Overlays tool,
 /// overlay_tools.py's image overlays): the image at
 /// [sourcePath] shown while the EDIT clock is inside
@@ -2214,6 +2546,9 @@ class ImageOverlay {
     this.kf = const KfTrack(),
     this.borderColorArgb,
     this.borderWidth = 0.3,
+    this.nullId,
+    this.depth = 1.0,
+    this.shapeId,
   });
 
   factory ImageOverlay.fromJson(Map<String, dynamic> json) {
@@ -2236,6 +2571,18 @@ class ImageOverlay {
       // colour key: no border.
       borderColorArgb: (json['borderColorArgb'] as num?)?.toInt(),
       borderWidth: (json['borderWidth'] as num?)?.toDouble() ?? 0.3,
+      // Projects saved before Nulls existed have no key: the
+      // overlay is not linked to a null.
+      nullId: json['nullId'] as String?,
+      // Projects saved before the Camera round have no key:
+      // depth 1.0 — the camera moves the overlay like the
+      // frame.
+      depth: ((json['depth'] as num?)?.toDouble() ?? 1.0)
+          .clamp(0.2, 2.0)
+          .toDouble(),
+      // Projects saved before Phase 3 have no key: a plain
+      // image, not a vector layer's render twin.
+      shapeId: json['shapeId'] as String?,
     );
   }
 
@@ -2269,6 +2616,24 @@ class ImageOverlay {
   final int? borderColorArgb;
   final double borderWidth;
 
+  /// The id of the [NullLayer] this overlay is linked to
+  /// (the Nulls round), or null when unlinked. By stable id
+  /// only; a stale id simply means "no parent".
+  final String? nullId;
+
+  /// The camera depth (the Camera round): how strongly the
+  /// project camera's move applies to this overlay — 1.0
+  /// moves with the frame, higher drifts further
+  /// (foreground), lower stays nearer the screen
+  /// (background). Range 0.2–2.0, clamped on load.
+  final double depth;
+
+  /// The [ShapeLayer] this overlay renders (Phase 3), when
+  /// this overlay is a vector layer's render twin; null for
+  /// a plain image. The twin's sourcePath is the layer's
+  /// rasterized PNG.
+  final String? shapeId;
+
   bool get hasBorder => borderColorArgb != null;
 
   ImageOverlay copyWith({
@@ -2290,6 +2655,10 @@ class ImageOverlay {
     int? borderColorArgb,
     double? borderWidth,
     bool clearBorder = false,
+    String? nullId,
+    bool clearNull = false,
+    double? depth,
+    String? shapeId,
   }) {
     return ImageOverlay(
       id: id,
@@ -2309,6 +2678,9 @@ class ImageOverlay {
       borderColorArgb:
           clearBorder ? null : (borderColorArgb ?? this.borderColorArgb),
       borderWidth: borderWidth ?? this.borderWidth,
+      nullId: clearNull ? null : (nullId ?? this.nullId),
+      depth: depth ?? this.depth,
+      shapeId: shapeId ?? this.shapeId,
     );
   }
 
@@ -2332,6 +2704,12 @@ class ImageOverlay {
       if (borderColorArgb != null) 'borderColorArgb': borderColorArgb,
       if (borderColorArgb != null && borderWidth != 0.3)
         'borderWidth': borderWidth,
+      // The null link is written only while linked.
+      if (nullId != null) 'nullId': nullId,
+      // The camera depth: written only while non-default.
+      if (depth != 1.0) 'depth': depth,
+      // The vector twin link: written only for twins.
+      if (shapeId != null) 'shapeId': shapeId,
     };
   }
 }
@@ -2567,6 +2945,8 @@ class TextItem {
     this.behindOverlays = false,
     this.glowColorArgb,
     this.glowStrength = 0.6,
+    this.nullId,
+    this.depth = 1.0,
   });
 
   factory TextItem.fromJson(Map<String, dynamic> json) {
@@ -2595,6 +2975,14 @@ class TextItem {
           ((json['glowStrength'] as num?)?.toDouble() ?? 0.6)
               .clamp(0.0, 1.0)
               .toDouble(),
+      // Projects saved before Nulls existed have no key: the
+      // text is not linked to a null.
+      nullId: json['nullId'] as String?,
+      // Projects saved before the Camera round have no key:
+      // depth 1.0 — the camera moves the text like the frame.
+      depth: ((json['depth'] as num?)?.toDouble() ?? 1.0)
+          .clamp(0.2, 2.0)
+          .toDouble(),
     );
   }
 
@@ -2646,6 +3034,18 @@ class TextItem {
   final int? glowColorArgb;
   final double glowStrength;
 
+  /// The id of the [NullLayer] this text is linked to (the
+  /// Nulls round), or null when unlinked. By stable id only;
+  /// a stale id simply means "no parent".
+  final String? nullId;
+
+  /// The camera depth (the Camera round): how strongly the
+  /// project camera's move applies to this text — 1.0 moves
+  /// with the frame, higher drifts further (foreground),
+  /// lower stays nearer the screen (background). Range
+  /// 0.2–2.0, clamped on load.
+  final double depth;
+
   bool get hasGlow => glowColorArgb != null;
 
   TextItem copyWith({
@@ -2665,6 +3065,9 @@ class TextItem {
     int? glowColorArgb,
     bool clearGlow = false,
     double? glowStrength,
+    String? nullId,
+    bool clearNull = false,
+    double? depth,
   }) {
     return TextItem(
       id: id,
@@ -2683,6 +3086,8 @@ class TextItem {
       glowColorArgb:
           clearGlow ? null : (glowColorArgb ?? this.glowColorArgb),
       glowStrength: glowStrength ?? this.glowStrength,
+      nullId: clearNull ? null : (nullId ?? this.nullId),
+      depth: depth ?? this.depth,
     );
   }
 
@@ -2706,6 +3111,10 @@ class TextItem {
       if (glowColorArgb != null) 'glowColorArgb': glowColorArgb,
       if (glowColorArgb != null && glowStrength != 0.6)
         'glowStrength': glowStrength,
+      // The null link is written only while linked.
+      if (nullId != null) 'nullId': nullId,
+      // The camera depth: written only while non-default.
+      if (depth != 1.0) 'depth': depth,
     };
   }
 }
@@ -3430,6 +3839,9 @@ class Project {
     this.particles = const <ParticleLayer>[],
     this.splitScreen,
     this.trackedPoints = const <TrackedPoint>[],
+    this.nulls = const <NullLayer>[],
+    this.camera = const CameraSpec(),
+    this.shapeLayers = const <ShapeLayer>[],
   });
 
   /// Parses one saved track list (a list of clip lists) for the
@@ -3619,6 +4031,29 @@ class Project {
               )
               .toList() ??
           const <TrackedPoint>[],
+      // Projects saved before Nulls existed have no key: no
+      // nulls, and every layer reads as unlinked.
+      nulls: (json['nulls'] as List<dynamic>?)
+              ?.map(
+                (dynamic e) =>
+                    NullLayer.fromJson(e as Map<String, dynamic>),
+              )
+              .toList() ??
+          const <NullLayer>[],
+      // Projects saved before the Camera round have no key:
+      // the camera is off and still.
+      camera: CameraSpec.fromJson(
+        json['camera'] as Map<String, dynamic>?,
+      ),
+      // Projects saved before Phase 3 have no key: no vector
+      // layers.
+      shapeLayers: (json['shapeLayers'] as List<dynamic>?)
+              ?.map(
+                (dynamic e) =>
+                    ShapeLayer.fromJson(e as Map<String, dynamic>),
+              )
+              .toList() ??
+          const <ShapeLayer>[],
     );
   }
 
@@ -3798,6 +4233,20 @@ class Project {
   /// The 2D point tracks (Effects & Tracking tab).
   List<TrackedPoint> trackedPoints;
 
+  /// The null objects (the Nulls round): invisible controller
+  /// layers whose keyframed transforms linked children
+  /// inherit. Written to JSON only while any exist.
+  List<NullLayer> nulls;
+
+  /// The project camera (the Camera round). Written to JSON
+  /// only while non-default (enabled or carrying keyframes).
+  CameraSpec camera;
+
+  /// The vector layers (Phase 3): shape and pen drawings,
+  /// each rendered by an [ImageOverlay] twin. Written to
+  /// JSON only while any exist.
+  List<ShapeLayer> shapeLayers;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,
@@ -3851,6 +4300,12 @@ class Project {
       if (trackedPoints.isNotEmpty)
         'trackedPoints':
             trackedPoints.map((TrackedPoint t) => t.toJson()).toList(),
+      if (nulls.isNotEmpty)
+        'nulls': nulls.map((NullLayer n) => n.toJson()).toList(),
+      if (!camera.isDefault) 'camera': camera.toJson(),
+      if (shapeLayers.isNotEmpty)
+        'shapeLayers':
+            shapeLayers.map((ShapeLayer s) => s.toJson()).toList(),
     };
   }
 }

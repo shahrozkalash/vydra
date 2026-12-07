@@ -548,6 +548,9 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
       EditorTool('Overlays', Icons.layers_outlined),
       EditorTool('Animation', Icons.animation),
       EditorTool('Keyframes', Icons.diamond_outlined),
+      EditorTool('Nulls', Icons.hub_outlined),
+      EditorTool('Camera', Icons.videocam_outlined),
+      EditorTool('Shapes', Icons.category_outlined),
       EditorTool('Cutout', Icons.person_remove),
       EditorTool('Particles', Icons.grain),
       EditorTool('Chroma Key', Icons.gradient),
@@ -2494,6 +2497,332 @@ class EditorScreen extends StatefulWidget {
   State<EditorScreen> createState() => _EditorScreenState();
 }
 
+/// The rest frame of a null object and of the project camera
+/// (the Nulls & Camera round): centre of frame, scale 1.0 (a
+/// multiplier), no rotation. Keyframes move a layer AWAY from
+/// this frame; the parent transform a child inherits is the
+/// DELTA from it.
+const Map<String, double> kParentRestFrame = <String, double>{
+  'x': 0.5,
+  'y': 0.5,
+  'scale': 1.0,
+  'rot': 0.0,
+};
+
+/// A 2D similarity parent transform (Nulls & Camera):
+/// P(q) = A + s·R(rot)·q, evaluated in a space where the frame
+/// is [aspect] wide and 1 tall, so rotations stay true to the
+/// picture. [ax]/[ay] are A in that space, [scale] the
+/// multiplier, [rotDeg] degrees clockwise. Both parents (a
+/// linked null, the camera weighted by depth) are similarities,
+/// so their composition is one of these too — the preview and
+/// the export's bake share this single representation.
+typedef _ParentXform = ({
+  double ax,
+  double ay,
+  double scale,
+  double rotDeg,
+});
+
+/// [base] with [kf]'s driven channels laid over it at
+/// [localMs] — the standalone twin of _kfFrameAt (which lives
+/// on the editor state), for the top-level composition math.
+Map<String, double> _evalKfFrame(
+  KfTrack kf,
+  Map<String, double> base,
+  int localMs,
+) {
+  final Map<String, double> out = <String, double>{...base};
+  out.addAll(kf.frameAt(localMs));
+  for (final String channel in kKfChannels) {
+    if (!out.containsKey(channel) || kf.drives(channel)) {
+      final double? v = kf.value(channel, localMs);
+      if (v != null) out[channel] = v;
+    }
+  }
+  return out;
+}
+
+/// True when an evaluated parent frame is exactly the rest
+/// frame — no parent applies, and children keep their old
+/// code paths (and byte-identical exports).
+bool _parentFrameIsRest(Map<String, double> f) {
+  return (f['x'] ?? 0.5) == 0.5 &&
+      (f['y'] ?? 0.5) == 0.5 &&
+      (f['scale'] ?? 1.0) == 1.0 &&
+      (f['rot'] ?? 0.0) == 0.0;
+}
+
+/// The parent transform of a null at its evaluated frame
+/// [f]: P(q) = n + M·(q − n0) — the scene follows the null's
+/// delta from rest, scaling/rotating about the null's rest
+/// centre n0 (the frame centre).
+_ParentXform _nullParentXform(Map<String, double> f, double aspect) {
+  final double s = f['scale'] ?? 1.0;
+  final double rotDeg = f['rot'] ?? 0.0;
+  final double th = rotDeg * math.pi / 180;
+  final double c = math.cos(th), sn = math.sin(th);
+  final double n0x = 0.5 * aspect, n0y = 0.5;
+  final double nx = (f['x'] ?? 0.5) * aspect, ny = f['y'] ?? 0.5;
+  // A = n − s·R(rot)·n0.
+  return (
+    ax: nx - s * (c * n0x - sn * n0y),
+    ay: ny - s * (sn * n0x + c * n0y),
+    scale: s,
+    rotDeg: rotDeg,
+  );
+}
+
+/// The parent transform of the camera at its evaluated
+/// frame [f], weighted by one layer's [depth]: the layer is
+/// pulled toward the camera's position by [depth] (the
+/// translation component), and the zoom and rotation about
+/// the frame centre scale with [depth] too. Depth 1 moves
+/// with the frame; higher drifts further (foreground);
+/// lower stays nearer the screen (background) — the
+/// difference between layers is the parallax.
+_ParentXform _cameraParentXform(
+  Map<String, double> f,
+  double depth,
+  double aspect,
+) {
+  final double cz = f['scale'] ?? 1.0;
+  final double s = 1 + depth * (cz - 1);
+  final double rotDeg = depth * (f['rot'] ?? 0.0);
+  final double th = rotDeg * math.pi / 180;
+  final double c = math.cos(th), sn = math.sin(th);
+  final double fcx = 0.5 * aspect, fcy = 0.5;
+  final double cx = (f['x'] ?? 0.5) * aspect, cy = f['y'] ?? 0.5;
+  // P(q) = fc + d·(cam − fc) + s·R(rot)·(q − fc), so
+  // A = fc + d·(cam − fc) − s·R(rot)·fc.
+  return (
+    ax: fcx + depth * (cx - fcx) - s * (c * fcx - sn * fcy),
+    ay: fcy + depth * (cy - fcy) - s * (sn * fcx + c * fcy),
+    scale: s,
+    rotDeg: rotDeg,
+  );
+}
+
+/// Applies parent [p] to a child's evaluated frame (centre
+/// fractions x/y, scale, rot): the centre maps through P, the
+/// scale multiplies, the rotation adds. Other channels
+/// (opacity, blend, mask…) pass through untouched.
+Map<String, double> _xformApplyParent(
+  Map<String, double> child,
+  _ParentXform p,
+  double aspect,
+) {
+  final double qx = (child['x'] ?? 0.5) * aspect;
+  final double qy = child['y'] ?? 0.5;
+  final double th = p.rotDeg * math.pi / 180;
+  final double c = math.cos(th), sn = math.sin(th);
+  return <String, double>{
+    ...child,
+    'x': (p.ax + p.scale * (c * qx - sn * qy)) / aspect,
+    'y': p.ay + p.scale * (sn * qx + c * qy),
+    'scale': (child['scale'] ?? 1.0) * p.scale,
+    'rot': (child['rot'] ?? 0.0) + p.rotDeg,
+  };
+}
+
+/// The inverse of [_xformApplyParent]: turns a DISPLAYED
+/// (parented) frame back into the child's own frame, so stage
+/// drags can write child values while the user drags what
+/// they see.
+Map<String, double> _xformInvertParent(
+  Map<String, double> shown,
+  _ParentXform p,
+  double aspect,
+) {
+  final double qx = (shown['x'] ?? 0.5) * aspect;
+  final double qy = shown['y'] ?? 0.5;
+  final double th = -p.rotDeg * math.pi / 180;
+  final double c = math.cos(th), sn = math.sin(th);
+  final double dx = (qx - p.ax) / p.scale, dy = (qy - p.ay) / p.scale;
+  return <String, double>{
+    ...shown,
+    'x': (c * dx - sn * dy) / aspect,
+    'y': sn * dx + c * dy,
+    'scale': (shown['scale'] ?? 1.0) / p.scale,
+    'rot': (shown['rot'] ?? 0.0) - p.rotDeg,
+  };
+}
+
+/// Converts a drag DELTA (frame fractions) from displayed
+/// space into the child's own space under parent [p] — the
+/// linear part of the inverse only, so a pan stays a pan.
+({double dx, double dy}) _xformParentDelta(
+  double dxFrac,
+  double dyFrac,
+  _ParentXform p,
+  double aspect,
+) {
+  final double dx = dxFrac * aspect, dy = dyFrac;
+  final double th = -p.rotDeg * math.pi / 180;
+  final double c = math.cos(th), sn = math.sin(th);
+  final double ux = (c * dx - sn * dy) / p.scale;
+  final double uy = (sn * dx + c * dy) / p.scale;
+  return (dx: ux / aspect, dy: uy);
+}
+
+/// outer ∘ inner: the single parent equivalent to applying
+/// [inner] first, then [outer] (the camera sits outside the
+/// null in the composition order).
+_ParentXform _xformComposeParents(_ParentXform outer, _ParentXform inner) {
+  final double th = outer.rotDeg * math.pi / 180;
+  final double c = math.cos(th), sn = math.sin(th);
+  return (
+    ax: outer.ax + outer.scale * (c * inner.ax - sn * inner.ay),
+    ay: outer.ay + outer.scale * (sn * inner.ax + c * inner.ay),
+    scale: outer.scale * inner.scale,
+    rotDeg: outer.rotDeg + inner.rotDeg,
+  );
+}
+
+/// The pen path through [points] (flat [x, y] frame
+/// fractions) with per-point [handles] (flat [inX, inY,
+/// outX, outY] offsets in frame fractions), in a [w] x [h]
+/// space (Phase 3 — the video twin of the Photo Editor's
+/// _penPath): a segment is cubic when either endpoint
+/// carries a non-zero handle, else straight; [closed] joins
+/// the last point back to the first. Null under two points.
+Path? vectorPenPath(
+  List<double> points,
+  List<double> handles,
+  bool closed,
+  double w,
+  double h,
+) {
+  if (points.length < 4) return null;
+  final int n = points.length ~/ 2;
+  Offset at(int i) => Offset(points[i * 2] * w, points[i * 2 + 1] * h);
+  Offset handle(int i, bool out) {
+    final int base = i * 4 + (out ? 2 : 0);
+    if (base + 1 >= handles.length) return Offset.zero;
+    return Offset(handles[base] * w, handles[base + 1] * h);
+  }
+
+  bool curved(int from, int to) {
+    return handle(from, true) != Offset.zero ||
+        handle(to, false) != Offset.zero;
+  }
+
+  final Path p = Path();
+  p.moveTo(at(0).dx, at(0).dy);
+  for (int i = 0; i + 1 < n; i++) {
+    if (curved(i, i + 1)) {
+      final Offset c1 = at(i) + handle(i, true);
+      final Offset c2 = at(i + 1) + handle(i + 1, false);
+      p.cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, at(i + 1).dx, at(i + 1).dy);
+    } else {
+      p.lineTo(at(i + 1).dx, at(i + 1).dy);
+    }
+  }
+  if (closed && n > 2) {
+    if (curved(n - 1, 0)) {
+      final Offset c1 = at(n - 1) + handle(n - 1, true);
+      final Offset c2 = at(0) + handle(0, false);
+      p.cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, at(0).dx, at(0).dy);
+    } else {
+      p.lineTo(at(0).dx, at(0).dy);
+    }
+    p.close();
+  }
+  return p;
+}
+
+/// Draws the pen editing session on the stage (Phase 3):
+/// the path itself in gold over a dark under-stroke (so it
+/// reads on any picture), anchor dots, and the handle lines
+/// and dots of anchors that carry handles.
+class _PenPainter extends CustomPainter {
+  const _PenPainter({
+    required this.points,
+    required this.handles,
+    required this.closed,
+  });
+
+  final List<double> points;
+  final List<double> handles;
+  final bool closed;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Path? path =
+        vectorPenPath(points, handles, closed, size.width, size.height);
+    if (path != null) {
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = const Color(0xAA000000)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 5
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = const Color(0xFFC8AA7F)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.5
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+    final int n = points.length ~/ 2;
+    Offset at(int i) =>
+        Offset(points[i * 2] * size.width, points[i * 2 + 1] * size.height);
+    // Handles first (under the anchors).
+    for (int i = 0; i < n; i++) {
+      final int base = i * 4;
+      if (base + 3 >= handles.length) break;
+      final Offset a = at(i);
+      for (final int slot in <int>[0, 2]) {
+        final double hx = handles[base + slot];
+        final double hy = handles[base + slot + 1];
+        if (hx == 0 && hy == 0) continue;
+        final Offset hp =
+            a + Offset(hx * size.width, hy * size.height);
+        canvas.drawLine(
+          a,
+          hp,
+          Paint()
+            ..color = const Color(0x99FFFFFF)
+            ..strokeWidth = 1.5,
+        );
+        canvas.drawCircle(
+          hp,
+          5,
+          Paint()..color = const Color(0xFFFFFFFF),
+        );
+      }
+    }
+    for (int i = 0; i < n; i++) {
+      canvas.drawCircle(
+        at(i),
+        7,
+        Paint()..color = const Color(0xFFC8AA7F),
+      );
+      canvas.drawCircle(
+        at(i),
+        7,
+        Paint()
+          ..color = const Color(0xFFFFFFFF)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PenPainter oldDelegate) {
+    return oldDelegate.points != points ||
+        oldDelegate.handles != handles ||
+        oldDelegate.closed != closed;
+  }
+}
+
 /// A [KfTrack] in the composite pass's wire form (Phase A):
 /// one {tMs, easing, v} map per point, tMs on the item's own
 /// window clock. Null when the track is empty, so specs
@@ -2669,6 +2998,37 @@ class _EditorScreenState extends State<EditorScreen> {
   List<ParticleLayer> _particles = <ParticleLayer>[];
   SplitScreenSpec? _splitScreen;
   List<TrackedPoint> _trackedPoints = <TrackedPoint>[];
+
+  /// The null objects (the Nulls round), mirrored from the
+  /// project on load. A null carries no media — only keyframes
+  /// that linked children inherit.
+  List<NullLayer> _nulls = <NullLayer>[];
+
+  /// The project camera (the Camera round), mirrored from the
+  /// project on load.
+  CameraSpec _camera = const CameraSpec();
+
+  /// The vector layers (Phase 3), mirrored from the project
+  /// on load. Each is rendered by an image-overlay twin (the
+  /// twin's shapeId points back at the layer).
+  List<ShapeLayer> _shapeLayers = <ShapeLayer>[];
+  String? _selectedShapeId;
+
+  /// The pen stage-editing session (Phase 3): while
+  /// [_penActive], the stage captures taps and drags into
+  /// [_penPoints]/[_penHandles] — for a NEW pen layer
+  /// ([_penShapeId] null) or an existing one being re-edited.
+  bool _penActive = false;
+  String? _penShapeId;
+  List<double> _penPoints = <double>[];
+  List<double> _penHandles = <double>[];
+  bool _penClosed = false;
+  ({String kind, int index})? _penDragTarget;
+
+  /// True while the camera can actually move a layer: the
+  /// panel switch is on AND it carries keyframes (a still
+  /// camera is the identity everywhere).
+  bool get _cameraActive => _camera.enabled && _camera.kf.isNotEmpty;
 
   /// The image overlay the Overlays panel edits, by id.
   String? _selectedImageOverlayId;
@@ -2925,8 +3285,16 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// Whether the V1 lane is showing its frame-by-frame filmstrip
   /// (session-only; the metallic/colour choice persists on the
-  /// project as [Project.filmstripColor]).
-  bool _filmstripOpen = false;
+  /// project as [Project.filmstripColor]). OPEN by default
+  /// (design round +70): the VYDRA STUDIO mockup carries the
+  /// thumbnails inside the V1 lane, so the lane presents them
+  /// integrated; the lane's corner arrow still closes it.
+  bool _filmstripOpen = true;
+
+  /// The quick dock's last-tapped shortcut name (icons-only
+  /// round): the dock's icon row is icon-only at rest, and
+  /// this name renders in the slim line under the row.
+  String? _dockLastLabel;
 
   /// Extracted filmstrip frames, keyed by
   /// 'sourcePath|startMs|endMs|count': the frame JPEG paths in
@@ -3616,6 +3984,10 @@ class _EditorScreenState extends State<EditorScreen> {
     _particles = List<ParticleLayer>.of(widget.project.particles);
     _splitScreen = widget.project.splitScreen;
     _trackedPoints = List<TrackedPoint>.of(widget.project.trackedPoints);
+    _nulls = List<NullLayer>.of(widget.project.nulls);
+    _camera = widget.project.camera;
+    _shapeLayers = List<ShapeLayer>.of(widget.project.shapeLayers);
+    _selectedShapeId = null;
     _selectedImageOverlayId = null;
     _selectedParticleId = null;
     _animTargetKey = null;
@@ -4805,6 +5177,665 @@ class _EditorScreenState extends State<EditorScreen> {
     await widget.store.update(widget.project);
   }
 
+  /// Persists the null objects on the project.
+  Future<void> _persistNulls() async {
+    _pushHistory();
+    widget.project.nulls = List<NullLayer>.of(_nulls);
+    await widget.store.update(widget.project);
+  }
+
+  /// Persists the project camera on the project.
+  Future<void> _persistCamera() async {
+    _pushHistory();
+    widget.project.camera = _camera;
+    await widget.store.update(widget.project);
+  }
+
+  /// Persists the vector layers AND their render twins in
+  /// one commit (Phase 3): a shape edit touches both slices,
+  /// and one history push keeps it one undo step.
+  Future<void> _persistShapes() async {
+    _pushHistory();
+    widget.project.shapeLayers = List<ShapeLayer>.of(_shapeLayers);
+    widget.project.imageOverlays = List<ImageOverlay>.of(_imageOverlays);
+    await widget.store.update(widget.project);
+  }
+
+  /// The vector layer with [id], or null.
+  ShapeLayer? _shapeById(String? id) {
+    if (id == null) return null;
+    for (final ShapeLayer s in _shapeLayers) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
+
+  /// A vector layer's render twin (the image overlay whose
+  /// id is the layer's overlayId), or null when it is gone.
+  ImageOverlay? _twinOf(ShapeLayer layer) {
+    for (final ImageOverlay o in _imageOverlays) {
+      if (o.id == layer.overlayId) return o;
+    }
+    return null;
+  }
+
+  /// The resolution vector layers rasterize at (Phase 3):
+  /// the loaded video's own size — the project's working
+  /// resolution — with a portrait fallback before the video
+  /// is ready.
+  Size _shapeRasterSize() {
+    final VideoPlayerController? c = _controller;
+    if (c != null && c.value.isInitialized && c.value.size.width > 0) {
+      return c.value.size;
+    }
+    return const Size(1080, 1920);
+  }
+
+  /// Rasterizes a vector layer to its PNG in the app's
+  /// documents folder (vydra_shapes/shape_<id>_v<version>.png)
+  /// and returns the path. The version in the filename means
+  /// a redrawn layer never serves the preview's path-keyed
+  /// image cache a stale drawing.
+  Future<String?> _rasterizeShapePng(ShapeLayer layer) async {
+    final Size size = _shapeRasterSize();
+    final int w = size.width.round();
+    final int h = size.height.round();
+    if (w <= 0 || h <= 0) return null;
+    final ui.PictureRecorder recorder = ui.PictureRecorder();
+    final Canvas canvas = Canvas(recorder);
+    _drawVectorLayer(canvas, layer, w.toDouble(), h.toDouble());
+    final ui.Picture picture = recorder.endRecording();
+    final ui.Image image = await picture.toImage(w, h);
+    final ByteData? data =
+        await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    picture.dispose();
+    if (data == null) return null;
+    final Directory docs = await getApplicationDocumentsDirectory();
+    final Directory dir = Directory('${docs.path}/vydra_shapes');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final String path =
+        '${dir.path}/shape_${layer.id}_v${layer.pngVersion}.png';
+    await File(path).writeAsBytes(data.buffer.asUint8List(), flush: true);
+    return path;
+  }
+
+  /// A shape layer's geometry Path in a [w] x [h] frame: the
+  /// shape in its box (sizeFracW x sizeFracH) centred on the
+  /// frame centre. Star/polygon reuse the Photo Editor's
+  /// vertex builders (origin-centred, shifted into place).
+  Path _vectorShapePath(ShapeLayer layer, double w, double h) {
+    final double bw = layer.sizeFracW * w;
+    final double bh = layer.sizeFracH * h;
+    final Rect rect = Rect.fromCenter(
+      center: Offset(w / 2, h / 2),
+      width: bw,
+      height: bh,
+    );
+    switch (layer.shapeKind) {
+      case 'ellipse':
+        return Path()..addOval(rect);
+      case 'rrect':
+        final double r = (layer.cornerRadiusFrac * w)
+            .clamp(0.0, math.min(bw, bh) / 2)
+            .toDouble();
+        return Path()
+          ..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(r)));
+      case 'line':
+        final Path p = Path();
+        p.moveTo(rect.left, rect.center.dy);
+        p.lineTo(rect.right, rect.center.dy);
+        return p;
+      case 'triangle':
+        final Path p = Path();
+        p.moveTo(rect.center.dx, rect.top);
+        p.lineTo(rect.right, rect.bottom);
+        p.lineTo(rect.left, rect.bottom);
+        p.close();
+        return p;
+      case 'star':
+        return _starPath(layer.shapeSides, bw / 2, bh / 2)
+            .shift(rect.center);
+      case 'polygon':
+        return _polygonPath(layer.shapeSides, bw / 2, bh / 2)
+            .shift(rect.center);
+      case 'rect':
+      default:
+        return Path()..addRect(rect);
+    }
+  }
+
+  /// Draws a vector layer (Phase 3): fill first, then stroke
+  /// — the Photo Editor rasterizer's approach, solid colours
+  /// only in v1. A 'line' with no stroke draws with the fill
+  /// colour as a thin stroke so a bare line stays visible;
+  /// an open pen path fills nothing.
+  void _drawVectorLayer(Canvas canvas, ShapeLayer layer, double w, double h) {
+    final Path? geometry = layer.isPen
+        ? vectorPenPath(
+            layer.pathPoints,
+            layer.pathHandles,
+            layer.pathClosed,
+            w,
+            h,
+          )
+        : _vectorShapePath(layer, w, h);
+    if (geometry == null) return;
+    final bool isLine = !layer.isPen && layer.shapeKind == 'line';
+    final bool fillable =
+        !isLine && (!layer.isPen || layer.pathClosed);
+    if (fillable && layer.fillArgb != null) {
+      canvas.drawPath(
+        geometry,
+        Paint()
+          ..color = Color(layer.fillArgb!)
+          ..style = PaintingStyle.fill,
+      );
+    }
+    if (layer.strokeArgb != null && layer.strokeWidthFrac > 0) {
+      canvas.drawPath(
+        geometry,
+        Paint()
+          ..color = Color(layer.strokeArgb!)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = layer.strokeWidthFrac * w
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    } else if (isLine) {
+      final double thin = math.max(2.0, 0.004 * w);
+      canvas.drawPath(
+        geometry,
+        Paint()
+          ..color = Color(layer.fillArgb ?? 0xFFFFFFFF)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = thin
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+  }
+
+  /// Re-rasterizes [layer] and points its twin at the new
+  /// PNG, then commits shapes + twins as one undo step.
+  Future<void> _regenerateShapeTwin(ShapeLayer layer) async {
+    final String? path = await _rasterizeShapePng(layer);
+    if (path == null) return;
+    setState(() {
+      _imageOverlays = <ImageOverlay>[
+        for (final ImageOverlay o in _imageOverlays)
+          o.id == layer.overlayId ? o.copyWith(sourcePath: path) : o,
+      ];
+    });
+    _persistShapes();
+  }
+
+  /// Applies a drawing edit to [layer]: bumps its PNG
+  /// version, stores the edit, redraws, commits — one undo
+  /// step per edit.
+  Future<void> _updateShapeProps(
+    ShapeLayer layer,
+    ShapeLayer Function(ShapeLayer) fn,
+  ) async {
+    final ShapeLayer next =
+        fn(layer).copyWith(pngVersion: layer.pngVersion + 1);
+    setState(() {
+      _shapeLayers = <ShapeLayer>[
+        for (final ShapeLayer s in _shapeLayers)
+          s.id == layer.id ? next : s,
+      ];
+    });
+    await _regenerateShapeTwin(next);
+  }
+
+  /// Creates a vector layer and its render twin (windowed
+  /// like an added image overlay: at the playhead, five
+  /// seconds), rasterizes it, selects both, commits once.
+  Future<void> _createShapeLayer(ShapeLayer layer) async {
+    final String? path = await _rasterizeShapePng(layer);
+    if (path == null) return;
+    final int editDuration = _editDurationMs;
+    final int playhead = _controller == null
+        ? 0
+        : _editPositionMs(_controller!.value.position.inMilliseconds);
+    final int start =
+        editDuration <= 0 ? 0 : playhead.clamp(0, editDuration).toInt();
+    final int end = editDuration <= 0
+        ? 5000
+        : (start + 5000).clamp(start + 250, editDuration).toInt();
+    setState(() {
+      _shapeLayers = <ShapeLayer>[..._shapeLayers, layer];
+      _imageOverlays = <ImageOverlay>[
+        ..._imageOverlays,
+        ImageOverlay(
+          id: layer.overlayId,
+          sourcePath: path,
+          startMs: start,
+          endMs: end <= start ? start + 250 : end,
+          scale: 1.0,
+          shapeId: layer.id,
+        ),
+      ];
+      _selectedShapeId = layer.id;
+      _selectedImageOverlayId = layer.overlayId;
+    });
+    _persistShapes();
+  }
+
+  /// Adds a shape layer of [shapeKind] with the house
+  /// defaults (gold fill, no stroke).
+  void _addShape(String shapeKind) {
+    final int stamp = DateTime.now().microsecondsSinceEpoch;
+    _createShapeLayer(
+      ShapeLayer(
+        id: 'shp-$stamp',
+        kind: 'shape',
+        overlayId: '$stamp',
+        shapeKind: shapeKind,
+        fillArgb: 0xFFC8AA7F,
+      ),
+    );
+  }
+
+  /// Deletes a vector layer AND its render twin, as one
+  /// undo step. (Deleting the twin from the Overlays panel
+  /// removes the layer too — see _deleteSelectedImageOverlay.)
+  void _deleteShape(String id) {
+    final ShapeLayer? layer = _shapeById(id);
+    if (layer == null) return;
+    setState(() {
+      _shapeLayers = <ShapeLayer>[
+        for (final ShapeLayer s in _shapeLayers)
+          if (s.id != id) s,
+      ];
+      _imageOverlays = <ImageOverlay>[
+        for (final ImageOverlay o in _imageOverlays)
+          if (o.id != layer.overlayId) o,
+      ];
+      if (_selectedShapeId == id) _selectedShapeId = null;
+      if (_selectedImageOverlayId == layer.overlayId) {
+        _selectedImageOverlayId = null;
+      }
+    });
+    _persistShapes();
+  }
+
+  /// Opens the pen stage session: for a NEW pen layer
+  /// ([existing] null) or to re-edit an existing one's
+  /// anchors and handles.
+  void _startPenSession(ShapeLayer? existing) {
+    setState(() {
+      _penActive = true;
+      _penShapeId = existing?.id;
+      _penPoints = existing == null
+          ? <double>[]
+          : List<double>.of(existing.pathPoints);
+      _penHandles = existing == null
+          ? <double>[]
+          : List<double>.of(existing.pathHandles);
+      _penClosed = existing?.pathClosed ?? false;
+      _penDragTarget = null;
+    });
+    if (_tab != 2) _onTabSelected(2);
+    setState(() {
+      _fxPanel = 'shapes';
+    });
+  }
+
+  /// Discards the pen session without touching any layer.
+  void _cancelPenSession() {
+    setState(() {
+      _penActive = false;
+      _penShapeId = null;
+      _penPoints = <double>[];
+      _penHandles = <double>[];
+      _penClosed = false;
+      _penDragTarget = null;
+    });
+  }
+
+  /// Finishes the pen session: an existing layer's drawing
+  /// is replaced (one undo step); a new session creates the
+  /// pen layer and its twin. Under two anchors there is no
+  /// path — the session just cancels.
+  Future<void> _finishPenSession() async {
+    if (_penPoints.length < 4) {
+      _cancelPenSession();
+      return;
+    }
+    final String? editingId = _penShapeId;
+    final List<double> points = List<double>.of(_penPoints);
+    final List<double> handles = List<double>.of(_penHandles);
+    final bool closed = _penClosed;
+    setState(() {
+      _penActive = false;
+      _penDragTarget = null;
+    });
+    if (editingId != null) {
+      final ShapeLayer? layer = _shapeById(editingId);
+      if (layer != null) {
+        await _updateShapeProps(
+          layer,
+          (ShapeLayer s) => s.copyWith(
+            pathPoints: points,
+            pathHandles: handles,
+            pathClosed: closed,
+          ),
+        );
+      }
+    } else {
+      final int stamp = DateTime.now().microsecondsSinceEpoch;
+      await _createShapeLayer(
+        ShapeLayer(
+          id: 'shp-$stamp',
+          kind: 'pen',
+          overlayId: '$stamp',
+          strokeArgb: 0xFFFFFFFF,
+          strokeWidthFrac: 0.012,
+          pathPoints: points,
+          pathHandles: handles,
+          pathClosed: closed,
+        ),
+      );
+    }
+    setState(() {
+      _penShapeId = null;
+      _penPoints = <double>[];
+      _penHandles = <double>[];
+      _penClosed = false;
+    });
+  }
+
+  /// The pen session's stage layer (Phase 3): covers the
+  /// stage while a session is open. A tap places an anchor;
+  /// a drag from empty stage places an anchor and pulls its
+  /// curve handle; a drag on an anchor or a handle dot moves
+  /// it. Points are frame fractions — the rasterizer's own
+  /// space.
+  Widget _buildPenOverlay(BoxConstraints constraints) {
+    final double w = constraints.maxWidth;
+    final double h = constraints.maxHeight;
+    return Positioned.fill(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (TapUpDetails d) {
+          setState(() {
+            _penPoints = <double>[
+              ..._penPoints,
+              (d.localPosition.dx / w).clamp(0.0, 1.0).toDouble(),
+              (d.localPosition.dy / h).clamp(0.0, 1.0).toDouble(),
+            ];
+            _penHandles = <double>[..._penHandles, 0, 0, 0, 0];
+          });
+        },
+        onPanStart: (DragStartDetails d) =>
+            _penDragStart(d.localPosition, w, h),
+        onPanUpdate: (DragUpdateDetails d) =>
+            _penDragUpdate(d.localPosition, w, h),
+        onPanEnd: (_) {
+          _penDragTarget = null;
+        },
+        onPanCancel: () {
+          _penDragTarget = null;
+        },
+        child: CustomPaint(
+          painter: _PenPainter(
+            points: _penPoints,
+            handles: _penHandles,
+            closed: _penClosed,
+          ),
+          child: const SizedBox.expand(),
+        ),
+      ),
+    );
+  }
+
+  /// Pen drag start: grab the nearest anchor or handle dot
+  /// within reach; on empty stage, place a new anchor and
+  /// pull its out-handle with the drag (the classic pen
+  /// gesture — the in-handle mirrors until dragged apart).
+  void _penDragStart(Offset pos, double w, double h) {
+    double best = 28.0;
+    ({String kind, int index})? target;
+    final int n = _penPoints.length ~/ 2;
+    for (int i = 0; i < n; i++) {
+      final Offset a = Offset(_penPoints[i * 2] * w, _penPoints[i * 2 + 1] * h);
+      final double da = (pos - a).distance;
+      if (da < best) {
+        best = da;
+        target = (kind: 'anchor', index: i);
+      }
+      final int hb = i * 4;
+      if (hb + 3 < _penHandles.length) {
+        if (_penHandles[hb] != 0 || _penHandles[hb + 1] != 0) {
+          final Offset hin = a +
+              Offset(_penHandles[hb] * w, _penHandles[hb + 1] * h);
+          final double di = (pos - hin).distance;
+          if (di < best) {
+            best = di;
+            target = (kind: 'in', index: i);
+          }
+        }
+        if (_penHandles[hb + 2] != 0 || _penHandles[hb + 3] != 0) {
+          final Offset hout = a +
+              Offset(_penHandles[hb + 2] * w, _penHandles[hb + 3] * h);
+          final double dout = (pos - hout).distance;
+          if (dout < best) {
+            best = dout;
+            target = (kind: 'out', index: i);
+          }
+        }
+      }
+    }
+    if (target != null) {
+      _penDragTarget = target;
+      return;
+    }
+    setState(() {
+      _penPoints = <double>[
+        ..._penPoints,
+        (pos.dx / w).clamp(0.0, 1.0).toDouble(),
+        (pos.dy / h).clamp(0.0, 1.0).toDouble(),
+      ];
+      _penHandles = <double>[..._penHandles, 0, 0, 0, 0];
+    });
+    _penDragTarget = (kind: 'out', index: _penPoints.length ~/ 2 - 1);
+  }
+
+  /// Pen drag move: writes the dragged anchor or handle, in
+  /// frame fractions (handles as offsets from their anchor).
+  void _penDragUpdate(Offset pos, double w, double h) {
+    final ({String kind, int index})? target = _penDragTarget;
+    if (target == null) return;
+    final int i = target.index;
+    if (i < 0 || i * 2 + 1 >= _penPoints.length) return;
+    final double fx = (pos.dx / w).clamp(-0.5, 1.5).toDouble();
+    final double fy = (pos.dy / h).clamp(-0.5, 1.5).toDouble();
+    setState(() {
+      if (target.kind == 'anchor') {
+        final List<double> pts = List<double>.of(_penPoints);
+        pts[i * 2] = fx;
+        pts[i * 2 + 1] = fy;
+        _penPoints = pts;
+      } else {
+        final List<double> hs = List<double>.of(_penHandles);
+        while (hs.length < (i + 1) * 4) {
+          hs.add(0);
+        }
+        final double ax = _penPoints[i * 2];
+        final double ay = _penPoints[i * 2 + 1];
+        if (target.kind == 'out') {
+          hs[i * 4 + 2] = fx - ax;
+          hs[i * 4 + 3] = fy - ay;
+          if (hs[i * 4] == 0 && hs[i * 4 + 1] == 0) {
+            hs[i * 4] = -(fx - ax);
+            hs[i * 4 + 1] = -(fy - ay);
+          }
+        } else {
+          hs[i * 4] = fx - ax;
+          hs[i * 4 + 1] = fy - ay;
+        }
+        _penHandles = hs;
+      }
+    });
+  }
+
+  /// The null with [id], or null when [id] is null or names a
+  /// null that no longer exists — a stale link reads as "no
+  /// parent", never an error.
+  NullLayer? _nullById(String? id) {
+    if (id == null) return null;
+    for (final NullLayer n in _nulls) {
+      if (n.id == id) return n;
+    }
+    return null;
+  }
+
+  /// The combined parent transform acting on a layer at
+  /// [editMs]: its linked null's delta from rest (innermost),
+  /// with the camera — weighted by the layer's [depth] —
+  /// composed outside it (the Camera round). Null when no
+  /// parent moves the layer, so unparented layers keep their
+  /// exact old behaviour. [aspect] is the frame's width /
+  /// height; the composition is evaluated in aspect space.
+  _ParentXform? _parentXformFor({
+    required String? nullId,
+    required double depth,
+    required int editMs,
+    required double aspect,
+  }) {
+    _ParentXform? result;
+    final NullLayer? n = _nullById(nullId);
+    if (n != null) {
+      final Map<String, double> nf =
+          _evalKfFrame(n.kf, kParentRestFrame, editMs);
+      if (!_parentFrameIsRest(nf)) {
+        result = _nullParentXform(nf, aspect);
+      }
+    }
+    if (_cameraActive) {
+      final Map<String, double> cf =
+          _evalKfFrame(_camera.kf, kParentRestFrame, editMs);
+      if (!_parentFrameIsRest(cf)) {
+        final _ParentXform camParent =
+            _cameraParentXform(cf, depth, aspect);
+        result = result == null
+            ? camParent
+            : _xformComposeParents(camParent, result);
+      }
+    }
+    return result;
+  }
+
+  /// Bakes the parent composition (null link — and, in the
+  /// Camera round, the camera weighted by [depth]) into a
+  /// child's keyframe track for the export: the result carries
+  /// composed ABSOLUTE x/y/scale/rot at the union of the
+  /// child's, the null's and the window's sample times, so the
+  /// native composite pass — which already interpolates a
+  /// track exactly like this — needs no new concept. Points
+  /// are linear-eased: the composed curve between two sample
+  /// times is a straight interpolation of the true curve (an
+  /// approximation, exact at every sample). Returns null when
+  /// no parent applies at any point in the window, so callers
+  /// keep the child's raw track and untouched exports stay
+  /// byte-identical.
+  KfTrack? _bakeParentKf({
+    required KfTrack childKf,
+    required Map<String, double> childBase,
+    required int startMs,
+    required int durationMs,
+    required String? nullId,
+    required double depth,
+    required double aspect,
+  }) {
+    final NullLayer? nullLayer = _nullById(nullId);
+    if (nullLayer == null && !_cameraActive) return null;
+    final Set<int> times = <int>{0, durationMs};
+    for (final KfPoint p in childKf.points) {
+      times.add(p.tMs.clamp(0, durationMs));
+    }
+    if (nullLayer != null) {
+      for (final KfPoint p in nullLayer.kf.points) {
+        final int t = p.tMs - startMs;
+        if (t > 0 && t < durationMs) times.add(t);
+      }
+    }
+    if (_cameraActive) {
+      for (final KfPoint p in _camera.kf.points) {
+        final int t = p.tMs - startMs;
+        if (t > 0 && t < durationMs) times.add(t);
+      }
+    }
+    final List<int> sorted = times.toList()..sort();
+    bool anyParent = false;
+    final List<KfPoint> out = <KfPoint>[];
+    for (final int t in sorted) {
+      Map<String, double> frame = _evalKfFrame(childKf, childBase, t);
+      final _ParentXform? parent = _parentXformFor(
+        nullId: nullId,
+        depth: depth,
+        editMs: startMs + t,
+        aspect: aspect,
+      );
+      if (parent != null) {
+        anyParent = true;
+        frame = _xformApplyParent(frame, parent, aspect);
+      }
+      out.add(
+        KfPoint(
+          tMs: t,
+          v: <String, double>{
+            'x': frame['x'] ?? 0.5,
+            'y': frame['y'] ?? 0.5,
+            'scale': frame['scale'] ?? 1.0,
+            'rot': frame['rot'] ?? 0.0,
+            if (frame.containsKey('opacity'))
+              'opacity': frame['opacity']!,
+            if (frame.containsKey('blend')) 'blend': frame['blend']!,
+            if (frame.containsKey('mask')) 'mask': frame['mask']!,
+          },
+        ),
+      );
+    }
+    if (!anyParent) return null;
+    return KfTrack(out);
+  }
+
+  /// A text's parented transform frame at [editMs] (the
+  /// Nulls & Camera round): its keyframe-evaluated x/y/scale/
+  /// rot with the linked null — and the camera, weighted by
+  /// the text's depth — composed over it. The preview twin of
+  /// the export bake; the tracked-point offset and the
+  /// animation offsets are added by the caller AFTER this,
+  /// mirroring the native pass's order. [aspect] is the
+  /// stage's width / height.
+  Map<String, double> _textParentedFrame(
+    TextItem item,
+    int editMs,
+    double aspect,
+  ) {
+    final int localMs = editMs - item.startMs;
+    Map<String, double> frame = <String, double>{
+      'x': item.kf.value('x', localMs) ?? item.x,
+      'y': item.kf.value('y', localMs) ?? item.y,
+      'scale': item.kf.value('scale', localMs) ?? 1.0,
+      'rot': item.kf.value('rot', localMs) ?? 0.0,
+    };
+    final _ParentXform? parent = _parentXformFor(
+      nullId: item.nullId,
+      depth: item.depth,
+      editMs: editMs,
+      aspect: aspect,
+    );
+    if (parent != null) {
+      frame = _xformApplyParent(frame, parent, aspect);
+    }
+    return frame;
+  }
+
   /// Persists the split-screen setting on the project.
   Future<void> _persistSplitScreen() async {
     _pushHistory();
@@ -5035,13 +6066,27 @@ class _EditorScreenState extends State<EditorScreen> {
     final ImageOverlay? selected = _selectedImageOverlay;
     if (selected == null) return;
     HapticFeedback.selectionClick();
+    // Phase 3: deleting a vector layer's render twin deletes
+    // the layer too, in the same commit (one undo step).
+    final String? shapeId = selected.shapeId;
     setState(() {
       _imageOverlays = _imageOverlays
           .where((ImageOverlay o) => o.id != selected.id)
           .toList();
       _selectedImageOverlayId = null;
+      if (shapeId != null) {
+        _shapeLayers = <ShapeLayer>[
+          for (final ShapeLayer s in _shapeLayers)
+            if (s.id != shapeId) s,
+        ];
+        if (_selectedShapeId == shapeId) _selectedShapeId = null;
+      }
     });
-    _persistImageOverlays();
+    if (shapeId != null) {
+      _persistShapes();
+    } else {
+      _persistImageOverlays();
+    }
   }
 
   /// The tracked point with [id], or null.
@@ -5729,6 +6774,9 @@ class _EditorScreenState extends State<EditorScreen> {
       p.particles = restored.particles;
       p.splitScreen = restored.splitScreen;
       p.trackedPoints = restored.trackedPoints;
+      p.nulls = restored.nulls;
+      p.camera = restored.camera;
+      p.shapeLayers = restored.shapeLayers;
       p.normalizeAudio = restored.normalizeAudio;
       p.beatGrid = restored.beatGrid;
       p.snapToBeat = restored.snapToBeat;
@@ -5774,6 +6822,11 @@ class _EditorScreenState extends State<EditorScreen> {
         _particles = <ParticleLayer>[];
         _splitScreen = null;
         _trackedPoints = <TrackedPoint>[];
+        _nulls = <NullLayer>[];
+        _camera = const CameraSpec();
+        _shapeLayers = <ShapeLayer>[];
+        _selectedShapeId = null;
+        _penActive = false;
         _syncGradeLayers(restored.gradeLayers);
         _maskBlur = restored.maskBlur;
         _gradedStillPath = null;
@@ -6513,7 +7566,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _audioPanel = null;
       _fxPanel = null;
       _aiPanel = null;
-      _filmstripOpen = false;
+      _filmstripOpen = true;
       _maskDrawMode = false;
       _trackTapMode = false;
       _gradedStillPath = null;
@@ -6920,12 +7973,16 @@ class _EditorScreenState extends State<EditorScreen> {
           _clips.any((EditClip c) => c.hasFxSpec);
       final bool clipTransformNeeded = Platform.isAndroid &&
           _clips.any((EditClip c) => c.hasTransformKf);
+      // The Camera round: a live camera also needs the pass —
+      // it is baked into every layer's transform there.
+      final bool cameraNeeded = Platform.isAndroid && _cameraActive;
       final bool compositeNeeded = overlayEntries.isNotEmpty ||
           fxCompositeNeeded ||
           textCompositeNeeded ||
           transitionsNeeded ||
           clipFxNeeded ||
-          clipTransformNeeded;
+          clipTransformNeeded ||
+          cameraNeeded;
       // The spatial grade pass (grade round 2): when any spatial
       // op, perspective tilt, or the mask is active, a native GL
       // grade pass runs AFTER the Media3 pass and BEFORE the
@@ -7109,7 +8166,28 @@ class _EditorScreenState extends State<EditorScreen> {
                 animPreset: item.anim.preset,
                 animDurationMs: item.anim.durationMs,
                 trackPath: exportTrackPath(item),
-                kf: _kfToMaps(item.kf),
+                // The Nulls round: a linked text exports with
+                // the parent composition baked into its
+                // keyframe track (null from the bake = the raw
+                // track rides, byte-identical).
+                kf: _kfToMaps(
+                  _bakeParentKf(
+                        childKf: item.kf,
+                        childBase: <String, double>{
+                          'x': item.x,
+                          'y': item.y,
+                          'scale': 1.0,
+                          'rot': 0.0,
+                          'opacity': 1.0,
+                        },
+                        startMs: start,
+                        durationMs: end - start,
+                        nullId: item.nullId,
+                        depth: item.depth,
+                        aspect: baseW / baseH,
+                      ) ??
+                      item.kf,
+                ),
                 text: item.text,
                 textSize: item.size * 0.07,
                 colorArgb: item.colorArgb,
@@ -7145,6 +8223,38 @@ class _EditorScreenState extends State<EditorScreen> {
                       editDuration
                   ? editDuration - item.entry.startOffsetMs
                   : item.entry.durationMs;
+          // The Nulls round: a linked entry exports with the
+          // parent composition BAKED into its keyframe track
+          // (null from the bake = unlinked, or the null never
+          // moves it — the raw track then rides unchanged).
+          final KfTrack entryKf = _bakeParentKf(
+                childKf: item.entry.kf,
+                childBase: item.entry.hasGeometry
+                    ? <String, double>{
+                        'x': item.entry.gx!,
+                        'y': item.entry.gy!,
+                        'scale': item.entry.gw!,
+                        'rot': item.entry.rotationDeg,
+                        'opacity': item.entry.opacity,
+                        'blend': 1.0,
+                        'mask': item.entry.maskPos,
+                      }
+                    : <String, double>{
+                        'x': 0.825,
+                        'y': 0.8,
+                        'scale': 0.35,
+                        'rot': 0.0,
+                        'opacity': 1.0,
+                        'blend': 1.0,
+                        'mask': item.entry.maskPos,
+                      },
+                startMs: item.entry.startOffsetMs,
+                durationMs: clampedDuration,
+                nullId: item.entry.nullId,
+                depth: item.entry.depth,
+                aspect: baseW / baseH,
+              ) ??
+              item.entry.kf;
           // Phase C: an entry with authored geometry exports
           // with fraction geometry (centre + width fraction,
           // up to the full frame); a legacy entry keeps the
@@ -7169,7 +8279,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     opacity: item.entry.opacity,
                     keyColorArgb: item.entry.keyColorArgb,
                     keyTolerance: item.entry.keyTolerance,
-                    kf: _kfToMaps(item.entry.kf),
+                    kf: _kfToMaps(entryKf),
                     blendMode: item.entry.blendMode,
                     blur: item.entry.blur,
                     maskKind: item.entry.maskKind,
@@ -7201,8 +8311,9 @@ class _EditorScreenState extends State<EditorScreen> {
                     // panel enabled one.
                     keyColorArgb: item.entry.keyColorArgb,
                     keyTolerance: item.entry.keyTolerance,
-                    // The entry's keyframes (Phase A).
-                    kf: _kfToMaps(item.entry.kf),
+                    // The entry's keyframes (Phase A), with
+                    // any null composition baked in.
+                    kf: _kfToMaps(entryKf),
                     blendMode: item.entry.blendMode,
                     blur: item.entry.blur,
                     maskKind: item.entry.maskKind,
@@ -7279,7 +8390,28 @@ class _EditorScreenState extends State<EditorScreen> {
               animPreset: o.anim.preset,
               animDurationMs: o.anim.durationMs,
               trackPath: imageTrackPath,
-              kf: _kfToMaps(o.kf),
+              // The Nulls round: a linked image exports with
+              // the parent composition baked into its keyframe
+              // track (null from the bake = the raw track
+              // rides, byte-identical).
+              kf: _kfToMaps(
+                _bakeParentKf(
+                      childKf: o.kf,
+                      childBase: <String, double>{
+                        'x': o.x,
+                        'y': o.y,
+                        'scale': o.scale,
+                        'rot': o.rotationDeg,
+                        'opacity': o.opacity,
+                      },
+                      startMs: start,
+                      durationMs: end - start,
+                      nullId: o.nullId,
+                      depth: o.depth,
+                      aspect: baseW / baseH,
+                    ) ??
+                    o.kf,
+              ),
               borderColorArgb: o.borderColorArgb,
               borderWidth: o.borderWidth,
             ),
@@ -7348,14 +8480,33 @@ class _EditorScreenState extends State<EditorScreen> {
         }
         // Batch-2 Phase C clip transforms: each keyframed
         // clip's transform track over its own edit span
-        // (points local to the span).
+        // (points local to the span). The Camera round bakes
+        // the camera (weighted by the clip's depth) into the
+        // track the same way as the overlays — a clip with no
+        // keyframes of its own still gets a spec while the
+        // camera moves it; untouched clips keep the raw path.
         int xfCursorMs = 0;
         for (final EditClip c in _clips) {
-          if (c.kf.isNotEmpty) {
+          final KfTrack xfKf = _bakeParentKf(
+                childKf: c.kf,
+                childBase: const <String, double>{
+                  'x': 0.5,
+                  'y': 0.5,
+                  'scale': 1.0,
+                  'rot': 0.0,
+                },
+                startMs: xfCursorMs,
+                durationMs: c.editDurationMs,
+                nullId: null,
+                depth: c.depth,
+                aspect: baseW / baseH,
+              ) ??
+              c.kf;
+          if (xfKf.isNotEmpty) {
             compositeClipTransforms.add(<String, Object?>{
               'startMs': xfCursorMs,
               'endMs': xfCursorMs + c.editDurationMs,
-              'kf': _kfToMaps(c.kf),
+              'kf': _kfToMaps(xfKf),
             });
           }
           xfCursorMs += c.editDurationMs;
@@ -7677,23 +8828,18 @@ class _EditorScreenState extends State<EditorScreen> {
               // — a tab change changes content with zero visible
               // shake anywhere on screen.
               Expanded(child: _buildCenterSection()),
-              // Export & License swaps the strip OUT (Sheroz,
-              // 2026-12-05): the export card is that tab's whole
-              // working surface, so while it is up the strip
-              // hides and the card's scrolling area takes the
-              // strip's place, open all the way down to the tab
-              // bar. Only the strip's own 96px tab-bar clearance
-              // stays, as a spacer, so the card's end never
+              // SLIM BAR (Sheroz, 2026-12-07): the permanent
+              // tools strip is gone — the editor has ONE slim
+              // bottom bar (the six tabs), and each tab's tools
+              // live in that tab's own dock area inside the
+              // center section (see _buildCenterSection), the
+              // pattern the Export panel already used. What
+              // stays here is only the slim bar's clearance
+              // (its ~64px zone + an 8px gap), so no content
               // slides under the floating bar. The swap is
               // instant, like the center section's tab swap
-              // above: the two states have different heights, so
-              // the strip's internal cross-fade would resize the
-              // column mid-animation and shake the stage.
-              // Leaving the tab brings the strip back.
-              if (_tab == 5)
-                const SizedBox(height: 96)
-              else
-                _buildToolsStrip(),
+              // above.
+              const SizedBox(height: 72),
             ],
           ),
         ),
@@ -7758,9 +8904,11 @@ class _EditorScreenState extends State<EditorScreen> {
                   ],
                 ),
               ),
-              // Same Export & License swap as portrait: no
-              // strip while the export card is up.
-              if (_tab != 5) _buildToolsStrip(reserveNavSpace: false),
+              // Slim-bar round: the tab's tools dock rides
+              // in the column flow above the timeline (the
+              // Export tab's card is its whole surface, so
+              // no dock there) — no permanent second bar.
+              if (_tab != 5) _buildToolsStrip(),
               // The timeline follows the same rule as
               // everywhere else (_showTimeline: the Edit tab
               // with a ready clip) — here it spans the width
@@ -7880,30 +9028,70 @@ class _EditorScreenState extends State<EditorScreen> {
     return false;
   }
 
-  /// The portrait timeline's total height under the layout
-  /// budget tiers, mirroring [_buildTimeline]'s own maths
-  /// (lane heights by tier, the lane-scale guard included) —
-  /// the center section uses it to decide whether the quick
-  /// dock's cards fit under the protected stage share.
+  /// Layout constants for the portrait center section: the
+  /// stage-info row's height ([_buildStageInfoRow] renders
+  /// exactly this in both of its branches) and the quick
+  /// dock's heights in its compact Studio proportions — the
+  /// icon row alone, the sub-dock cards row, and the two
+  /// together. The center section allocates the dock exactly
+  /// these heights (see [_buildCenterSection]), so the
+  /// allocation maths and the dock's own rendering share
+  /// one set of numbers.
+  static const double _stageInfoRowHeight = 20;
+  static const double _dockIconHeight = 45;
+  static const double _dockCardsRowHeight = 108;
+  static const double _dockFullHeight =
+      _dockIconHeight + 5 + _dockCardsRowHeight;
+
+  /// The portrait timeline's EXACT total height, mirroring
+  /// [_buildTimeline] term for term: its padding, the 46px
+  /// transport header, the 2px and 4px gaps around the
+  /// lanes, the lane heights with their scale guard
+  /// (including the guard's 16px per-lane floors), and the
+  /// bottom control row. The center section subtracts this
+  /// from the measured slot height to size the quick dock —
+  /// if _buildTimeline's composition changes, change this
+  /// in the same edit, or the dock allocation drifts (that
+  /// drift is what painted the +63 build's 71px overflow
+  /// banner across the dock).
   double _timelineEstimate({required bool slim, required bool mini}) {
-    final double v1 = (_filmstripOpen && !_previewingExport)
-        ? (mini ? 40 : (slim ? 44 : 48))
+    final double gapH = (mini || slim) ? 3 : 4;
+    double v1 = (_filmstripOpen && !_previewingExport)
+        ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
         : (mini ? 32 : 34);
-    final double text = mini ? 24 : (slim ? 27 : 30);
-    final double a1 = mini ? 30 : (slim ? 32 : 34);
-    final double extra = mini ? 30 : (slim ? 32 : 34);
-    final double gap = (mini || slim) ? 3 : 4;
-    double lanes = v1 + a1;
-    int laneCount = 2;
-    if (!_previewingExport) {
-      lanes += text + extra * (_vTracks.length + _aTracks.length);
-      laneCount += 1 + _vTracks.length + _aTracks.length;
-    }
-    lanes += gap * (laneCount - 1);
+    double text = mini ? 24 : (slim ? 27 : 30);
+    double lane = mini ? 30 : (slim ? 32 : 34);
+    final int extras =
+        _previewingExport ? 0 : _vTracks.length + _aTracks.length;
+    double heightsSum = v1 + lane * (1 + extras);
+    if (!_previewingExport) heightsSum += text;
+    final int laneCount = 2 + (_previewingExport ? 0 : 1 + extras);
+    final double natural = heightsSum + gapH * (laneCount - 1);
+    double lanes = natural;
     final double allowance =
         MediaQuery.sizeOf(context).longestSide * 0.40;
-    if (lanes > allowance) lanes = allowance;
-    return (mini ? 10 : 12) + 46 + lanes + (mini ? 26 : 28);
+    if (natural > allowance && natural > 0) {
+      final double s = allowance / natural;
+      v1 = math.max(16, v1 * s);
+      text = math.max(16, text * s);
+      lane = math.max(16, lane * s);
+      double scaled = v1 + lane * (1 + extras);
+      if (!_previewingExport) scaled += text;
+      lanes = scaled + gapH * (laneCount - 1);
+    }
+    // Chrome, top to bottom: top padding, the transport
+    // header, the 2px gap, the ruler row (15px + one lane
+    // gap, design round +70), the lanes, the 4px gap, the
+    // bottom control row, the bottom padding.
+    return (mini ? 5 : 7) +
+        46 +
+        2 +
+        15 +
+        gapH +
+        lanes +
+        4 +
+        (mini ? 26 : 28) +
+        5;
   }
 
   /// One open tool panel in its shell, sized by FLEX SHARE
@@ -7949,17 +9137,30 @@ class _EditorScreenState extends State<EditorScreen> {
         ],
       );
     }
-    // THE LAYOUT BUDGET (layout rescue, 2026-12-05): every
-    // zone in the portrait column has a fixed, known height
-    // except the stage, which takes what is left — and the
-    // budget protects it. The quick dock's cards are the
-    // flexible zone: they render only when, after every fixed
-    // zone is paid for, the stage still keeps at least ~28%
-    // of the body height; otherwise the dock collapses to its
-    // icon row and the stage takes the difference. Height
-    // tiers (by screen height): slim under 790, mini under
-    // 690 — the header, switcher, lanes and dock all slim
-    // themselves on the same tiers.
+    // THE LAYOUT BUDGET (layout rescue, 2026-12-05; made
+    // structural, +69): every zone in the portrait column
+    // has a fixed, known height except the stage, which
+    // takes what is left — and the budget protects it. The
+    // quick dock is the flexible zone. The first version of
+    // this budget decided the dock's cards from a
+    // hand-mirrored estimate of the WHOLE body (header,
+    // switcher, strip and timeline heights added up from
+    // constants); when the mirror drifted from the real
+    // widgets, the real column overflowed at the dock — the
+    // +63 build's 71px banner. Now the slot's height is
+    // MEASURED by the LayoutBuilder below, the timeline's
+    // height is the exact mirror in [_timelineEstimate],
+    // and the dock is allocated only what the measured
+    // slot leaves after the stage's protected share: the
+    // icon row is unconditional, the cards join only when
+    // the stage still keeps at least ~28% of the body
+    // height after paying for them, and the dock renders
+    // inside a hard bound (an exact-height box, clipped,
+    // with a scale-down fit) so no combination of screen
+    // height and editor state can overflow the column.
+    // Height tiers (by screen height): slim under 790,
+    // mini under 690 — the header, switcher, lanes and
+    // dock all slim themselves on the same tiers.
     final double screenH = MediaQuery.sizeOf(context).height;
     final double bodyH = screenH - MediaQuery.paddingOf(context).top;
     final bool mini = screenH < 690;
@@ -7968,34 +9169,15 @@ class _EditorScreenState extends State<EditorScreen> {
         _showTimeline &&
         !_previewingExport &&
         !_panelOpenCheap;
-    double cardsHeight = 0;
-    if (dockWanted) {
-      final double headerH = mini ? 43 : 47;
-      final double switcherH = mini ? 33 : (slim ? 37 : 41);
-      const double infoH = 20;
-      const double stripH = 170; // 6 gap + 68 bar + 96 nav clearance
-      final double dockIconH = mini ? 45 : 47;
-      final double fixed = headerH +
-          switcherH +
-          infoH +
-          stripH +
-          dockIconH +
-          _timelineEstimate(slim: slim, mini: mini);
-      // The cards grow the dock by 125 (5 gap + 120 cards);
-      // they show only if the stage keeps its protected
-      // share after paying for them.
-      if (bodyH - fixed - 125 >= bodyH * 0.28) {
-        cardsHeight = 120;
-      }
-    }
     return Column(
       key: ValueKey<String>('tab-$_tab'),
       children: <Widget>[
         _buildEditorHeader(),
         _buildStudioSwitcher(),
         Expanded(
-          child: Builder(
-            builder: (BuildContext context) {
+          child: LayoutBuilder(
+            builder:
+                (BuildContext context, BoxConstraints constraints) {
               // Exactly one panel renders (exclusivity by
               // construction), and it shares the space with
               // the stage by flex ratio — the column below
@@ -8003,6 +9185,33 @@ class _EditorScreenState extends State<EditorScreen> {
               final ({String id, Widget panel})? active = _activePanel();
               final bool panelExpanded =
                   active != null && _expandedPanelId == active.id;
+              // The quick dock's measured allocation: what
+              // the slot leaves for the stage and the dock
+              // together, once the info row and the timeline
+              // are paid for at their exact heights.
+              // The per-tab tools dock (slim-bar round):
+              // present whenever no panel is open (a panel
+              // replaces it, Export-pattern), on every tab
+              // but Export. On Edit it is paid for out of
+              // the same measured budget as the quick dock.
+              final bool tabDockWanted = active == null && _tab != 5;
+              final double tabDockH = tabDockWanted ? 62 : 0;
+              double dockHeight = 0;
+              bool dockCards = false;
+              if (dockWanted && active == null) {
+                final double restH = constraints.maxHeight -
+                    _stageInfoRowHeight -
+                    tabDockH -
+                    _timelineEstimate(slim: slim, mini: mini);
+                if (restH - _dockFullHeight >= bodyH * 0.28) {
+                  dockHeight = _dockFullHeight;
+                  dockCards = true;
+                } else if (restH >= _dockIconHeight) {
+                  dockHeight = _dockIconHeight;
+                } else {
+                  dockHeight = math.max(0, restH);
+                }
+              }
               return Column(
                 children: <Widget>[
                   Expanded(
@@ -8014,8 +9223,29 @@ class _EditorScreenState extends State<EditorScreen> {
                     _panelSlot(active.id, active.panel, panelExpanded),
                   if (_showTimeline)
                     _buildTimeline(slim: slim, mini: mini),
+                  if (tabDockWanted) _buildToolsStrip(),
                   if (dockWanted && active == null)
-                    _buildQuickDock(cardsHeight: cardsHeight),
+                    // The dock's hard bound: exactly the
+                    // allocated height, clipped, and the
+                    // dock itself laid out at the slot's
+                    // full width and scaled down if its
+                    // natural height ever exceeded the
+                    // allocation — the zone cannot paint
+                    // an overflow banner, whatever the
+                    // editor state.
+                    SizedBox(
+                      height: dockHeight,
+                      child: ClipRect(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.topCenter,
+                          child: SizedBox(
+                            width: constraints.maxWidth,
+                            child: _buildQuickDock(cards: dockCards),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               );
             },
@@ -8111,17 +9341,17 @@ class _EditorScreenState extends State<EditorScreen> {
   /// hairline dividers between them, and the selected tab wrapped
   /// in a lighter rounded pill.
   ///
-  /// Bar geometry: 6px container padding + item (6px vertical
-  /// padding + 21px icon + 3px gap + up to two 10.5px label lines
-  /// at 1.15 ≈ 24px + the 8px caption line) ≈ 86px, plus the
-  /// 10px bottom margin — an ~96px zone at the screen's bottom
-  /// edge, which the tools strip's 104px clearance covers (see
-  /// _buildToolsStrip).
+  /// Bar geometry (slim-bar round): 5px container padding +
+  /// item (5px vertical padding + 20px icon + the SELECTED
+  /// tab's one 9.5px name line) ≈ 53px, plus the 8px bottom
+  /// margin — a ~64px zone at the screen's bottom edge, which
+  /// the body column's 72px clearance spacer covers. It is
+  /// the editor's ONE permanent bottom bar.
   Widget _buildNavBar() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: BorderRadius.circular(26),
         child: BackdropFilter(
           filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
           child: Container(
@@ -8130,14 +9360,14 @@ class _EditorScreenState extends State<EditorScreen> {
               borderRadius: BorderRadius.circular(28),
               border: Border.all(color: VydraColors.border),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
             child: Row(
               children: <Widget>[
                 for (int i = 0; i < _activeTabs.length; i++) ...<Widget>[
                   if (i > 0)
                     Container(
                       width: 1,
-                      height: 38,
+                      height: 30,
                       color: VydraColors.glassDivider,
                     ),
                   Expanded(child: _buildTabItem(i)),
@@ -8150,13 +9380,14 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// One tab in the glass bar (VYDRA STUDIO round): a slim
-  /// GOLD line icon over a two-line label — the tab's name,
-  /// then its tiny caption (see [kTabCaptions]) — the
-  /// selected one on a light pill. Unselected icons wear the
-  /// ramp's deep bronze so the bar reads gold-on-black at
-  /// rest, brightening to full champagne when selected; the
-  /// caption sits in muted gold under the name.
+  /// One tab in the slim glass bar: a GOLD line icon, and —
+  /// icons only (Sheroz, 2026-12-07) — the tab's name under
+  /// it ONLY while the tab is selected; the other five are
+  /// icon-only, their names carried by Semantics and the
+  /// long-press tooltip. The selected tab sits on a light
+  /// pill. Unselected icons wear the ramp's deep bronze so
+  /// the bar reads gold-on-black at rest, brightening to
+  /// full champagne when selected.
   Widget _buildTabItem(int index) {
     final EditorTab tab = _activeTabs[index];
     final bool selected = index == _tab;
@@ -8165,12 +9396,13 @@ class _EditorScreenState extends State<EditorScreen> {
     final Color iconColor = selected
         ? VydraColors.accent
         : const Color(0xFFA68B63);
-    final String? caption = kTabCaptions[tab.label];
     return Semantics(
       button: true,
       selected: selected,
       label: tab.label,
-      child: GestureDetector(
+      child: Tooltip(
+        message: tab.label,
+        child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => _onTabSelected(index),
         child: Container(
@@ -8178,41 +9410,35 @@ class _EditorScreenState extends State<EditorScreen> {
             color: selected ? VydraColors.glassSelected : Colors.transparent,
             borderRadius: BorderRadius.circular(18),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 5),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(tab.icon, size: 21, color: iconColor),
-              const SizedBox(height: 3),
-              Text(
-                tab.label,
-                maxLines: 2,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  height: 1.15,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: foreground,
-                ),
-              ),
-              if (caption != null) ...<Widget>[
-                const SizedBox(height: 1),
+              Icon(tab.icon, size: 20, color: iconColor),
+              // ICONS ONLY (Sheroz, 2026-12-07): no permanent
+              // labels in the slim bar — the selected tab
+              // alone shows its name, one line, under its
+              // icon; the other five are icon-only (their
+              // names live in the Semantics label and the
+              // long-press tooltip).
+              if (selected) ...<Widget>[
+                const SizedBox(height: 2),
                 Text(
-                  caption,
+                  tab.label,
                   maxLines: 1,
                   textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 8,
+                    fontSize: 9.5,
                     height: 1.1,
-                    fontWeight: FontWeight.w500,
-                    color: selected
-                        ? VydraColors.silver
-                        : VydraColors.textTertiary,
+                    fontWeight: FontWeight.w600,
+                    color: foreground,
                   ),
                 ),
               ],
             ],
           ),
+        ),
         ),
       ),
     );
@@ -8407,7 +9633,7 @@ class _EditorScreenState extends State<EditorScreen> {
   String? _selectedLayerId;
 
   /// Which photo panel is open: 'layers' | 'adjust' | 'mask' |
-  /// 'text' | 'canvas' | 'double' — the panels render under the
+  /// 'text' | 'canvas' | 'double' | 'pen' — the panels render under the
   /// stage on the tab that owns them.
   String? _photoPanel;
 
@@ -8458,6 +9684,22 @@ class _EditorScreenState extends State<EditorScreen> {
   String? _cropDragMode;
   Offset _cropDragStart = Offset.zero;
   List<double>? _cropDragBase;
+
+  /// Pen tool (shapes pack): the path layer's anchor point
+  /// selected on the stage (its two curve-handle grips are
+  /// shown), and the drag in progress ('anchor' | 'in' |
+  /// 'out', the point it moves). [_penSessionFresh] is true
+  /// when the layer was just created by this Pen tap — its
+  /// insert already committed, so the session pushes no
+  /// history of its own; [_penHistoryPushed] marks the one
+  /// lazy history entry a session on a pre-existing layer
+  /// pushes on its first mutation, so one Undo removes the
+  /// whole drawn path.
+  int? _penSelectedPoint;
+  String? _penDragMode;
+  int _penDragPoint = -1;
+  bool _penSessionFresh = false;
+  bool _penHistoryPushed = false;
 
   /// Photo export size choice: 'full' | '2048' | '1024'
   /// (long edge cap).
@@ -14558,6 +15800,33 @@ class _EditorScreenState extends State<EditorScreen> {
                   'The preview shows the plain clip — effects render '
                   'while exporting, like transitions.',
         ),
+        const SizedBox(height: 12),
+        const Text(
+          'Camera depth',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: VydraColors.silver,
+          ),
+        ),
+        _fxSliderRow(
+          label: 'Depth',
+          value: clip.depth,
+          min: 0.2,
+          max: 2.0,
+          display: '×${clip.depth.toStringAsFixed(2)}',
+          onChanged: (double v) {
+            setState(() {
+              _clips[target] = clip.copyWith(depth: v);
+            });
+          },
+          onChangeEnd: _persistClips,
+        ),
+        _fxNote(
+          'Depth is how strongly the Camera (Effects & '
+          'Tracking tab) moves this clip: ×1.00 is normal, '
+          'more drifts further, less stays nearer the screen.',
+        ),
       ],
     );
   }
@@ -15913,6 +17182,50 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ],
             ),
+            const SizedBox(height: 8),
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'Link to null',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: VydraColors.silver,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: _nullLinkRow(
+                nullId: selected.nullId,
+                onPick: (String? id) => _updateText(
+                  selected.id,
+                  (TextItem t) => id == null
+                      ? t.copyWith(clearNull: true)
+                      : t.copyWith(nullId: id),
+                ),
+              ),
+            ),
+            _fxSliderRow(
+              label: 'Depth',
+              value: selected.depth,
+              min: 0.2,
+              max: 2.0,
+              display: '×${selected.depth.toStringAsFixed(2)}',
+              onChanged: (double v) => _updateText(
+                selected.id,
+                (TextItem t) => t.copyWith(depth: v),
+                persist: false,
+              ),
+              onChangeEnd: _persistTexts,
+            ),
+            _fxNote(
+              'Depth is how strongly the Camera (Effects & '
+              'Tracking tab) moves this text: ×1.00 is normal, '
+              'more drifts further, less stays nearer the '
+              'screen.',
+            ),
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
@@ -16861,6 +18174,12 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildAnimationCard();
       case 'keyframes':
         return _buildKeyframesCard();
+      case 'nulls':
+        return _buildNullsCard();
+      case 'camera':
+        return _buildCameraCard();
+      case 'shapes':
+        return _buildShapesCard();
       case 'cutout':
         return _buildCutoutCard();
       case 'particles':
@@ -17798,6 +19117,49 @@ class _EditorScreenState extends State<EditorScreen> {
             'The border shows on the stage and in the export, '
             'and follows the image when you rotate or move it.',
           ),
+          const SizedBox(height: 8),
+          const Text(
+            'Link to null',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: VydraColors.silver,
+            ),
+          ),
+          const SizedBox(height: 6),
+          _nullLinkRow(
+            nullId: selected.nullId,
+            onPick: (String? id) => _updateImageOverlay(
+              selected.id,
+              (ImageOverlay o) => id == null
+                  ? o.copyWith(clearNull: true)
+                  : o.copyWith(nullId: id),
+            ),
+          ),
+          if (selected.shapeId != null)
+            _fxNote(
+              'This layer is a vector shape (Shapes panel, '
+              'Effects & Tracking tab) — its drawing is edited '
+              'there; here it behaves like any image overlay.',
+            ),
+          _fxSliderRow(
+            label: 'Depth',
+            value: selected.depth,
+            min: 0.2,
+            max: 2.0,
+            display: '×${selected.depth.toStringAsFixed(2)}',
+            onChanged: (double v) => _updateImageOverlay(
+              selected.id,
+              (ImageOverlay o) => o.copyWith(depth: v),
+              persist: false,
+            ),
+            onChangeEnd: _persistImageOverlays,
+          ),
+          _fxNote(
+            'Depth is how strongly the Camera (Effects & '
+            'Tracking tab) moves this image: ×1.00 is normal, '
+            'more drifts further, less stays nearer the screen.',
+          ),
           Align(
             alignment: Alignment.centerRight,
             child: TextButton.icon(
@@ -18039,6 +19401,29 @@ class _EditorScreenState extends State<EditorScreen> {
             },
           ),
       ],
+      for (final NullLayer n in _nulls)
+        (
+          key: 'null:${n.id}',
+          label: 'Null “${n.name}”',
+          // A null spans the whole edit: its keyframes live
+          // on the edit clock, and linked children sample it
+          // at their own edit position.
+          startMs: 0,
+          endMs: _editDurationMs,
+          kf: n.kf,
+          base: kParentRestFrame,
+        ),
+      if (_camera.enabled)
+        (
+          key: 'camera',
+          label: 'Camera',
+          // The camera spans the whole edit, like a null: its
+          // keyframes live on the edit clock.
+          startMs: 0,
+          endMs: _editDurationMs,
+          kf: _camera.kf,
+          base: kParentRestFrame,
+        ),
       for (final TextItem t in _texts)
         (
           key: 'text:${t.id}',
@@ -18119,6 +19504,20 @@ class _EditorScreenState extends State<EditorScreen> {
         _exportError = null;
       });
       if (persist) _persistClips();
+    } else if (key == 'camera') {
+      setState(() {
+        _camera = _camera.copyWith(kf: next);
+      });
+      if (persist) _persistCamera();
+    } else if (key.startsWith('null:')) {
+      final String id = key.substring(5);
+      setState(() {
+        _nulls = <NullLayer>[
+          for (final NullLayer n in _nulls)
+            n.id == id ? n.copyWith(kf: next) : n,
+        ];
+      });
+      if (persist) _persistNulls();
     } else if (key.startsWith('text:')) {
       _updateText(
         key.substring(5),
@@ -18162,7 +19561,11 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _kfPersistTarget(String key) {
-    if (key.startsWith('text:')) {
+    if (key == 'camera') {
+      _persistCamera();
+    } else if (key.startsWith('null:')) {
+      _persistNulls();
+    } else if (key.startsWith('text:')) {
       _persistTexts();
     } else if (key.startsWith('image:')) {
       _persistImageOverlays();
@@ -18440,6 +19843,8 @@ class _EditorScreenState extends State<EditorScreen> {
               final bool isText = target.key.startsWith('text:');
               final bool isClip = target.key.startsWith('clip:');
               final bool isFxKf = target.key.startsWith('fx:');
+              final bool isNull = target.key.startsWith('null:');
+              final bool isCamera = target.key == 'camera';
               final List<
                   ({
                     String channel,
@@ -18455,7 +19860,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     double max,
                     String Function(double) fmt,
                   })>[
-                if (isClip) ...<
+                if (isClip || isNull || isCamera) ...<
                     ({
                       String channel,
                       String label,
@@ -18709,7 +20114,30 @@ class _EditorScreenState extends State<EditorScreen> {
                   ],
                   const SizedBox(height: 4),
                   _fxNote(
-                    isClip
+                    isCamera
+                        ? 'The camera moves the whole scene: '
+                            'X and Y pan it, Zoom pushes in or '
+                            'pulls out around the frame centre, '
+                            'Spin turns it. Every layer follows '
+                            'by its own depth (set in its panel), '
+                            'so near layers drift further than '
+                            'far ones. It is a flat 2D camera — '
+                            'no true 3D perspective. Keyframes '
+                            'play live in the preview (the '
+                            'split-screen halves stay plain) '
+                            'and render into the export on '
+                            'Android.'
+                        : isNull
+                        ? 'A null has no picture of its own — '
+                            'these keyframes move the null, and '
+                            'every layer linked to it follows. '
+                            'X and Y place the null itself; '
+                            'linked layers shift by the same '
+                            'amount, and Zoom and Spin scale and '
+                            'turn around the frame centre. They '
+                            'play live in the preview and render '
+                            'into the export on Android.'
+                        : isClip
                         ? 'Move keyframes play live in the '
                             'preview and render into the export. '
                             'Zooming in crops the frame edges; '
@@ -18734,6 +20162,675 @@ class _EditorScreenState extends State<EditorScreen> {
               );
             },
           ),
+      ],
+    );
+  }
+
+  /// How many layers currently link to the null [id] (video
+  /// overlay entries, image overlays and texts).
+  int _nullLinkedCount(String id) {
+    int count = 0;
+    for (final List<OverlayClip> track in _vTracks) {
+      for (final OverlayClip e in track) {
+        if (e.nullId == id) count++;
+      }
+    }
+    for (final ImageOverlay o in _imageOverlays) {
+      if (o.nullId == id) count++;
+    }
+    for (final TextItem t in _texts) {
+      if (t.nullId == id) count++;
+    }
+    return count;
+  }
+
+  /// Adds a fresh null (one undo step, through the persist).
+  void _addNull() {
+    final Set<String> names = <String>{
+      for (final NullLayer x in _nulls) x.name,
+    };
+    int n = 1;
+    while (names.contains('Null $n')) {
+      n++;
+    }
+    setState(() {
+      _nulls = <NullLayer>[
+        ..._nulls,
+        NullLayer(
+          id: 'nul-${DateTime.now().microsecondsSinceEpoch}',
+          name: 'Null $n',
+        ),
+      ];
+    });
+    _persistNulls();
+  }
+
+  /// Deletes a null: its children are UNLINKED (they keep
+  /// their own motion and stay where they are) — never
+  /// deleted. The whole change commits as ONE history step.
+  void _deleteNull(String id) {
+    setState(() {
+      _nulls = <NullLayer>[
+        for (final NullLayer n in _nulls)
+          if (n.id != id) n,
+      ];
+      _vTracks = <List<OverlayClip>>[
+        for (final List<OverlayClip> track in _vTracks)
+          <OverlayClip>[
+            for (final OverlayClip e in track)
+              e.nullId == id ? e.copyWith(clearNull: true) : e,
+          ],
+      ];
+      _aTracks = <List<OverlayClip>>[
+        for (final List<OverlayClip> track in _aTracks)
+          <OverlayClip>[
+            for (final OverlayClip e in track)
+              e.nullId == id ? e.copyWith(clearNull: true) : e,
+          ],
+      ];
+      _imageOverlays = <ImageOverlay>[
+        for (final ImageOverlay o in _imageOverlays)
+          o.nullId == id ? o.copyWith(clearNull: true) : o,
+      ];
+      _texts = <TextItem>[
+        for (final TextItem t in _texts)
+          t.nullId == id ? t.copyWith(clearNull: true) : t,
+      ];
+    });
+    _commitNullsAndChildren();
+  }
+
+  /// The delete-null commit: ONE history push, then every
+  /// touched slice written in a single store update (the
+  /// per-slice persists would each snapshot an intermediate
+  /// state and shred the undo step).
+  Future<void> _commitNullsAndChildren() async {
+    _pushHistory();
+    widget.project.nulls = List<NullLayer>.of(_nulls);
+    widget.project.texts = List<TextItem>.of(_texts);
+    widget.project.imageOverlays = List<ImageOverlay>.of(_imageOverlays);
+    widget.project.vTracks = _vTracks
+        .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
+        .toList();
+    widget.project.aTracks = _aTracks
+        .map((List<OverlayClip> t) => List<OverlayClip>.of(t))
+        .toList();
+    widget.project.aTrackMuted = List<bool>.of(_aTrackMuted);
+    widget.project.hasV2 = _vTracks.isNotEmpty;
+    widget.project.hasA2 = _aTracks.isNotEmpty;
+    widget.project.v2Clips =
+        _vTracks.isEmpty ? null : List<OverlayClip>.of(_vTracks.first);
+    widget.project.a2Clips =
+        _aTracks.isEmpty ? null : List<OverlayClip>.of(_aTracks.first);
+    await widget.store.update(widget.project);
+  }
+
+  /// The "Link to null" picker shared by the three layer
+  /// panels (video overlays, images, texts): one chip per
+  /// null plus "No null". [onPick] receives the chosen null id
+  /// (null = unlink) and persists through the caller's own
+  /// update helper, so a link/unlink is one undo step.
+  Widget _nullLinkRow({
+    required String? nullId,
+    required void Function(String?) onPick,
+  }) {
+    if (_nulls.isEmpty) {
+      return _fxNote(
+        'No nulls yet — add one in the Nulls panel (Effects & '
+        'Tracking tab), then link this layer to it.',
+      );
+    }
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: <Widget>[
+        _panelChip(
+          label: 'No null',
+          selected: nullId == null,
+          onTap: () => onPick(null),
+        ),
+        for (final NullLayer n in _nulls)
+          _panelChip(
+            label: n.name,
+            selected: nullId == n.id,
+            onTap: () => onPick(n.id),
+          ),
+      ],
+    );
+  }
+
+  /// The Camera panel: the project camera's switch and the
+  /// way into its keyframes. The camera itself is keyframed
+  /// in the Keyframes panel (target 'Camera'); each layer's
+  /// depth lives in that layer's own panel.
+  Widget _buildCameraCard() {
+    return _colorPanelCard(
+      icon: Icons.videocam_outlined,
+      title: 'Camera',
+      children: <Widget>[
+        _fxNote(
+          'The camera moves the whole scene — pan, zoom and '
+          'spin, keyframed over the edit. Each layer follows '
+          'by its own depth (set in its panel): deeper layers '
+          'drift further, so the scene gains parallax.',
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            _panelActionChip(
+              _camera.enabled ? 'Camera: on' : 'Camera: off',
+              selected: _camera.enabled,
+              onTap: () {
+                setState(() {
+                  _camera =
+                      _camera.copyWith(enabled: !_camera.enabled);
+                });
+                _persistCamera();
+              },
+            ),
+            if (_camera.enabled)
+              _panelActionChip(
+                'Keyframe camera',
+                selected: false,
+                onTap: () => _openKeyframesFor('camera'),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _fxNote(
+          _camera.enabled && _camera.kf.isEmpty
+              ? 'No camera keyframes yet — the camera is '
+                  'still. Keyframe it like any other layer.'
+              : 'It is a flat 2D camera — no true 3D '
+                  'perspective. The preview follows the camera '
+                  'live (the split-screen halves stay plain); '
+                  'the export applies it to every layer.',
+        ),
+      ],
+    );
+  }
+
+  /// The display name of a shape kind (the Shapes panel).
+  String _shapeKindLabel(String kind) {
+    switch (kind) {
+      case 'rrect':
+        return 'Rounded rect';
+      case 'ellipse':
+        return 'Ellipse';
+      case 'line':
+        return 'Line';
+      case 'triangle':
+        return 'Triangle';
+      case 'star':
+        return 'Star';
+      case 'polygon':
+        return 'Polygon';
+      case 'rect':
+      default:
+        return 'Rectangle';
+    }
+  }
+
+  /// The pen session's panel (Phase 3): shown in place of
+  /// the Shapes panel while the stage is capturing anchors.
+  Widget _buildPenSessionCard() {
+    final int anchors = _penPoints.length ~/ 2;
+    return _colorPanelCard(
+      icon: Icons.draw_outlined,
+      title: _penShapeId == null ? 'Draw with pen' : 'Edit drawing',
+      children: <Widget>[
+        _fxNote(
+          'Tap the stage to place anchors. Drag from empty '
+          'stage to place an anchor and bend its curve; drag '
+          'any anchor or white handle dot to adjust it.',
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            _panelActionChip(
+              _penClosed ? 'Closed path: on' : 'Closed path: off',
+              selected: _penClosed,
+              onTap: () {
+                setState(() {
+                  _penClosed = !_penClosed;
+                });
+              },
+            ),
+            _panelActionChip(
+              'Undo point',
+              selected: false,
+              onTap: anchors == 0
+                  ? null
+                  : () {
+                      setState(() {
+                        _penPoints =
+                            _penPoints.sublist(0, _penPoints.length - 2);
+                        if (_penHandles.length >= 4) {
+                          _penHandles = _penHandles.sublist(
+                            0,
+                            _penHandles.length - 4,
+                          );
+                        }
+                      });
+                    },
+            ),
+            _panelActionChip(
+              'Done',
+              selected: false,
+              onTap: anchors < 2 ? null : () => _finishPenSession(),
+            ),
+            _panelActionChip(
+              'Cancel',
+              selected: false,
+              onTap: _cancelPenSession,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _fxNote(
+          'The drawing is fixed once you tap Done — its points '
+          'do not animate. Afterwards the layer moves with '
+          'transform keyframes, like any overlay.',
+        ),
+      ],
+    );
+  }
+
+  /// The Shapes panel (Phase 3): add shape and pen layers,
+  /// and edit the selected layer's drawing. A layer's
+  /// placement, window and keyframes live on its render twin
+  /// (an image overlay) — the Overlays and Keyframes panels
+  /// work on it unchanged; the link and depth controls are
+  /// repeated here so the layer is whole in one place.
+  Widget _buildShapesCard() {
+    if (_penActive) return _buildPenSessionCard();
+    final ShapeLayer? selected = _shapeById(_selectedShapeId);
+    final ImageOverlay? twin =
+        selected == null ? null : _twinOf(selected);
+    const List<({String kind, String label})> kinds =
+        <({String kind, String label})>[
+      (kind: 'rect', label: 'Rectangle'),
+      (kind: 'rrect', label: 'Rounded'),
+      (kind: 'ellipse', label: 'Ellipse'),
+      (kind: 'line', label: 'Line'),
+      (kind: 'triangle', label: 'Triangle'),
+      (kind: 'star', label: 'Star'),
+      (kind: 'polygon', label: 'Polygon'),
+    ];
+
+    Widget swatches({
+      required int? current,
+      required void Function(int?) onPick,
+    }) {
+      return Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: <Widget>[
+          for (final int colorValue in _textColors)
+            GestureDetector(
+              onTap: () => onPick(colorValue),
+              child: Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: Color(colorValue),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: current == colorValue
+                        ? VydraColors.silver
+                        : VydraColors.border,
+                    width: current == colorValue ? 2 : 1,
+                  ),
+                ),
+              ),
+            ),
+          _panelChip(
+            label: 'None',
+            selected: current == null,
+            onTap: () => onPick(null),
+          ),
+        ],
+      );
+    }
+
+    Widget label(String text) => Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 6),
+          child: Text(
+            text,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: VydraColors.silver,
+            ),
+          ),
+        );
+
+    // Slider drags stage the value on the model (the panel
+    // readout follows); the redraw + commit happen once, at
+    // change-end — one PNG, one undo step per drag.
+    void stageProp(ShapeLayer Function(ShapeLayer) fn) {
+      if (selected == null) return;
+      setState(() {
+        _shapeLayers = <ShapeLayer>[
+          for (final ShapeLayer s in _shapeLayers)
+            s.id == selected.id ? fn(s) : s,
+        ];
+      });
+    }
+
+    void commitProp() {
+      final ShapeLayer? cur = _shapeById(_selectedShapeId);
+      if (cur != null) _updateShapeProps(cur, (ShapeLayer s) => s);
+    }
+
+    return _colorPanelCard(
+      icon: Icons.category_outlined,
+      title: 'Shapes',
+      children: <Widget>[
+        _fxNote(
+          'Vector shapes and pen drawings for the video. Each '
+          'drawing is rendered once into a picture layer, '
+          'then moves, fades and keyframes like any image '
+          'overlay.',
+        ),
+        label('Add a shape'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final ({String kind, String label}) k in kinds)
+              _panelChip(
+                label: k.label,
+                selected: false,
+                onTap: () => _addShape(k.kind),
+              ),
+            _panelActionChip(
+              'Draw with pen',
+              selected: false,
+              onTap: () => _startPenSession(null),
+            ),
+          ],
+        ),
+        if (_shapeLayers.isNotEmpty) ...<Widget>[
+          label('Layers'),
+          for (final ShapeLayer s in _shapeLayers) ...<Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () {
+                      setState(() {
+                        _selectedShapeId = s.id;
+                        _selectedImageOverlayId = s.overlayId;
+                      });
+                    },
+                    child: Text(
+                      s.isPen
+                          ? 'Pen drawing'
+                          : _shapeKindLabel(s.shapeKind),
+                      style: TextStyle(
+                        color: s.id == _selectedShapeId
+                            ? VydraColors.textPrimary
+                            : VydraColors.textSecondary,
+                        fontSize: 13,
+                        fontWeight: s.id == _selectedShapeId
+                            ? FontWeight.w700
+                            : FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                ),
+                _panelActionChip(
+                  'Delete',
+                  selected: false,
+                  onTap: () => _deleteShape(s.id),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+          ],
+        ],
+        if (selected != null) ...<Widget>[
+          label(
+            'Edit — ${selected.isPen ? 'Pen drawing' : _shapeKindLabel(selected.shapeKind)}',
+          ),
+          if (selected.isPen)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                _panelActionChip(
+                  'Edit drawing',
+                  selected: false,
+                  onTap: () => _startPenSession(selected),
+                ),
+                _panelActionChip(
+                  selected.pathClosed
+                      ? 'Closed path: on'
+                      : 'Closed path: off',
+                  selected: selected.pathClosed,
+                  onTap: () => _updateShapeProps(
+                    selected,
+                    (ShapeLayer s) =>
+                        s.copyWith(pathClosed: !s.pathClosed),
+                  ),
+                ),
+              ],
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final ({String kind, String label}) k in kinds)
+                  _panelChip(
+                    label: k.label,
+                    selected: selected.shapeKind == k.kind,
+                    onTap: () => _updateShapeProps(
+                      selected,
+                      (ShapeLayer s) => s.copyWith(shapeKind: k.kind),
+                    ),
+                  ),
+              ],
+            ),
+          label('Fill'),
+          swatches(
+            current: selected.fillArgb,
+            onPick: (int? c) => _updateShapeProps(
+              selected,
+              (ShapeLayer s) => c == null
+                  ? s.copyWith(clearFill: true)
+                  : s.copyWith(fillArgb: c),
+            ),
+          ),
+          label('Stroke'),
+          swatches(
+            current: selected.strokeArgb,
+            onPick: (int? c) => _updateShapeProps(
+              selected,
+              (ShapeLayer s) => c == null
+                  ? s.copyWith(clearStroke: true)
+                  : s.copyWith(strokeArgb: c),
+            ),
+          ),
+          if (selected.strokeArgb != null)
+            _fxSliderRow(
+              label: 'Width',
+              value: selected.strokeWidthFrac,
+              min: 0.002,
+              max: 0.05,
+              display:
+                  '${(selected.strokeWidthFrac * 100).toStringAsFixed(1)}%',
+              onChanged: (double v) => stageProp(
+                (ShapeLayer s) => s.copyWith(strokeWidthFrac: v),
+              ),
+              onChangeEnd: commitProp,
+            ),
+          if (!selected.isPen &&
+              selected.shapeKind == 'rrect')
+            _fxSliderRow(
+              label: 'Corner',
+              value: selected.cornerRadiusFrac,
+              min: 0.0,
+              max: 0.25,
+              display:
+                  '${(selected.cornerRadiusFrac * 100).round()}%',
+              onChanged: (double v) => stageProp(
+                (ShapeLayer s) => s.copyWith(cornerRadiusFrac: v),
+              ),
+              onChangeEnd: commitProp,
+            ),
+          if (!selected.isPen &&
+              (selected.shapeKind == 'star' ||
+                  selected.shapeKind == 'polygon'))
+            _fxSliderRow(
+              label: 'Points',
+              value: selected.shapeSides.toDouble(),
+              min: 3,
+              max: 10,
+              display: '${selected.shapeSides}',
+              onChanged: (double v) => stageProp(
+                (ShapeLayer s) => s.copyWith(shapeSides: v.round()),
+              ),
+              onChangeEnd: commitProp,
+            ),
+          if (!selected.isPen) ...<Widget>[
+            _fxSliderRow(
+              label: 'Box W',
+              value: selected.sizeFracW,
+              min: 0.05,
+              max: 1.0,
+              display: '${(selected.sizeFracW * 100).round()}%',
+              onChanged: (double v) => stageProp(
+                (ShapeLayer s) => s.copyWith(sizeFracW: v),
+              ),
+              onChangeEnd: commitProp,
+            ),
+            _fxSliderRow(
+              label: 'Box H',
+              value: selected.sizeFracH,
+              min: 0.05,
+              max: 1.0,
+              display: '${(selected.sizeFracH * 100).round()}%',
+              onChanged: (double v) => stageProp(
+                (ShapeLayer s) => s.copyWith(sizeFracH: v),
+              ),
+              onChangeEnd: commitProp,
+            ),
+          ],
+          if (twin != null) ...<Widget>[
+            label('Link to null'),
+            _nullLinkRow(
+              nullId: twin.nullId,
+              onPick: (String? id) => _updateImageOverlay(
+                twin.id,
+                (ImageOverlay o) => id == null
+                    ? o.copyWith(clearNull: true)
+                    : o.copyWith(nullId: id),
+              ),
+            ),
+            _fxSliderRow(
+              label: 'Depth',
+              value: twin.depth,
+              min: 0.2,
+              max: 2.0,
+              display: '×${twin.depth.toStringAsFixed(2)}',
+              onChanged: (double v) => _updateImageOverlay(
+                twin.id,
+                (ImageOverlay o) => o.copyWith(depth: v),
+                persist: false,
+              ),
+              onChangeEnd: _persistImageOverlays,
+            ),
+          ],
+          const SizedBox(height: 8),
+          _fxNote(
+            'The drawing itself is fixed once drawn — it does '
+            'not redraw or bend per keyframe. Animate the '
+            'layer instead: drag it on the stage, or keyframe '
+            'it in the Keyframes panel (its image target), or '
+            'link it to a null and animate the null.',
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// The Nulls panel: the invisible controller layers. A null
+  /// is added here (the panel lives on the Effects & Tracking
+  /// tab beside Keyframes, the panel that animates it — the
+  /// timeline's + menu adds media, and a null is not media),
+  /// keyframed in the Keyframes panel, and deleted here;
+  /// linking happens in each layer's own panel.
+  Widget _buildNullsCard() {
+    return _colorPanelCard(
+      icon: Icons.hub_outlined,
+      title: 'Nulls',
+      children: <Widget>[
+        _fxNote(
+          'A null is an invisible controller — animate it once '
+          'and every linked layer follows.',
+        ),
+        const SizedBox(height: 8),
+        if (_nulls.isEmpty)
+          _fxNote(
+            'No nulls yet. Add one, link layers to it from '
+            'their own panels, then keyframe the null in the '
+            'Keyframes panel.',
+          )
+        else
+          for (final NullLayer n in _nulls) ...<Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    '${n.name} · ${_nullLinkedCount(n.id)} linked',
+                    style: const TextStyle(
+                      color: VydraColors.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                _panelActionChip(
+                  'Keyframes',
+                  selected: false,
+                  onTap: () => _openKeyframesFor('null:${n.id}'),
+                ),
+                const SizedBox(width: 8),
+                _panelActionChip(
+                  'Delete',
+                  selected: false,
+                  onTap: () => _deleteNull(n.id),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            _panelActionChip(
+              'Add null',
+              selected: false,
+              onTap: _addNull,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _fxNote(
+          'Link a layer from its own panel: Overlay FX for '
+          'video overlays, Overlays for images, the Text panel '
+          'for texts. A layer follows at most one null. '
+          'Deleting a null unlinks its layers — it never '
+          'deletes them.',
+        ),
       ],
     );
   }
@@ -19225,6 +21322,27 @@ class _EditorScreenState extends State<EditorScreen> {
                 }),
               ),
           ],
+        ),
+        section('Null link'),
+        _nullLinkRow(
+          nullId: entry.nullId,
+          onPick: (String? id) => upd(
+            (OverlayClip e) =>
+                id == null ? e.copyWith(clearNull: true) : e.copyWith(nullId: id),
+          ),
+        ),
+        section('Camera depth'),
+        _fxSliderRow(
+          label: 'Depth',
+          value: entry.depth,
+          min: 0.2,
+          max: 2.0,
+          display: '×${entry.depth.toStringAsFixed(2)}',
+          onChanged: (double v) => upd(
+            (OverlayClip e) => e.copyWith(depth: v),
+            persist: false,
+          ),
+          onChangeEnd: _persistOverlays,
         ),
         section('Placement'),
         if (!entry.hasGeometry) ...<Widget>[
@@ -21504,28 +23622,37 @@ class _EditorScreenState extends State<EditorScreen> {
     bool pass = false,
   }) {
     return Expanded(
-      child: InkWell(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
-        borderRadius: BorderRadius.circular(10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(icon, size: 20, color: VydraColors.accent),
-            const SizedBox(height: 3),
-            Text(
-              pass ? '$label 💎' : label,
-              maxLines: 2,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 8,
-                fontWeight: FontWeight.w600,
-                color: VydraColors.textSecondary,
+      child: Tooltip(
+        message: pass ? '$label (Vydra Pass)' : label,
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            // ICONS ONLY (Sheroz, 2026-12-07): tapping a
+            // shortcut names it in the line under the row.
+            setState(() => _dockLastLabel = label);
+            onTap();
+          },
+          borderRadius: BorderRadius.circular(10),
+          child: SizedBox(
+            height: 28,
+            child: Center(
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: <Widget>[
+                  Icon(icon, size: 20, color: VydraColors.accent),
+                  if (pass)
+                    const Positioned(
+                      top: -3,
+                      right: -7,
+                      child: Text(
+                        '💎',
+                        style: TextStyle(fontSize: 7),
+                      ),
+                    ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -21546,7 +23673,7 @@ class _EditorScreenState extends State<EditorScreen> {
       },
       borderRadius: BorderRadius.circular(8),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
+        padding: const EdgeInsets.symmetric(vertical: 1),
         child: Row(
           children: <Widget>[
             Icon(icon, size: 13, color: VydraColors.silver),
@@ -21577,7 +23704,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// surface, tiny gold caps header, real shortcuts inside.
   Widget _dockCard(String title, List<Widget> children) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 7, 10, 6),
+      padding: const EdgeInsets.fromLTRB(9, 6, 9, 5),
       decoration: BoxDecoration(
         gradient: VydraColors.glassSheen,
         color: VydraColors.glassSurface,
@@ -21590,13 +23717,13 @@ class _EditorScreenState extends State<EditorScreen> {
           Text(
             title,
             style: const TextStyle(
-              fontSize: 9,
+              fontFamily: 'Playfair Display',
+              fontSize: 12,
               fontWeight: FontWeight.w700,
-              letterSpacing: 1.6,
               color: VydraColors.accent,
             ),
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: 2),
           ...children,
         ],
       ),
@@ -21614,28 +23741,17 @@ class _EditorScreenState extends State<EditorScreen> {
           onTap();
         },
         borderRadius: BorderRadius.circular(10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Container(
-              height: 26,
-              decoration: BoxDecoration(
-                color: VydraColors.surface,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: VydraColors.border),
-              ),
-              child: Center(child: glyph),
+        child: Tooltip(
+          message: label,
+          child: Container(
+            height: 34,
+            decoration: BoxDecoration(
+              color: VydraColors.surface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: VydraColors.border),
             ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              style: const TextStyle(
-                fontSize: 8.5,
-                fontWeight: FontWeight.w600,
-                color: VydraColors.textSecondary,
-              ),
-            ),
-          ],
+            child: Center(child: glyph),
+          ),
         ),
       ),
     );
@@ -21644,19 +23760,21 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The quick dock (VYDRA STUDIO): a slim shortcut row under
   /// the timeline plus the categorised sub-dock cards. Shown
   /// only in the Edit tab's no-panel state (a panel opening
-  /// replaces it, per the panel rules). Layout rescue: the
-  /// cards sit in ONE row of three compact cards at a fixed
-  /// height the layout budget approved ([cardsHeight] > 0);
-  /// on shorter screens the budget passes 0 and the dock is
-  /// just the icon row, so the zone can never overflow the
-  /// column — every card destination stays reachable through
-  /// the tools strip either way. Every shortcut opens the
-  /// real panel or runs the real action it names; Pass
-  /// features keep their 💎 and their gating inside their
-  /// own panels.
-  Widget _buildQuickDock({double cardsHeight = 0}) {
+  /// replaces it, per the panel rules). The center section
+  /// measures the slot and allocates this dock exactly
+  /// [_dockIconHeight], or [_dockFullHeight] when [cards] is
+  /// set, and renders it inside that hard bound — the dock's
+  /// natural height IS the allocated height in both states
+  /// (compact Studio proportions), so the bound never has
+  /// to clip or scale it in practice; on shorter screens the
+  /// allocation is the icon row alone and every card
+  /// destination stays reachable through the tools strip.
+  /// Every shortcut opens the real panel or runs the real
+  /// action it names; Pass features keep their 💎 and their
+  /// gating inside their own panels.
+  Widget _buildQuickDock({required bool cards}) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 3, 16, 3),
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 2),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -21694,23 +23812,39 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ],
           ),
-          if (cardsHeight > 0) ...<Widget>[
+          SizedBox(
+            height: 13,
+            child: Center(
+              child: Text(
+                _dockLastLabel ?? '',
+                maxLines: 1,
+                style: const TextStyle(
+                  fontSize: 9,
+                  height: 1.1,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.4,
+                  color: VydraColors.accent,
+                ),
+              ),
+            ),
+          ),
+          if (cards) ...<Widget>[
             const SizedBox(height: 5),
             // The three sub-dock cards in ONE row (the
-            // mockup's arrangement), at a fixed compact
-            // height the layout budget approved — the zone
+            // mockup's arrangement), at the fixed compact
+            // height the center section allocated — the zone
             // never grows the column; on shorter screens the
-            // budget collapses the dock to the icon row
+            // allocation collapses the dock to the icon row
             // above and every card destination stays one
             // tap away through the tools strip.
             SizedBox(
-              height: cardsHeight,
+              height: _dockCardsRowHeight,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   Expanded(
                     child: _dockCard(
-                      'ADJUST',
+                      'Adjust',
                       <Widget>[
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -21792,7 +23926,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: _dockCard(
-                      'FX & BEAT',
+                      'FX & 3D Track',
                       <Widget>[
                         _dockRow(
                           Icons.auto_fix_high,
@@ -21803,6 +23937,18 @@ class _EditorScreenState extends State<EditorScreen> {
                           Icons.view_in_ar,
                           '3D Track',
                           () => _dockGo(2, () => _toggleFxPanel('track')),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.only(top: 3, bottom: 1),
+                          child: Text(
+                            'Beat & Blend',
+                            style: TextStyle(
+                              fontFamily: 'Playfair Display',
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: VydraColors.accent,
+                            ),
+                          ),
                         ),
                         _dockRow(
                           Icons.music_note,
@@ -21827,7 +23973,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: _dockCard(
-                      'AI SESSION',
+                      'AI Edit Session',
                       <Widget>[
                         _dockRow(
                           Icons.chat_bubble_outline,
@@ -21850,11 +23996,6 @@ class _EditorScreenState extends State<EditorScreen> {
                           Icons.image_search,
                           'Best Thumbnail',
                           () => _dockGo(4, () => _toggleAiPanel('thumb')),
-                        ),
-                        _dockRow(
-                          Icons.brush,
-                          'Brush Tracker',
-                          () => _onTabSelected(4),
                         ),
                       ],
                     ),
@@ -22491,6 +24632,10 @@ class _EditorScreenState extends State<EditorScreen> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
+                          // Spacer matching the ruler row inside
+                          // the scrolled content, so the chips stay
+                          // aligned with their lanes (+70).
+                          SizedBox(height: 15 + gapH),
                           for (int i = 0; i < lanes.length; i++)
                             ...<Widget>[
                               if (i > 0) SizedBox(height: gapH),
@@ -22536,6 +24681,23 @@ class _EditorScreenState extends State<EditorScreen> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.stretch,
                                     children: <Widget>[
+                                      // The time ruler (design
+                                      // round +70): tick labels
+                                      // on the edit clock, its step
+                                      // following the zoom (pps) —
+                                      // the mockup's 0:00-0:14
+                                      // scale over the lanes.
+                                      SizedBox(
+                                        height: 15,
+                                        child: CustomPaint(
+                                          size: Size(contentWidth, 15),
+                                          painter: _TimelineRulerPainter(
+                                            pps: pps,
+                                            totalSec: totalSec,
+                                          ),
+                                        ),
+                                      ),
+                                      SizedBox(height: gapH),
                                       for (int i = 0;
                                           i < lanes.length;
                                           i++) ...<Widget>[
@@ -22585,7 +24747,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                   Positioned(
                                     left: 0,
                                     right: 0,
-                                    top: 0,
+                                    top: 15 + gapH,
                                     bottom: 0,
                                     child: IgnorePointer(
                                       child: ValueListenableBuilder<
@@ -22777,7 +24939,7 @@ class _EditorScreenState extends State<EditorScreen> {
               // (or an export preview) dismisses it.
               if (showBar)
                 Positioned(
-                  top: 0,
+                  top: 15 + gapH,
                   left: headerWidth + headerGap,
                   right: 0,
                   child: Align(
@@ -23609,23 +25771,16 @@ class _EditorScreenState extends State<EditorScreen> {
     if (barCount <= 0) return const SizedBox.shrink();
     final Color barColor =
         muted ? const Color(0xFF46685A) : const Color(0xFF7FE7B2);
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: <Widget>[
-        for (int j = 0; j < barCount; j++)
-          Container(
-            width: 2,
-            height: (peaks != null && peaks.isNotEmpty)
-                ? 2.0 +
-                    (peaks[(j * peaks.length ~/ barCount)
-                                .clamp(0, peaks.length - 1)]
-                            .clamp(0.0, 1.0) *
-                        (laneHeight - 4))
-                : _waveBarHeight(j + entry.startOffsetMs, laneHeight),
-            color: barColor,
-          ),
-      ],
+    // Painted symmetric waveform (design round +70): dense
+    // full-height mint bars like the mockup's A2 lane, drawn
+    // by one painter instead of a row of containers.
+    return CustomPaint(
+      size: Size(blockWidth, laneHeight),
+      painter: _WaveformPainter(
+        peaks: peaks,
+        color: barColor,
+        seed: entry.startOffsetMs,
+      ),
     );
   }
 
@@ -23647,23 +25802,16 @@ class _EditorScreenState extends State<EditorScreen> {
     // bars fill the lane edge-to-edge like its waveforms.
     final Color barColor =
         muted ? const Color(0xFF46685A) : const Color(0xFF7FE7B2);
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: <Widget>[
-        for (int j = 0; j < barCount; j++)
-          Container(
-            width: 2,
-            height: (peaks != null && peaks.isNotEmpty)
-                ? 2.0 +
-                    (peaks[(j * peaks.length ~/ barCount)
-                                .clamp(0, peaks.length - 1)]
-                            .clamp(0.0, 1.0) *
-                        (laneHeight - 4))
-                : _waveBarHeight(j + clipIndex * 131, laneHeight),
-            color: barColor,
-          ),
-      ],
+    // Painted symmetric waveform (design round +70): dense
+    // full-height mint bars filling the lane, the mockup's
+    // A1 treatment — one painter, real peaks when cached.
+    return CustomPaint(
+      size: Size(clipWidth, laneHeight),
+      painter: _WaveformPainter(
+        peaks: peaks,
+        color: barColor,
+        seed: clipIndex * 131,
+      ),
     );
   }
 
@@ -23714,7 +25862,14 @@ class _EditorScreenState extends State<EditorScreen> {
                           padding:
                               const EdgeInsets.symmetric(horizontal: 5),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF4A3F78),
+                            gradient: const LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: <Color>[
+                                Color(0xFF6A58B8),
+                                Color(0xFF463A7D),
+                              ],
+                            ),
                             borderRadius: BorderRadius.circular(4),
                             border: Border.all(
                               color: t.id == _selectedTextId
@@ -23805,19 +25960,14 @@ class _EditorScreenState extends State<EditorScreen> {
             // hashed styling fill.
             if (_previewingExport || _clips.isEmpty)
               Positioned.fill(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: <Widget>[
-                    for (int i = 0; i < (width / 4).floor(); i++)
-                      Container(
-                        width: 2,
-                        height: _waveBarHeight(i, height),
-                        color: muted
-                            ? const Color(0xFF46685A)
-                            : const Color(0xFF7FE7B2),
-                      ),
-                  ],
+                child: CustomPaint(
+                  painter: _WaveformPainter(
+                    peaks: null,
+                    color: muted
+                        ? const Color(0xFF46685A)
+                        : const Color(0xFF7FE7B2),
+                    seed: 7,
+                  ),
                 ),
               ),
             // The waveform bars, one span per V1 clip: real
@@ -24090,7 +26240,64 @@ class _EditorScreenState extends State<EditorScreen> {
                             ),
                           ),
                           child: video
-                              ? null
+                              ? Stack(
+                                  children: <Widget>[
+                                    // Distinct V2 presentation
+                                    // (design round +70): a
+                                    // violet gradient wash with
+                                    // a gold top rule, so an
+                                    // overlay lane never reads
+                                    // as a V1 block.
+                                    Positioned.fill(
+                                      child: DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          gradient: const LinearGradient(
+                                            begin: Alignment.topLeft,
+                                            end: Alignment.bottomRight,
+                                            colors: <Color>[
+                                              Color(0xFF5A4470),
+                                              Color(0xFF33254A),
+                                            ],
+                                          ),
+                                          border: Border(
+                                            top: BorderSide(
+                                              color: Color(0xFFD9BB8E),
+                                              width: 1.2,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    Positioned(
+                                      left: 4,
+                                      top: 3,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xB309090B),
+                                          borderRadius:
+                                              BorderRadius.circular(3),
+                                        ),
+                                        child: Text(
+                                          entries[i]
+                                              .sourcePath
+                                              .split('/')
+                                              .last,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 7.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFFF2EDFF),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                )
                               : ClipRRect(
                                   borderRadius: BorderRadius.circular(4),
                                   child: _entryWaveBars(
@@ -24139,30 +26346,20 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// Deterministic faux-waveform bar height for bar [i],
-  /// scaled to fill [laneHeight] (decorative — see
-  /// _buildAudioTrack's honesty note).
-  double _waveBarHeight(int i, double laneHeight) {
-    int hash = (i * 1103515245 + 12345) & 0x7fffffff;
-    hash = (hash >> 9) % 100;
-    return 3 + hash / 100.0 * (laneHeight - 6);
-  }
-
-  /// The tools strip: ONE horizontally scrollable row of compact
-  /// tiles in a floating glass bar at the bottom of the editor
-  /// body, just above the floating tab bar. It renders on every
-  /// tab except Export & License, whose export card takes its
-  /// place (see the scaffolds). Its
+  /// The per-tab TOOLS DOCK (slim-bar round): ONE horizontally
+  /// scrollable row of compact icon-only tiles in a glass bar
+  /// inside the tab's own dock area — in portrait it sits in
+  /// the center section under the stage/timeline whenever no
+  /// panel is open (a panel replaces it, the Export pattern);
+  /// in landscape it rides in the column flow above the
+  /// timeline. It renders on every tab except Export &
+  /// License, whose export card is its whole surface. Its
   /// contents are the tools of the currently selected tab —
-  /// switching tabs cross-fades the strip's rows inside the bar
-  /// (see the note in the builder) and the other categories'
-  /// tools disappear. CapCut-style: tools live in the bottom line,
-  /// never in a list in the center.
-  /// The tools strip. [reserveNavSpace] is the portrait layout's
-  /// clearance for the floating tab bar beneath it; in landscape
-  /// the tab bar sits in the column flow, so the clearance
-  /// collapses to a small gap.
-  Widget _buildToolsStrip({bool reserveNavSpace = true}) {
+  /// switching tabs cross-fades the dock's rows inside the
+  /// bar and the other categories' tools disappear. There is
+  /// no permanent second bar any more: the slim tab bar is
+  /// the editor's only bottom bar.
+  Widget _buildToolsStrip() {
     // Floating glass (reference look): the strip is a rounded bar
     // with side margins over a frosted blur, floating in the same
     // bottom area it used to fill — the page background shows
@@ -24210,7 +26407,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 // offset 0, every time. Nothing outside the strip
                 // animates on a tab change (see the body builder).
                 child: SizedBox(
-                  height: 68,
+                  height: 56,
                   child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 180),
                     switchInCurve: Curves.easeOut,
@@ -24239,7 +26436,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       key: ValueKey<int>(_tab),
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 7, vertical: 5),
+                          horizontal: 7, vertical: 4),
                       children: _stripTiles(),
                     ),
                   ),
@@ -24247,7 +26444,6 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ),
-          SizedBox(height: reserveNavSpace ? 96 : 6),
         ],
       ),
     );
@@ -24470,6 +26666,27 @@ class _EditorScreenState extends State<EditorScreen> {
               label: tool.name,
               selected: _fxPanel == 'keyframes',
               onTap: () => _toggleFxPanel('keyframes'),
+            ),
+          ] else if (tool.name == 'Nulls') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'nulls',
+              onTap: () => _toggleFxPanel('nulls'),
+            ),
+          ] else if (tool.name == 'Camera') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'camera',
+              onTap: () => _toggleFxPanel('camera'),
+            ),
+          ] else if (tool.name == 'Shapes') ...<Widget>[
+            _DockTile(
+              icon: tool.icon,
+              label: tool.name,
+              selected: _fxPanel == 'shapes',
+              onTap: () => _toggleFxPanel('shapes'),
             ),
           ] else if (tool.name == 'Cutout') ...<Widget>[
             _DockTile(
@@ -24854,13 +27071,21 @@ class _EditorScreenState extends State<EditorScreen> {
   /// rasterized to full-canvas PNGs by Dart (fonts live in
   /// Flutter) with their transform baked in; adjustment layers
   /// carry their grade LUT; masks ride as rasterized PNGs.
+  /// A layer with clipBelow set lends its raster alpha as a
+  /// mask to the layer below instead of drawing (the clip
+  /// pass at the end of this method).
   Future<List<PhotoCompositeLayer>> _photoSpecLayers(
     PhotoDoc doc,
     int w,
     int h,
   ) async {
     final List<PhotoCompositeLayer> spec = <PhotoCompositeLayer>[];
-    for (final PhotoLayer layer in doc.layers) {
+    // Doc index of each spec entry, parallel to [spec]: the
+    // clip pass below needs the entry a given stack layer
+    // produced (not every layer produces one).
+    final List<int> specDocIndex = <int>[];
+    for (int di = 0; di < doc.layers.length; di++) {
+      final PhotoLayer layer = doc.layers[di];
       if (!layer.visible) continue;
       String? maskPath;
       if (layer.hasMask) {
@@ -24883,6 +27108,7 @@ class _EditorScreenState extends State<EditorScreen> {
             flipH: layer.flipH,
             flipV: layer.flipV,
           ));
+          specDocIndex.add(di);
         case 'solid':
           spec.add(PhotoCompositeLayer(
             kind: 'solid',
@@ -24892,6 +27118,7 @@ class _EditorScreenState extends State<EditorScreen> {
             maskPath: maskPath,
             maskInverted: layer.maskInverted,
           ));
+          specDocIndex.add(di);
         case 'adjustment':
           final GradeSettings grade = layer.grade ?? const GradeSettings();
           if (grade.isNeutral) continue;
@@ -24900,8 +27127,10 @@ class _EditorScreenState extends State<EditorScreen> {
             lutCube: buildGradeLut(grade),
             lutSize: kGradeLutSize,
           ));
+          specDocIndex.add(di);
         case 'text':
         case 'shape':
+        case 'path':
           final String? png = await _rasterizeLayerPng(layer, w, h);
           if (png == null) continue;
           spec.add(PhotoCompositeLayer(
@@ -24912,17 +27141,227 @@ class _EditorScreenState extends State<EditorScreen> {
             maskPath: maskPath,
             maskInverted: layer.maskInverted,
           ));
+          specDocIndex.add(di);
       }
     }
-    return spec;
+    // Clipping masks (shapes pack, Sheroz's add): a visible
+    // text/shape/path layer with clipBelow set is not drawn
+    // itself — its rendered alpha becomes a mask on the
+    // layer directly below it in the stack, so the content
+    // below shows only inside the source's filled area (the
+    // POSTER effect: a photo inside the letters). The clip
+    // binds positionally — the flag lives on the source
+    // layer and means "the layer below me right now" — so
+    // reordering moves the clip to the new neighbour and
+    // deleting the source removes it; no stored layer
+    // reference exists that could dangle. Sources resolve
+    // bottom-up: a layer consumed as a clip source cannot
+    // itself be clipped or take a second clip in the same
+    // render. A source whose clip cannot apply (the layer
+    // below produced no drawable entry, or that entry is an
+    // adjustment, which takes no mask) simply draws as a
+    // normal layer.
+    final Set<int> consumedSpec = <int>{};
+    for (int di = 1; di < doc.layers.length; di++) {
+      final PhotoLayer source = doc.layers[di];
+      if (!source.clipBelow || !source.visible) continue;
+      if (source.type != 'text' &&
+          source.type != 'shape' &&
+          source.type != 'path') {
+        continue;
+      }
+      final int targetSpec = specDocIndex.indexOf(di - 1);
+      if (targetSpec < 0 || consumedSpec.contains(targetSpec)) {
+        continue;
+      }
+      if (spec[targetSpec].kind == 'adjustment') continue;
+      final String? sourcePng = await _rasterizeLayerPng(source, w, h);
+      if (sourcePng == null) continue;
+      final String? clipMask = await _rasterizeClipMaskPng(
+        targetMaskPath: spec[targetSpec].maskPath,
+        targetMaskInverted: spec[targetSpec].maskInverted,
+        sourcePngPath: sourcePng,
+        sourceOpacity: source.opacity,
+        w: w,
+        h: h,
+      );
+      if (clipMask == null) continue;
+      spec[targetSpec] = _specWithMask(spec[targetSpec], clipMask, false);
+      final int sourceSpec = specDocIndex.indexOf(di);
+      if (sourceSpec >= 0) consumedSpec.add(sourceSpec);
+    }
+    if (consumedSpec.isEmpty) return spec;
+    final List<PhotoCompositeLayer> kept = <PhotoCompositeLayer>[];
+    for (int i = 0; i < spec.length; i++) {
+      if (!consumedSpec.contains(i)) kept.add(spec[i]);
+    }
+    return kept;
   }
 
-  /// Rasterizes a text or shape layer to a full-canvas
-  /// transparent PNG at [w] x [h], transform baked in. Cached
-  /// in the temp dir by a signature of the layer + size.
+  /// A copy of a composite spec entry with a different
+  /// mask. PhotoCompositeLayer is immutable and has no
+  /// copyWith, so the clip pass rebuilds the entry field by
+  /// field.
+  PhotoCompositeLayer _specWithMask(
+    PhotoCompositeLayer spec,
+    String? maskPath,
+    bool maskInverted,
+  ) {
+    return PhotoCompositeLayer(
+      kind: spec.kind,
+      path: spec.path,
+      colorArgb: spec.colorArgb,
+      opacity: spec.opacity,
+      blendMode: spec.blendMode,
+      maskPath: maskPath,
+      maskInverted: maskInverted,
+      cx: spec.cx,
+      cy: spec.cy,
+      widthFrac: spec.widthFrac,
+      rotationDeg: spec.rotationDeg,
+      flipH: spec.flipH,
+      flipV: spec.flipV,
+      lutCube: spec.lutCube,
+      lutSize: spec.lutSize,
+    );
+  }
+
+  /// The mask for a clipping pair: the clip source's
+  /// rendered alpha, scaled by the source's opacity and
+  /// multiplied by the target layer's own brush mask when
+  /// it has one (its inversion baked in, so the result is
+  /// passed on with maskInverted = false). The compositor
+  /// reads a mask's ALPHA channel only, so with no brush
+  /// mask and full source opacity the source raster IS the
+  /// mask and is passed through untouched; otherwise the
+  /// product is baked into a cached white PNG whose alpha
+  /// is the reveal — the same convention as
+  /// _rasterizeMaskPng. The source raster carries the
+  /// source's full rendered alpha (fill + any stroke, with
+  /// its transform baked in by _rasterizeLayerPng); the
+  /// source's own brush mask and blend mode play no part
+  /// once it lends its shape. Returns null when a decode
+  /// fails or a size mismatches — the caller then leaves
+  /// the source drawn as a normal layer rather than
+  /// guessing.
+  Future<String?> _rasterizeClipMaskPng({
+    required String? targetMaskPath,
+    required bool targetMaskInverted,
+    required String sourcePngPath,
+    required double sourceOpacity,
+    required int w,
+    required int h,
+  }) async {
+    if (targetMaskPath == null && sourceOpacity >= 1.0) {
+      return sourcePngPath;
+    }
+    final String sig = 'clip|$targetMaskPath|$targetMaskInverted|'
+        '$sourcePngPath|$sourceOpacity|${w}x$h';
+    final Directory tmp = await getTemporaryDirectory();
+    final String path =
+        '${tmp.path}/vydra_clipmask_${sig.hashCode.abs()}.png';
+    if (await File(path).exists()) return path;
+    final ui.Image? sourceImage = await _decodePngFile(sourcePngPath);
+    if (sourceImage == null) return null;
+    final bool hasTarget = targetMaskPath != null;
+    ui.Image? targetImage;
+    if (hasTarget) {
+      targetImage = await _decodePngFile(targetMaskPath);
+      if (targetImage == null) {
+        sourceImage.dispose();
+        return null;
+      }
+    }
+    if (sourceImage.width != w ||
+        sourceImage.height != h ||
+        (targetImage != null &&
+            (targetImage.width != w || targetImage.height != h))) {
+      sourceImage.dispose();
+      targetImage?.dispose();
+      return null;
+    }
+    final ByteData? sourceData =
+        await sourceImage.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final ByteData? targetData = targetImage == null
+        ? null
+        : await targetImage.toByteData(
+            format: ui.ImageByteFormat.rawRgba);
+    sourceImage.dispose();
+    targetImage?.dispose();
+    if (sourceData == null || (hasTarget && targetData == null)) {
+      return null;
+    }
+    final Uint8List src = sourceData.buffer.asUint8List();
+    final Uint8List? tgt = targetData?.buffer.asUint8List();
+    final Uint8List out = Uint8List(w * h * 4);
+    final double op = sourceOpacity.clamp(0.0, 1.0).toDouble();
+    for (int i = 0; i < w * h; i++) {
+      final int o = i * 4;
+      double reveal = src[o + 3] / 255.0 * op;
+      if (tgt != null) {
+        double base = tgt[o + 3] / 255.0;
+        if (targetMaskInverted) base = 1.0 - base;
+        reveal *= base;
+      }
+      out[o] = 255;
+      out[o + 1] = 255;
+      out[o + 2] = 255;
+      out[o + 3] = (reveal * 255.0).round().clamp(0, 255).toInt();
+    }
+    final ui.Image combined = await _imageFromRgba(out, w, h);
+    final ByteData? png =
+        await combined.toByteData(format: ui.ImageByteFormat.png);
+    combined.dispose();
+    if (png == null) return null;
+    await File(path).writeAsBytes(png.buffer.asUint8List(), flush: true);
+    return path;
+  }
+
+  /// Decodes a PNG file to a ui.Image (null on failure),
+  /// through the Flutter image codec like _probeImageSize.
+  Future<ui.Image?> _decodePngFile(String path) async {
+    try {
+      final Uint8List bytes = await File(path).readAsBytes();
+      final ui.Codec codec = await ui.instantiateImageCodec(bytes);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      codec.dispose();
+      return frame.image;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Builds a ui.Image from raw RGBA bytes.
+  Future<ui.Image> _imageFromRgba(Uint8List bytes, int w, int h) {
+    final Completer<ui.Image> done = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      bytes,
+      w,
+      h,
+      ui.PixelFormat.rgba8888,
+      (ui.Image image) {
+        done.complete(image);
+      },
+    );
+    return done.future;
+  }
+
+  /// Rasterizes a text, shape or pen-path layer to a
+  /// full-canvas transparent PNG at [w] x [h], transform
+  /// baked in. Cached in the temp dir by a signature of the
+  /// layer + size. The signature must cover EVERY model
+  /// field the rasterizer reads — a stale PNG after an edit
+  /// would be a silent wrong output.
   Future<String?> _rasterizeLayerPng(PhotoLayer layer, int w, int h) async {
     final String sig = '${layer.id}|${layer.type}|${layer.text}|'
         '${layer.colorArgb}|${layer.bold}|${layer.shapeKind}|'
+        '${layer.fillGradStartArgb}|${layer.fillGradEndArgb}|'
+        '${layer.fillGradAngleDeg}|${layer.strokeArgb}|'
+        '${layer.strokeWidthFrac}|${layer.strokeGradStartArgb}|'
+        '${layer.strokeGradEndArgb}|${layer.strokeGradAngleDeg}|'
+        '${layer.dashLenFrac}|${layer.dashGapFrac}|'
+        '${layer.cornerRadiusFrac}|${layer.shapeSides}|'
+        '${layer.pathPoints}|${layer.pathHandles}|${layer.pathClosed}|'
         '${layer.sizeA}|${layer.sizeB}|${layer.cx}|${layer.cy}|'
         '${layer.rotationDeg}|${layer.flipH}|${layer.flipV}|${w}x$h';
     final Directory tmp = await getTemporaryDirectory();
@@ -24936,20 +27375,8 @@ class _EditorScreenState extends State<EditorScreen> {
     canvas.translate(cxPx, cyPx);
     canvas.rotate(layer.rotationDeg * math.pi / 180.0);
     canvas.scale(layer.flipH ? -1.0 : 1.0, layer.flipV ? -1.0 : 1.0);
-    if (layer.type == 'shape') {
-      final Paint paint = Paint()
-        ..color = Color(layer.colorArgb ?? 0xFFFFFFFF)
-        ..style = PaintingStyle.fill;
-      final Rect rect = Rect.fromCenter(
-        center: Offset.zero,
-        width: layer.sizeA * w,
-        height: layer.sizeB * h,
-      );
-      if (layer.shapeKind == 'ellipse') {
-        canvas.drawOval(rect, paint);
-      } else {
-        canvas.drawRect(rect, paint);
-      }
+    if (layer.type == 'shape' || layer.type == 'path') {
+      _drawShapeOrPathLayer(canvas, layer, w.toDouble(), h.toDouble());
     } else {
       final double fontSize = layer.sizeA * h;
       final TextPainter painter = TextPainter(
@@ -24978,6 +27405,333 @@ class _EditorScreenState extends State<EditorScreen> {
     if (data == null) return null;
     await File(path).writeAsBytes(data.buffer.asUint8List(), flush: true);
     return path;
+  }
+
+  /// Rasterizes one shape or pen-path layer into [canvas]
+  /// (already translated/rotated/flipped to the layer
+  /// centre, so geometry is built around the origin).
+  /// Fill first, then stroke. Documented behaviours:
+  /// - A 'line' with no stroke is drawn with the fill colour
+  ///   as a thin stroke (max(2px, 0.004*w)) so a bare line is
+  ///   still visible.
+  /// - An open pen path ignores its fill (stroke only);
+  ///   a closed pen path fills like a shape.
+  void _drawShapeOrPathLayer(
+    Canvas canvas,
+    PhotoLayer layer,
+    double w,
+    double h,
+  ) {
+    final Path? geometry = layer.type == 'path'
+        ? _penPath(layer, w, h)
+        : _shapeGeometryPath(layer, w, h);
+    if (geometry == null) return;
+    final bool isLine =
+        layer.type == 'shape' && layer.shapeKind == 'line';
+    final bool isClosedPath =
+        layer.type == 'path' && layer.pathClosed;
+    // Lines have no area to fill; open paths fill nothing.
+    final bool fillable =
+        !isLine && (layer.type == 'shape' || isClosedPath);
+    if (fillable) {
+      final Rect bounds = geometry.getBounds();
+      final Paint? gradPaint = _linearGradientPaint(
+        bounds,
+        layer.fillGradStartArgb,
+        layer.fillGradEndArgb,
+        layer.fillGradAngleDeg,
+      );
+      final Paint fillPaint = gradPaint ??
+          (Paint()..color = Color(layer.colorArgb ?? 0xFFFFFFFF));
+      fillPaint.style = PaintingStyle.fill;
+      canvas.drawPath(geometry, fillPaint);
+    }
+    final bool hasStroke = layer.strokeWidthFrac > 0 &&
+        (layer.strokeArgb != null ||
+            (layer.strokeGradStartArgb != null &&
+                layer.strokeGradEndArgb != null));
+    if (hasStroke) {
+      _drawStroke(
+        canvas,
+        geometry,
+        layer.strokeWidthFrac * w,
+        layer.strokeArgb,
+        layer.strokeGradStartArgb,
+        layer.strokeGradEndArgb,
+        layer.strokeGradAngleDeg,
+        layer.dashLenFrac * w,
+        layer.dashGapFrac * w,
+      );
+    } else if (isLine) {
+      // Bare line: no stroke set — draw it with the fill
+      // colour as a thin stroke so it is still visible.
+      final double thin = math.max(2.0, 0.004 * w);
+      canvas.drawPath(
+        geometry,
+        Paint()
+          ..color = Color(layer.colorArgb ?? 0xFFFFFFFF)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = thin
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+  }
+
+  /// Geometry Path for a shape layer, centred on the origin:
+  /// the shape occupies a sizeA*w x sizeB*h rect. An unknown
+  /// or missing kind falls back to 'rect' (the pre-pack
+  /// behaviour for shape layers).
+  Path _shapeGeometryPath(PhotoLayer layer, double w, double h) {
+    final double sw = layer.sizeA * w;
+    final double sh = layer.sizeB * h;
+    final double hw = sw / 2;
+    final double hh = sh / 2;
+    final Rect rect = Rect.fromCenter(
+      center: Offset.zero,
+      width: sw,
+      height: sh,
+    );
+    switch (layer.shapeKind) {
+      case 'ellipse':
+        return Path()..addOval(rect);
+      case 'rrect':
+        final double r = (layer.cornerRadiusFrac * w)
+            .clamp(0.0, math.min(sw, sh) / 2);
+        return Path()
+          ..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(r)));
+      case 'line':
+        final Path p = Path();
+        p.moveTo(-hw, 0);
+        p.lineTo(hw, 0);
+        return p;
+      case 'triangle':
+        final Path p = Path();
+        p.moveTo(0, -hh);
+        p.lineTo(hw, hh);
+        p.lineTo(-hw, hh);
+        p.close();
+        return p;
+      case 'star':
+        return _starPath(layer.shapeSides, hw, hh);
+      case 'polygon':
+        return _polygonPath(layer.shapeSides, hw, hh);
+      case 'rect':
+      default:
+        return Path()..addRect(rect);
+    }
+  }
+
+  /// Regular polygon: [sides] vertices on the ellipse of the
+  /// rect (half-width [hw], half-height [hh]), first vertex
+  /// at the top. Fewer than 3 sides clamps to a triangle.
+  Path _polygonPath(int sides, double hw, double hh) {
+    final int n = sides < 3 ? 3 : sides;
+    final Path p = Path();
+    for (int i = 0; i < n; i++) {
+      final double a = -math.pi / 2 + 2 * math.pi * i / n;
+      final Offset v = Offset(hw * math.cos(a), hh * math.sin(a));
+      if (i == 0) {
+        p.moveTo(v.dx, v.dy);
+      } else {
+        p.lineTo(v.dx, v.dy);
+      }
+    }
+    p.close();
+    return p;
+  }
+
+  /// Star: [points] outer vertices on the ellipse of the
+  /// rect, alternating with inner vertices at 0.5x the outer
+  /// radius, first point at the top. Fewer than 3 points
+  /// clamps to 3.
+  Path _starPath(int points, double hw, double hh) {
+    final int n = points < 3 ? 3 : points;
+    final Path p = Path();
+    for (int i = 0; i < n * 2; i++) {
+      final double a = -math.pi / 2 + math.pi * i / n;
+      final double r = i.isEven ? 1.0 : 0.5;
+      final Offset v =
+          Offset(hw * r * math.cos(a), hh * r * math.sin(a));
+      if (i == 0) {
+        p.moveTo(v.dx, v.dy);
+      } else {
+        p.lineTo(v.dx, v.dy);
+      }
+    }
+    p.close();
+    return p;
+  }
+
+  /// Path for a 'path' layer. Points are canvas fractions in
+  /// layer space; the canvas is already translated to the
+  /// layer centre, so point (x, y) maps to
+  /// ((x - cx)*w, (y - cy)*h). sizeA/sizeB do NOT apply to
+  /// paths. A segment from point i to i+1 is cubic when
+  /// either endpoint carries a non-zero handle, else
+  /// straight. Returns null for fewer than two points.
+  Path? _penPath(PhotoLayer layer, double w, double h) {
+    final List<double> pts = layer.pathPoints;
+    if (pts.length < 4) return null;
+    final int n = pts.length ~/ 2;
+    Offset at(int i) => Offset(
+          (pts[i * 2] - layer.cx) * w,
+          (pts[i * 2 + 1] - layer.cy) * h,
+        );
+    // Per-point handles: [inX, inY, outX, outY] offsets from
+    // the anchor in canvas fractions, four per point. A
+    // missing or zero-length handle pair means straight.
+    Offset handle(int i, bool out) {
+      final int base = i * 4 + (out ? 2 : 0);
+      if (base + 1 >= layer.pathHandles.length) return Offset.zero;
+      return Offset(
+        layer.pathHandles[base] * w,
+        layer.pathHandles[base + 1] * h,
+      );
+    }
+    bool curved(int from, int to) {
+      final Offset c1 = at(from) + handle(from, true);
+      final Offset c2 = at(to) + handle(to, false);
+      return c1 != at(from) || c2 != at(to);
+    }
+    final Path p = Path();
+    p.moveTo(at(0).dx, at(0).dy);
+    for (int i = 0; i + 1 < n; i++) {
+      if (curved(i, i + 1)) {
+        final Offset c1 = at(i) + handle(i, true);
+        final Offset c2 = at(i + 1) + handle(i + 1, false);
+        p.cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, at(i + 1).dx, at(i + 1).dy);
+      } else {
+        p.lineTo(at(i + 1).dx, at(i + 1).dy);
+      }
+    }
+    if (layer.pathClosed && n > 2) {
+      if (curved(n - 1, 0)) {
+        final Offset c1 = at(n - 1) + handle(n - 1, true);
+        final Offset c2 = at(0) + handle(0, false);
+        p.cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, at(0).dx, at(0).dy);
+      } else {
+        p.lineTo(at(0).dx, at(0).dy);
+      }
+      p.close();
+    }
+    return p;
+  }
+
+  /// A linear-gradient Paint spanning [bounds] at [angleDeg]
+  /// (0deg = left-to-right), or null when either colour is
+  /// missing. Used for fills and for solid (undashed)
+  /// gradient strokes.
+  Paint? _linearGradientPaint(
+    Rect bounds,
+    int? startArgb,
+    int? endArgb,
+    double angleDeg,
+  ) {
+    if (startArgb == null || endArgb == null) return null;
+    final double a = angleDeg * math.pi / 180.0;
+    final double dx = math.cos(a);
+    final double dy = math.sin(a);
+    // Project the bounds' half-extent onto the gradient axis
+    // so the gradient spans the full bounds at any angle.
+    final double half = (bounds.width / 2 * dx).abs() +
+        (bounds.height / 2 * dy).abs();
+    final Offset c = bounds.center;
+    return Paint()
+      ..shader = ui.Gradient.linear(
+        c - Offset(dx * half, dy * half),
+        c + Offset(dx * half, dy * half),
+        <Color>[Color(startArgb), Color(endArgb)],
+      );
+  }
+
+  /// Strokes [path] at [strokeWidth] with round caps/joins.
+  /// Dash: when [dashLen] or [dashGap] > 0 the path is walked
+  /// contour by contour (Path.computeMetrics) and cut into
+  /// dash/gap segments; dash length 0 + gap > 0 draws dots
+  /// (a filled circle of diameter = stroke width at each gap
+  /// step, centred on the path). Gradient stroke: dashed or
+  /// dotted strokes colour each segment/dot by interpolating
+  /// the two gradient colours ALONG THE PATH LENGTH, so the
+  /// Short's black-to-white fading dotted ring reproduces;
+  /// a solid (undashed) gradient stroke uses a bounds-linear
+  /// shader at [gradAngleDeg] instead.
+  void _drawStroke(
+    Canvas canvas,
+    Path path,
+    double strokeWidth,
+    int? strokeArgb,
+    int? gradStartArgb,
+    int? gradEndArgb,
+    double gradAngleDeg,
+    double dashLen,
+    double dashGap,
+  ) {
+    final bool grad = gradStartArgb != null && gradEndArgb != null;
+    final bool dashed = dashLen > 0 || dashGap > 0;
+    if (!dashed) {
+      final Paint paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      final Paint? gradPaint = grad
+          ? _linearGradientPaint(
+              path.getBounds(), gradStartArgb, gradEndArgb, gradAngleDeg)
+          : null;
+      if (gradPaint != null) {
+        paint.shader = gradPaint.shader;
+      } else {
+        paint.color = Color(strokeArgb ?? 0xFF000000);
+      }
+      canvas.drawPath(path, paint);
+      return;
+    }
+    final List<ui.PathMetric> metrics = path.computeMetrics().toList();
+    double total = 0.0;
+    for (final ui.PathMetric m in metrics) {
+      total += m.length;
+    }
+    double walked = 0.0; // distance along the whole path so far
+    for (final ui.PathMetric metric in metrics) {
+      final double len = metric.length;
+      double d = 0.0;
+      while (d < len) {
+        final double t = total > 0 ? (walked + d) / total : 0.0;
+        final Color c = grad
+            ? Color.lerp(
+                Color(gradStartArgb!), Color(gradEndArgb!), t)!
+            : Color(strokeArgb ?? 0xFF000000);
+        if (dashLen <= 0 && dashGap > 0) {
+          // Dotted: one filled circle per gap step.
+          final ui.Tangent? tan = metric.getTangentForOffset(d);
+          if (tan != null) {
+            canvas.drawCircle(
+              tan.position,
+              strokeWidth / 2,
+              Paint()
+                ..color = c
+                ..style = PaintingStyle.fill,
+            );
+          }
+          d += dashGap;
+        } else {
+          final double segEnd = math.min(d + dashLen, len);
+          final Path seg = metric.extractPath(d, segEnd);
+          canvas.drawPath(
+            seg,
+            Paint()
+              ..color = c
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = strokeWidth
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round,
+          );
+          d = segEnd + dashGap;
+        }
+      }
+      walked += len;
+    }
   }
 
   /// Rasterizes a layer's mask strokes to a canvas-sized PNG
@@ -25131,6 +27885,13 @@ class _EditorScreenState extends State<EditorScreen> {
         _photoPanel == 'mask' &&
         selected != null &&
         selected.type != 'adjustment';
+    // Pen tool: the panel owns the stage while a path layer
+    // is selected — taps place anchors, drags move anchors
+    // and curve handles. Checked before mask/transform, so
+    // pen gestures win while the panel is open.
+    final bool penMode = _photoPanel == 'pen' &&
+        selected != null &&
+        selected.type == 'path';
     final bool transformable = selected != null &&
         !selected.locked &&
         selected.visible &&
@@ -25217,7 +27978,29 @@ class _EditorScreenState extends State<EditorScreen> {
                         ),
                       ),
                     ),
-                  if (maskMode)
+                  if (penMode)
+                    Positioned.fill(
+                      child: CustomPaint(
+                        painter: _PenOverlayPainter(
+                          layer: selected!,
+                          selectedPoint: _penSelectedPoint,
+                        ),
+                      ),
+                    ),
+                  if (penMode)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapUp: (TapUpDetails details) =>
+                            _penTapUp(details, rect.size),
+                        onPanStart: (DragStartDetails details) =>
+                            _penPanStart(details, rect.size),
+                        onPanUpdate: (DragUpdateDetails details) =>
+                            _penPanUpdate(details, rect.size),
+                        onPanEnd: _penPanEnd,
+                      ),
+                    )
+                  else if (maskMode)
                     Positioned.fill(
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
@@ -25420,6 +28203,314 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_photoDragBase == null) return;
     _photoDragBase = null;
     _commitPhotoDoc();
+  }
+
+  // ---------------------------------------------------------------
+  // Pen tool (shapes pack): taps place anchors on the selected
+  // path layer, drags move anchors and curve handles. Screen
+  // positions convert to canvas fractions with the stage's own
+  // mapping — localPosition inside the canvas rect divided by
+  // the canvas pixel size — the same conversion the mask and
+  // crop gestures use, so a tap lands exactly where the user
+  // touched. Handles are stored as offsets from their anchor
+  // (see PhotoLayer.pathHandles); a stored zero handle has no
+  // grip to grab, so the stage shows it parked 36 px to the
+  // side and the first drag adopts that parked offset.
+  // ---------------------------------------------------------------
+
+  /// Opens the pen tool: a path layer already selected is
+  /// drawn on; otherwise a fresh empty path layer is inserted
+  /// (its insert already committed, so one Undo removes the
+  /// whole new layer) and the pen panel opens on it.
+  void _openPenTool() {
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    if (selected != null && selected.type == 'path') {
+      setState(() {
+        _penSessionFresh = false;
+        _penHistoryPushed = false;
+        final int n = selected.pathPoints.length ~/ 2;
+        _penSelectedPoint = n == 0 ? null : n - 1;
+        _penDragMode = null;
+        _penDragPoint = -1;
+        _photoPanel = 'pen';
+      });
+      return;
+    }
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    _insertPhotoLayer(PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: 'Path '
+          '${doc.layers.where((PhotoLayer l) => l.type == 'path').length + 1}',
+      type: 'path',
+      strokeArgb: 0xFFFFFFFF,
+      strokeWidthFrac: 0.01,
+    ));
+    setState(() {
+      _penSessionFresh = true;
+      _penHistoryPushed = false;
+      _penSelectedPoint = null;
+      _penDragMode = null;
+      _penDragPoint = -1;
+      _photoPanel = 'pen';
+    });
+  }
+
+  /// Exits pen mode (Done): mutations are already persisted
+  /// per edit, so this only drops the transient session state.
+  void _closePenTool() {
+    setState(() {
+      _clearPenSession();
+      _photoPanel = null;
+    });
+  }
+
+  void _clearPenSession() {
+    _penSelectedPoint = null;
+    _penDragMode = null;
+    _penDragPoint = -1;
+    _penSessionFresh = false;
+    _penHistoryPushed = false;
+  }
+
+  /// Applies one pen mutation to the live document and
+  /// persists it WITHOUT pushing history. The session pushes
+  /// ONE history entry — lazily, on its first mutation, for a
+  /// layer that already existed (a fresh layer's insert
+  /// already committed, and consecutive identical snapshots
+  /// collapse) — so one Undo removes the whole drawn path.
+  /// Drags pass persist: false and flush on release, like the
+  /// transform gestures, so a drag writes the store once.
+  void _penApply(PhotoLayer next, {bool persist = true}) {
+    if (_photoDoc == null) return;
+    if (!_penHistoryPushed && !_penSessionFresh) {
+      _penHistoryPushed = true;
+      _pushHistory();
+    }
+    setState(() {
+      _setPhotoLayer(next);
+    });
+    _schedulePhotoPreview();
+    if (persist) {
+      widget.project.photoDoc = _photoDoc;
+      widget.store.update(widget.project);
+    }
+  }
+
+  /// Mirrors the live document to the project + store without
+  /// pushing history (a drag's release; the session's one
+  /// entry was already pushed on its first mutation).
+  void _penFlush() {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    widget.project.photoDoc = doc;
+    widget.store.update(widget.project);
+  }
+
+  /// The handle list padded with zeros to four values per
+  /// point, so a handle can be written for any point even
+  /// when the layer was drawn before handles existed.
+  List<double> _penHandlesPadded(PhotoLayer layer, int points) {
+    final List<double> handles = List<double>.of(layer.pathHandles);
+    while (handles.length < points * 4) handles.add(0.0);
+    return handles;
+  }
+
+  /// Writes one handle (an offset from its anchor) for
+  /// [point]: false = in-handle, true = out-handle.
+  void _penSetHandle(PhotoLayer layer, int point, bool out, Offset offset) {
+    final int n = layer.pathPoints.length ~/ 2;
+    final List<double> handles = _penHandlesPadded(layer, n);
+    final int base = point * 4 + (out ? 2 : 0);
+    handles[base] = _r4(offset.dx);
+    handles[base + 1] = _r4(offset.dy);
+    _penApply(layer.copyWith(pathHandles: handles));
+  }
+
+  /// A handle grip's position in canvas fractions: the stored
+  /// offset from its anchor, or — when no handle is stored
+  /// yet — parked a fixed step to the side so there is
+  /// something to grab (see [_PenOverlayPainter]).
+  Offset _penHandleDisplay(
+      PhotoLayer layer, int point, bool out, Size canvasPx) {
+    final double ax = layer.pathPoints[point * 2];
+    final double ay = layer.pathPoints[point * 2 + 1];
+    final int base = point * 4 + (out ? 2 : 0);
+    double hx = 0.0;
+    double hy = 0.0;
+    if (base + 1 < layer.pathHandles.length) {
+      hx = layer.pathHandles[base];
+      hy = layer.pathHandles[base + 1];
+    }
+    if (hx == 0.0 && hy == 0.0) {
+      final double step = _penHandleParkPx / canvasPx.width;
+      hx = out ? step : -step;
+    }
+    return Offset(ax + hx, ay + hy);
+  }
+
+  bool _penHit(Offset targetFrac, Offset p, Size canvasPx) {
+    final double dx = targetFrac.dx * canvasPx.width - p.dx;
+    final double dy = targetFrac.dy * canvasPx.height - p.dy;
+    return dx * dx + dy * dy < _penHitRadiusPx * _penHitRadiusPx;
+  }
+
+  void _penTapUp(TapUpDetails details, Size canvasPx) {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (layer == null || layer.type != 'path' || canvasPx.width <= 0) return;
+    final Offset p = details.localPosition;
+    final int n = layer.pathPoints.length ~/ 2;
+    // A tap on an anchor selects it — no new point on top.
+    for (int i = 0; i < n; i++) {
+      if (_penHit(
+          Offset(layer.pathPoints[i * 2], layer.pathPoints[i * 2 + 1]),
+          p,
+          canvasPx)) {
+        setState(() {
+          _penSelectedPoint = i;
+        });
+        return;
+      }
+    }
+    // Otherwise the tap places a new anchor (zero handles:
+    // a straight segment until a handle is dragged out).
+    final double x =
+        (p.dx / canvasPx.width).clamp(0.0, 1.0).toDouble();
+    final double y =
+        (p.dy / canvasPx.height).clamp(0.0, 1.0).toDouble();
+    final List<double> pts = <double>[
+      ...layer.pathPoints,
+      _r4(x),
+      _r4(y),
+    ];
+    final List<double> handles = _penHandlesPadded(layer, n + 1);
+    setState(() {
+      _penSelectedPoint = n;
+    });
+    _penApply(layer.copyWith(pathPoints: pts, pathHandles: handles));
+  }
+
+  void _penPanStart(DragStartDetails details, Size canvasPx) {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (layer == null || layer.type != 'path' || canvasPx.width <= 0) return;
+    final Offset p = details.localPosition;
+    final int n = layer.pathPoints.length ~/ 2;
+    // The selected point's handle grips first: a drag
+    // starting on one reshapes the curve, not the anchor.
+    final int? sel = _penSelectedPoint;
+    if (sel != null && sel >= 0 && sel < n) {
+      for (final bool out in <bool>[true, false]) {
+        if (_penHit(_penHandleDisplay(layer, sel, out, canvasPx), p,
+            canvasPx)) {
+          _penDragMode = out ? 'out' : 'in';
+          _penDragPoint = sel;
+          // Adopt a parked (display-only) grip as the real
+          // handle, so the drag starts where the grip is
+          // drawn instead of jumping to the anchor.
+          final int base = sel * 4 + (out ? 2 : 0);
+          final double storedX = base + 1 < layer.pathHandles.length
+              ? layer.pathHandles[base]
+              : 0.0;
+          final double storedY = base + 1 < layer.pathHandles.length
+              ? layer.pathHandles[base + 1]
+              : 0.0;
+          if (storedX == 0.0 && storedY == 0.0) {
+            final Offset grip =
+                _penHandleDisplay(layer, sel, out, canvasPx);
+            _penSetHandle(
+              layer,
+              sel,
+              out,
+              Offset(
+                grip.dx - layer.pathPoints[sel * 2],
+                grip.dy - layer.pathPoints[sel * 2 + 1],
+              ),
+            );
+          }
+          return;
+        }
+      }
+    }
+    // Then any anchor (and select it).
+    for (int i = 0; i < n; i++) {
+      if (_penHit(
+          Offset(layer.pathPoints[i * 2], layer.pathPoints[i * 2 + 1]),
+          p,
+          canvasPx)) {
+        _penDragMode = 'anchor';
+        _penDragPoint = i;
+        setState(() {
+          _penSelectedPoint = i;
+        });
+        return;
+      }
+    }
+    _penDragMode = null;
+    _penDragPoint = -1;
+  }
+
+  void _penPanUpdate(DragUpdateDetails details, Size canvasPx) {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final String? mode = _penDragMode;
+    final int point = _penDragPoint;
+    if (layer == null || layer.type != 'path' || mode == null ||
+        point < 0 || canvasPx.width <= 0) return;
+    final double dx = details.delta.dx / canvasPx.width;
+    final double dy = details.delta.dy / canvasPx.height;
+    if (mode == 'anchor') {
+      final List<double> pts = List<double>.of(layer.pathPoints);
+      pts[point * 2] =
+          (pts[point * 2] + dx).clamp(0.0, 1.0).toDouble();
+      pts[point * 2 + 1] =
+          (pts[point * 2 + 1] + dy).clamp(0.0, 1.0).toDouble();
+      _penApply(layer.copyWith(pathPoints: pts), persist: false);
+    } else {
+      final bool out = mode == 'out';
+      final List<double> handles =
+          _penHandlesPadded(layer, layer.pathPoints.length ~/ 2);
+      final int base = point * 4 + (out ? 2 : 0);
+      final double ax = layer.pathPoints[point * 2];
+      final double ay = layer.pathPoints[point * 2 + 1];
+      // Handles are offsets from the anchor: move the grip's
+      // absolute position by the drag delta, re-derive the
+      // offset. The opposite handle is left alone (no
+      // mirroring — a smooth-point link is not in v1 scope).
+      final double absX = ax + handles[base] + dx;
+      final double absY = ay + handles[base + 1] + dy;
+      handles[base] = _r4((absX - ax).clamp(-1.0, 1.0));
+      handles[base + 1] = _r4((absY - ay).clamp(-1.0, 1.0));
+      _penApply(layer.copyWith(pathHandles: handles), persist: false);
+    }
+  }
+
+  void _penPanEnd(DragEndDetails details) {
+    if (_penDragMode == null) return;
+    _penDragMode = null;
+    _penDragPoint = -1;
+    _penFlush();
+  }
+
+  /// Removes the last anchor (and its handles) from the
+  /// selected path layer — the panel's Undo point.
+  void _penUndoLastPoint() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (layer == null || layer.type != 'path') return;
+    if (layer.pathPoints.length < 2) return;
+    final List<double> pts = List<double>.of(layer.pathPoints)
+      ..removeRange(layer.pathPoints.length - 2, layer.pathPoints.length);
+    final List<double> handles = List<double>.of(layer.pathHandles);
+    final int keep = (pts.length ~/ 2) * 4;
+    if (handles.length > keep) {
+      handles.removeRange(keep, handles.length);
+    }
+    final int remaining = pts.length ~/ 2;
+    final int? sel = _penSelectedPoint;
+    setState(() {
+      _penSelectedPoint = remaining == 0
+          ? null
+          : (sel == null ? null : math.min(sel, remaining - 1));
+    });
+    _penApply(layer.copyWith(pathPoints: pts, pathHandles: handles));
   }
 
   // ---------------------------------------------------------------
@@ -25801,6 +28892,118 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// The pen tool's panel (shapes pack): point count, the
+  /// honest one-line hint, Close/Reopen, Undo point, Done.
+  /// Same glass card + chip language as the mask panel; the
+  /// Done chip wears the gold primary treatment.
+  Widget _buildPenPanel() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (layer == null || layer.type != 'path') {
+      return _aiCardShell(
+        studio: true,
+        title: 'Pen',
+        icon: Icons.gesture,
+        children: const <Widget>[
+          Text(
+            'No path layer selected. Tap Pen to start a new '
+            'path, or pick a path layer in Layers first.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+    final int n = layer.pathPoints.length ~/ 2;
+    return _aiCardShell(
+      studio: true,
+      title: 'Pen — ${layer.name}',
+      icon: Icons.gesture,
+      children: <Widget>[
+        const Text(
+          'Tap to place points. Drag a point to move it.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          n == 0
+              ? 'No points yet — tap the photo to start the path.'
+              : '$n point${n == 1 ? '' : 's'}'
+                  '${layer.pathClosed ? ' · closed' : ' · open'}'
+                  ' · tap a point to select it, then drag its '
+                  'handles to bend the curve.',
+          style: const TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            _penChip(
+              layer.pathClosed ? 'Reopen path' : 'Close path',
+              // Closing needs 3+ points to draw the closing
+              // segment; reopening is always allowed.
+              n > 2 || layer.pathClosed ? () {
+                _penApply(layer.copyWith(pathClosed: !layer.pathClosed));
+              } : null,
+            ),
+            const SizedBox(width: 8),
+            _penChip(
+              'Undo point',
+              n > 0 ? _penUndoLastPoint : null,
+            ),
+            const SizedBox(width: 8),
+            _penChip(
+              'Done',
+              _closePenTool,
+              primary: true,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// One pen-panel action chip: the mask panel's pill, gold
+  /// filled when [primary], greyed and untappable when
+  /// [onTap] is null (e.g. Close needs 3+ points).
+  Widget _penChip(String label, VoidCallback? onTap,
+      {bool primary = false}) {
+    final bool enabled = onTap != null;
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: primary
+              ? VydraColors.accent
+              : VydraColors.surfaceFrosted,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: primary ? VydraColors.accent : VydraColors.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: primary
+                ? VydraColors.onAccent
+                : enabled
+                    ? VydraColors.textPrimary
+                    : VydraColors.textTertiary,
+          ),
+        ),
+      ),
+    );
+  }
+
   // ---------------------------------------------------------------
   // Photo strip + panels.
   // ---------------------------------------------------------------
@@ -25808,6 +29011,9 @@ class _EditorScreenState extends State<EditorScreen> {
   void _togglePhotoPanel(String panel) {
     HapticFeedback.selectionClick();
     setState(() {
+      // Leaving the pen tool drops its transient session
+      // state (mutations are already persisted per edit).
+      if (_photoPanel == 'pen') _clearPenSession();
       _photoPanel = _photoPanel == panel ? null : panel;
     });
   }
@@ -25837,6 +29043,12 @@ class _EditorScreenState extends State<EditorScreen> {
             icon: Icons.shape_line_outlined,
             label: 'Add Shape',
             onTap: _photoAddShapeLayer,
+          ),
+          _DockTile(
+            icon: Icons.gesture,
+            label: 'Pen',
+            selected: _photoPanel == 'pen',
+            onTap: _openPenTool,
           ),
           _DockTile(
             icon: Icons.format_color_fill,
@@ -25921,6 +29133,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildPhotoCanvasPanel();
       case 'double':
         return _buildDoubleExposurePanel();
+      case 'pen':
+        return _buildPenPanel();
       default:
         return const SizedBox.shrink();
     }
@@ -26022,6 +29236,16 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
             SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop('rrect'),
+              child: const Row(
+                children: <Widget>[
+                  Icon(Icons.rounded_corner, size: 20),
+                  SizedBox(width: 10),
+                  Text('Rounded rectangle'),
+                ],
+              ),
+            ),
+            SimpleDialogOption(
               onPressed: () => Navigator.of(context).pop('ellipse'),
               child: const Row(
                 children: <Widget>[
@@ -26031,20 +29255,314 @@ class _EditorScreenState extends State<EditorScreen> {
                 ],
               ),
             ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop('line'),
+              child: const Row(
+                children: <Widget>[
+                  Icon(Icons.remove, size: 20),
+                  SizedBox(width: 10),
+                  Text('Line'),
+                ],
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop('triangle'),
+              child: const Row(
+                children: <Widget>[
+                  Icon(Icons.change_history, size: 20),
+                  SizedBox(width: 10),
+                  Text('Triangle'),
+                ],
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop('star'),
+              child: const Row(
+                children: <Widget>[
+                  Icon(Icons.star_border, size: 20),
+                  SizedBox(width: 10),
+                  Text('Star'),
+                ],
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop('polygon'),
+              child: const Row(
+                children: <Widget>[
+                  Icon(Icons.hexagon_outlined, size: 20),
+                  SizedBox(width: 10),
+                  Text('Polygon'),
+                ],
+              ),
+            ),
           ],
         );
       },
     );
     if (kind == null) return;
+    String name = 'Rectangle';
+    int sides = 6;
+    double cornerRadius = 0.0;
+    double sizeA = 0.4;
+    double sizeB = 0.3;
+    switch (kind) {
+      case 'rrect':
+        name = 'Rounded rectangle';
+        cornerRadius = 0.08;
+        break;
+      case 'ellipse':
+        name = 'Ellipse';
+        break;
+      case 'line':
+        name = 'Line';
+        sizeB = 0.0;
+        break;
+      case 'triangle':
+        name = 'Triangle';
+        break;
+      case 'star':
+        name = 'Star';
+        sides = 5;
+        break;
+      case 'polygon':
+        name = 'Polygon';
+        break;
+      default:
+        break;
+    }
     _insertPhotoLayer(PhotoLayer(
       id: _newPhotoLayerId(),
-      name: kind == 'ellipse' ? 'Ellipse' : 'Rectangle',
+      name: name,
       type: 'shape',
       shapeKind: kind,
       colorArgb: 0xFFFFFFFF,
-      sizeA: 0.4,
-      sizeB: 0.3,
+      sizeA: sizeA,
+      sizeB: sizeB,
+      cornerRadiusFrac: cornerRadius,
+      shapeSides: sides,
     ));
+  }
+
+  /// Rebuilds [layer] field-for-field, with the fill and/or
+  /// stroke gradient colours cleared (and their angles reset).
+  /// Needed because copyWith cannot express "set this nullable
+  /// field to null" — a null argument there means "keep" — so
+  /// turning a gradient toggle off goes through here.
+  PhotoLayer _photoLayerWithoutGradients(
+    PhotoLayer layer, {
+    bool fill = false,
+    bool stroke = false,
+  }) {
+    return PhotoLayer(
+      id: layer.id,
+      name: layer.name,
+      type: layer.type,
+      visible: layer.visible,
+      locked: layer.locked,
+      opacity: layer.opacity,
+      blendMode: layer.blendMode,
+      cx: layer.cx,
+      cy: layer.cy,
+      rotationDeg: layer.rotationDeg,
+      flipH: layer.flipH,
+      flipV: layer.flipV,
+      sizeA: layer.sizeA,
+      sizeB: layer.sizeB,
+      sourcePath: layer.sourcePath,
+      text: layer.text,
+      colorArgb: layer.colorArgb,
+      bold: layer.bold,
+      shapeKind: layer.shapeKind,
+      fillGradStartArgb: fill ? null : layer.fillGradStartArgb,
+      fillGradEndArgb: fill ? null : layer.fillGradEndArgb,
+      fillGradAngleDeg: fill ? 0.0 : layer.fillGradAngleDeg,
+      strokeArgb: layer.strokeArgb,
+      strokeWidthFrac: layer.strokeWidthFrac,
+      strokeGradStartArgb: stroke ? null : layer.strokeGradStartArgb,
+      strokeGradEndArgb: stroke ? null : layer.strokeGradEndArgb,
+      strokeGradAngleDeg: stroke ? 0.0 : layer.strokeGradAngleDeg,
+      dashLenFrac: layer.dashLenFrac,
+      dashGapFrac: layer.dashGapFrac,
+      cornerRadiusFrac: layer.cornerRadiusFrac,
+      shapeSides: layer.shapeSides,
+      pathPoints: layer.pathPoints,
+      pathHandles: layer.pathHandles,
+      pathClosed: layer.pathClosed,
+      grade: layer.grade,
+      maskStrokes: layer.maskStrokes,
+      maskInverted: layer.maskInverted,
+      clipBelow: layer.clipBelow,
+    );
+  }
+
+  /// One stamped copy of [base], [step] steps out: size
+  /// scaled by [scale], rotation stepped by [rotStep] per
+  /// copy. Path layers scale their anchor points around the
+  /// layer centre (cx, cy) by the same factor — points are
+  /// absolute canvas fractions, p' = c + (p - c) * s — and
+  /// their curve handles (offsets from the anchor) scale by
+  /// s; shape layers scale through sizeA/sizeB, which the
+  /// rasterizer builds the geometry from.
+  PhotoLayer _stampedCopy(
+    PhotoLayer base,
+    int step,
+    double scale,
+    double rotStep,
+  ) {
+    List<double> points = base.pathPoints;
+    List<double> handles = base.pathHandles;
+    if (base.type == 'path') {
+      points = <double>[];
+      for (int i = 0; i + 1 < base.pathPoints.length; i += 2) {
+        points.add(
+            base.cx + (base.pathPoints[i] - base.cx) * scale);
+        points.add(
+            base.cy + (base.pathPoints[i + 1] - base.cy) * scale);
+      }
+      handles =
+          base.pathHandles.map((double h) => h * scale).toList();
+    }
+    return PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: '${base.name} ${step + 1}',
+      type: base.type,
+      visible: base.visible,
+      locked: false,
+      opacity: base.opacity,
+      blendMode: base.blendMode,
+      cx: base.cx,
+      cy: base.cy,
+      rotationDeg: base.rotationDeg + rotStep * step,
+      flipH: base.flipH,
+      flipV: base.flipV,
+      sizeA: base.sizeA * scale,
+      sizeB: base.sizeB * scale,
+      sourcePath: base.sourcePath,
+      text: base.text,
+      colorArgb: base.colorArgb,
+      bold: base.bold,
+      shapeKind: base.shapeKind,
+      fillGradStartArgb: base.fillGradStartArgb,
+      fillGradEndArgb: base.fillGradEndArgb,
+      fillGradAngleDeg: base.fillGradAngleDeg,
+      strokeArgb: base.strokeArgb,
+      strokeWidthFrac: base.strokeWidthFrac,
+      strokeGradStartArgb: base.strokeGradStartArgb,
+      strokeGradEndArgb: base.strokeGradEndArgb,
+      strokeGradAngleDeg: base.strokeGradAngleDeg,
+      dashLenFrac: base.dashLenFrac,
+      dashGapFrac: base.dashGapFrac,
+      cornerRadiusFrac: base.cornerRadiusFrac,
+      shapeSides: base.shapeSides,
+      pathPoints: points,
+      pathHandles: handles,
+      pathClosed: base.pathClosed,
+      grade: base.grade,
+      maskStrokes: base.maskStrokes,
+      maskInverted: base.maskInverted,
+      clipBelow: base.clipBelow,
+    );
+  }
+
+  /// Repeat-transform stamp (shapes pack): stamps N copies of
+  /// the selected shape/path layer, each one scaled by
+  /// (scale%)^i and rotated a further rotation° — the
+  /// Short's spiral vortex is 30 copies at 94% and 10°.
+  /// The whole stamp is ONE undo step: all N copies are
+  /// appended to the live document in a single setState and
+  /// then committed once, so _commitPhotoDoc pushes a single
+  /// pre-stamp undo point. Copies land as ordinary editable
+  /// layers (the last copy ends up selected).
+  Future<void> _photoRepeatStamp(PhotoLayer base) async {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    int copies = 30;
+    double scalePct = 94;
+    double rotationDeg = 10;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setDialogState) {
+            return AlertDialog(
+              title: const Text('Repeat stamp'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const Text(
+                    'Stamp copies of this layer, each one scaled '
+                    'and rotated a step further. 30 copies at 94% '
+                    'and 10° makes the spiral vortex.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _photoSliderRow(
+                    'Copies',
+                    copies.toDouble(),
+                    2,
+                    30,
+                    '$copies',
+                    (double v) {
+                      setDialogState(() {
+                        copies = v.round();
+                      });
+                    },
+                  ),
+                  _photoSliderRow(
+                    'Scale %',
+                    scalePct,
+                    50,
+                    150,
+                    '${scalePct.round()}%',
+                    (double v) {
+                      setDialogState(() {
+                        scalePct = v;
+                      });
+                    },
+                  ),
+                  _photoSliderRow(
+                    'Rotation °',
+                    rotationDeg,
+                    -180,
+                    180,
+                    '${rotationDeg.round()}°',
+                    (double v) {
+                      setDialogState(() {
+                        rotationDeg = v;
+                      });
+                    },
+                  ),
+                ],
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: const Text('Stamp'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (confirmed != true) return;
+    final List<PhotoLayer> layers = List<PhotoLayer>.of(doc.layers);
+    for (int i = 1; i <= copies; i++) {
+      final double s = math.pow(scalePct / 100, i).toDouble();
+      layers.add(_stampedCopy(base, i, s, rotationDeg));
+    }
+    setState(() {
+      _photoDoc = doc.copyWith(layers: layers);
+      _selectedLayerId = layers.last.id;
+    });
+    _commitPhotoDoc();
   }
 
   Future<void> _photoAddSolidLayer() async {
@@ -26373,7 +29891,24 @@ class _EditorScreenState extends State<EditorScreen> {
       case 'text':
         return 'Text';
       case 'shape':
-        return layer.shapeKind == 'ellipse' ? 'Ellipse' : 'Rectangle';
+        switch (layer.shapeKind) {
+          case 'rrect':
+            return 'Rounded rectangle';
+          case 'ellipse':
+            return 'Ellipse';
+          case 'line':
+            return 'Line';
+          case 'triangle':
+            return 'Triangle';
+          case 'star':
+            return 'Star';
+          case 'polygon':
+            return 'Polygon';
+          default:
+            return 'Rectangle';
+        }
+      case 'path':
+        return 'Path';
       case 'solid':
         return 'Solid';
       case 'adjustment':
@@ -26485,9 +30020,25 @@ class _EditorScreenState extends State<EditorScreen> {
           colorArgb: layer.colorArgb,
           bold: layer.bold,
           shapeKind: layer.shapeKind,
+          fillGradStartArgb: layer.fillGradStartArgb,
+          fillGradEndArgb: layer.fillGradEndArgb,
+          fillGradAngleDeg: layer.fillGradAngleDeg,
+          strokeArgb: layer.strokeArgb,
+          strokeWidthFrac: layer.strokeWidthFrac,
+          strokeGradStartArgb: layer.strokeGradStartArgb,
+          strokeGradEndArgb: layer.strokeGradEndArgb,
+          strokeGradAngleDeg: layer.strokeGradAngleDeg,
+          dashLenFrac: layer.dashLenFrac,
+          dashGapFrac: layer.dashGapFrac,
+          cornerRadiusFrac: layer.cornerRadiusFrac,
+          shapeSides: layer.shapeSides,
+          pathPoints: layer.pathPoints,
+          pathHandles: layer.pathHandles,
+          pathClosed: layer.pathClosed,
           grade: layer.grade,
           maskStrokes: layer.maskStrokes,
           maskInverted: layer.maskInverted,
+          clipBelow: layer.clipBelow,
         );
         final int index = _photoLayerIndex(layer.id);
         setState(() {
@@ -26699,9 +30250,432 @@ class _EditorScreenState extends State<EditorScreen> {
               color: VydraColors.textTertiary,
             ),
           ),
+          if (layer.type == 'text' ||
+              layer.type == 'shape' ||
+              layer.type == 'path')
+            ..._clipBelowControls(layer),
+          if (layer.type == 'shape' || layer.type == 'path')
+            ..._shapeControls(layer),
         ],
       ],
     );
+  }
+
+  /// Clipping-mask toggle for a text/shape/path layer
+  /// (shapes pack add-on, Sheroz's pick): when on, this
+  /// layer is not drawn itself — its rendered alpha becomes
+  /// a mask on the layer directly below it, so the content
+  /// below shows only inside this layer's filled area (the
+  /// POSTER effect: a photo inside the letters). The flag
+  /// lives on this layer and binds positionally, so it
+  /// follows reorders and dies with the layer — nothing
+  /// about the layer below is stored or changed, which is
+  /// why toggling off restores it exactly. Toggling is one
+  /// commit = one undo step. The bottom layer has nothing
+  /// below it to clip, so it gets the explanation instead
+  /// of a switch.
+  List<Widget> _clipBelowControls(PhotoLayer layer) {
+    final int index = _photoLayerIndex(layer.id);
+    if (index <= 0) {
+      return const <Widget>[
+        SizedBox(height: 6),
+        Text(
+          'Clipping mask: this is the bottom layer — move it '
+          'above another layer and it can clip the layer '
+          'below to its shape.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+      ];
+    }
+    return <Widget>[
+      const SizedBox(height: 6),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Clip layer below to this',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          Switch(
+            value: layer.clipBelow,
+            onChanged: (bool v) {
+              setState(() {
+                _setPhotoLayer(layer.copyWith(clipBelow: v));
+              });
+              _commitPhotoDoc();
+            },
+          ),
+        ],
+      ),
+      const Text(
+        'The layer below shows only inside this layer\'s '
+        'filled area; this layer itself is hidden and lends '
+        'its shape (its opacity scales the mask).',
+        style: TextStyle(
+          fontSize: 12,
+          color: VydraColors.textTertiary,
+        ),
+      ),
+    ];
+  }
+
+  /// Shape/path inspector (shapes pack): fill + stroke
+  /// colours and gradients, dash, corner radius, sides, the
+  /// pen edit button for path layers, and the repeat stamp.
+  /// Sliders mutate live and commit on release, like the
+  /// opacity row above; colour picks and switches commit at
+  /// once. Turning a gradient toggle off clears BOTH of its
+  /// colours (via _photoLayerWithoutGradients), so the layer
+  /// falls back to its flat fill / flat stroke. Vector
+  /// geometry stays sharp at full-res export — shapes are
+  /// rasterized at export resolution, not pre-rendered.
+  List<Widget> _shapeControls(PhotoLayer layer) {
+    final bool fillGradOn = layer.fillGradStartArgb != null &&
+        layer.fillGradEndArgb != null;
+    final bool strokeGradOn = layer.strokeGradStartArgb != null &&
+        layer.strokeGradEndArgb != null;
+
+    Widget colorRow(
+      String label,
+      int current,
+      Future<void> Function() pick,
+    ) {
+      return Row(
+        children: <Widget>[
+          SizedBox(
+            width: 92,
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          GestureDetector(
+            onTap: pick,
+            child: Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: Color(current),
+                shape: BoxShape.circle,
+                border: Border.all(color: VydraColors.border),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    Future<void> pickColor(
+      String title,
+      int initial,
+      Future<void> Function(int color) apply,
+    ) async {
+      final int? color = await _photoColorDialog(
+        title: title,
+        initial: initial,
+      );
+      if (color == null) return;
+      await apply(color);
+    }
+
+    void commit(PhotoLayer next) {
+      setState(() {
+        _setPhotoLayer(next);
+      });
+      _commitPhotoDoc();
+    }
+
+    return <Widget>[
+      const SizedBox(height: 10),
+      Text(
+        layer.type == 'path' ? 'Path' : 'Shape',
+        style: const TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: VydraColors.textSecondary,
+        ),
+      ),
+      const SizedBox(height: 6),
+      colorRow(
+        'Fill',
+        layer.colorArgb ?? 0xFFFFFFFF,
+        () => pickColor(
+          'Fill colour',
+          layer.colorArgb ?? 0xFFFFFFFF,
+          (int color) async => commit(layer.copyWith(colorArgb: color)),
+        ),
+      ),
+      const SizedBox(height: 6),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Fill gradient',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          Switch(
+            value: fillGradOn,
+            onChanged: (bool v) {
+              if (v) {
+                commit(layer.copyWith(
+                  fillGradStartArgb: layer.colorArgb ?? 0xFFFFFFFF,
+                  fillGradEndArgb: 0xFF000000,
+                ));
+              } else {
+                commit(_photoLayerWithoutGradients(layer, fill: true));
+              }
+            },
+          ),
+        ],
+      ),
+      if (fillGradOn) ...<Widget>[
+        const SizedBox(height: 6),
+        colorRow(
+          'Gradient start',
+          layer.fillGradStartArgb ?? 0xFFFFFFFF,
+          () => pickColor(
+            'Gradient start',
+            layer.fillGradStartArgb ?? 0xFFFFFFFF,
+            (int color) async =>
+                commit(layer.copyWith(fillGradStartArgb: color)),
+          ),
+        ),
+        const SizedBox(height: 6),
+        colorRow(
+          'Gradient end',
+          layer.fillGradEndArgb ?? 0xFF000000,
+          () => pickColor(
+            'Gradient end',
+            layer.fillGradEndArgb ?? 0xFF000000,
+            (int color) async =>
+                commit(layer.copyWith(fillGradEndArgb: color)),
+          ),
+        ),
+        _photoSliderRow(
+          'Gradient angle',
+          layer.fillGradAngleDeg,
+          0,
+          360,
+          '${layer.fillGradAngleDeg.round()}°',
+          (double v) {
+            setState(() {
+              _setPhotoLayer(layer.copyWith(fillGradAngleDeg: v));
+            });
+            _schedulePhotoPreview();
+          },
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+      ],
+      const SizedBox(height: 6),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: colorRow(
+              'Stroke',
+              layer.strokeArgb ?? 0x00000000,
+              () => pickColor(
+                'Stroke colour',
+                layer.strokeArgb ?? 0xFFFFFFFF,
+                (int color) async => commit(layer.copyWith(
+                  strokeArgb: color,
+                  strokeWidthFrac: layer.strokeWidthFrac == 0
+                      ? 0.01
+                      : layer.strokeWidthFrac,
+                )),
+              ),
+            ),
+          ),
+          if (layer.strokeArgb == null)
+            const Text(
+              'None',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+        ],
+      ),
+      _photoSliderRow(
+        'Stroke width',
+        layer.strokeWidthFrac * 100,
+        0,
+        10,
+        '${(layer.strokeWidthFrac * 100).round()}%',
+        (double v) {
+          setState(() {
+            _setPhotoLayer(layer.copyWith(strokeWidthFrac: v / 100));
+          });
+          _schedulePhotoPreview();
+        },
+        onChangeEnd: (_) => _commitPhotoDoc(),
+      ),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Stroke gradient',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          Switch(
+            value: strokeGradOn,
+            onChanged: (bool v) {
+              if (v) {
+                commit(layer.copyWith(
+                  strokeGradStartArgb: layer.strokeArgb ?? 0xFFFFFFFF,
+                  strokeGradEndArgb: 0xFF000000,
+                ));
+              } else {
+                commit(_photoLayerWithoutGradients(layer, stroke: true));
+              }
+            },
+          ),
+        ],
+      ),
+      if (strokeGradOn) ...<Widget>[
+        const SizedBox(height: 6),
+        colorRow(
+          'Gradient start',
+          layer.strokeGradStartArgb ?? 0xFFFFFFFF,
+          () => pickColor(
+            'Gradient start',
+            layer.strokeGradStartArgb ?? 0xFFFFFFFF,
+            (int color) async =>
+                commit(layer.copyWith(strokeGradStartArgb: color)),
+          ),
+        ),
+        const SizedBox(height: 6),
+        colorRow(
+          'Gradient end',
+          layer.strokeGradEndArgb ?? 0xFF000000,
+          () => pickColor(
+            'Gradient end',
+            layer.strokeGradEndArgb ?? 0xFF000000,
+            (int color) async =>
+                commit(layer.copyWith(strokeGradEndArgb: color)),
+          ),
+        ),
+        _photoSliderRow(
+          'Gradient angle',
+          layer.strokeGradAngleDeg,
+          0,
+          360,
+          '${layer.strokeGradAngleDeg.round()}°',
+          (double v) {
+            setState(() {
+              _setPhotoLayer(layer.copyWith(strokeGradAngleDeg: v));
+            });
+            _schedulePhotoPreview();
+          },
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+      ],
+      _photoSliderRow(
+        'Dash length',
+        layer.dashLenFrac * 100,
+        0,
+        10,
+        '${(layer.dashLenFrac * 100).round()}%',
+        (double v) {
+          setState(() {
+            _setPhotoLayer(layer.copyWith(dashLenFrac: v / 100));
+          });
+          _schedulePhotoPreview();
+        },
+        onChangeEnd: (_) => _commitPhotoDoc(),
+      ),
+      _photoSliderRow(
+        'Dash gap',
+        layer.dashGapFrac * 100,
+        0,
+        10,
+        '${(layer.dashGapFrac * 100).round()}%',
+        (double v) {
+          setState(() {
+            _setPhotoLayer(layer.copyWith(dashGapFrac: v / 100));
+          });
+          _schedulePhotoPreview();
+        },
+        onChangeEnd: (_) => _commitPhotoDoc(),
+      ),
+      const Text(
+        'Dash 0 + gap = dotted stroke',
+        style: TextStyle(
+          fontSize: 12,
+          color: VydraColors.textTertiary,
+        ),
+      ),
+      if (layer.type == 'shape' && layer.shapeKind == 'rrect')
+        _photoSliderRow(
+          'Corner radius',
+          layer.cornerRadiusFrac * 100,
+          0,
+          25,
+          '${(layer.cornerRadiusFrac * 100).round()}%',
+          (double v) {
+            setState(() {
+              _setPhotoLayer(layer.copyWith(cornerRadiusFrac: v / 100));
+            });
+            _schedulePhotoPreview();
+          },
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+      if (layer.type == 'shape' &&
+          (layer.shapeKind == 'polygon' || layer.shapeKind == 'star'))
+        _photoSliderRow(
+          'Sides',
+          layer.shapeSides.toDouble(),
+          3,
+          12,
+          '${layer.shapeSides}',
+          (double v) {
+            setState(() {
+              _setPhotoLayer(layer.copyWith(shapeSides: v.round()));
+            });
+            _schedulePhotoPreview();
+          },
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+      const SizedBox(height: 8),
+      Row(
+        children: <Widget>[
+          if (layer.type == 'path') ...<Widget>[
+            Expanded(
+              child: GlassButton.icon(
+                onPressed: _openPenTool,
+                icon: const Icon(Icons.gesture, size: 16),
+                label: const Text('Edit path'),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            child: GlassButton.icon(
+              onPressed: () => _photoRepeatStamp(layer),
+              icon: const Icon(Icons.repeat, size: 16),
+              label: const Text('Repeat stamp'),
+            ),
+          ),
+        ],
+      ),
+    ];
   }
 
   /// The 12 LUT-backed grade sliders of an adjustment layer —
@@ -28944,16 +32918,18 @@ class _EditorScreenState extends State<EditorScreen> {
                   alignment: Alignment(
                     ((_trackedCentre(
                               item.trackId,
-                              item.kf.value(
-                                    'x',
-                                    editMs - item.startMs,
-                                  ) ??
-                                  item.x,
-                              item.kf.value(
-                                    'y',
-                                    editMs - item.startMs,
-                                  ) ??
-                                  item.y,
+                              _textParentedFrame(
+                                item,
+                                editMs,
+                                constraints.maxWidth /
+                                    constraints.maxHeight,
+                              )['x']!,
+                              _textParentedFrame(
+                                item,
+                                editMs,
+                                constraints.maxWidth /
+                                    constraints.maxHeight,
+                              )['y']!,
                               editMs,
                             ).x +
                             evaluateAnim(
@@ -28966,16 +32942,18 @@ class _EditorScreenState extends State<EditorScreen> {
                         1),
                     ((_trackedCentre(
                               item.trackId,
-                              item.kf.value(
-                                    'x',
-                                    editMs - item.startMs,
-                                  ) ??
-                                  item.x,
-                              item.kf.value(
-                                    'y',
-                                    editMs - item.startMs,
-                                  ) ??
-                                  item.y,
+                              _textParentedFrame(
+                                item,
+                                editMs,
+                                constraints.maxWidth /
+                                    constraints.maxHeight,
+                              )['x']!,
+                              _textParentedFrame(
+                                item,
+                                editMs,
+                                constraints.maxWidth /
+                                    constraints.maxHeight,
+                              )['y']!,
                               editMs,
                             ).y +
                             evaluateAnim(
@@ -29008,11 +32986,12 @@ class _EditorScreenState extends State<EditorScreen> {
                                 item.startMs,
                                 item.endMs,
                               ).rotationDegAdd +
-                              (item.kf.value(
-                                    'rot',
-                                    editMs - item.startMs,
-                                  ) ??
-                                  0.0)) *
+                              _textParentedFrame(
+                                item,
+                                editMs,
+                                constraints.maxWidth /
+                                    constraints.maxHeight,
+                              )['rot']!) *
                           0.017453292519943295,
                       child: Transform.scale(
                         scale: evaluateAnim(
@@ -29021,11 +33000,12 @@ class _EditorScreenState extends State<EditorScreen> {
                           item.startMs,
                           item.endMs,
                         ).scaleMul *
-                            (item.kf.value(
-                                  'scale',
-                                  editMs - item.startMs,
-                                ) ??
-                                1.0),
+                            _textParentedFrame(
+                              item,
+                              editMs,
+                              constraints.maxWidth /
+                                  constraints.maxHeight,
+                            )['scale']!,
                         child: GestureDetector(
                     onTap: () {
                       setState(() {
@@ -29056,14 +33036,38 @@ class _EditorScreenState extends State<EditorScreen> {
                       final double curY =
                           item.kf.value('y', localMs) ??
                               item.y;
-                      final double nx = (curX +
-                              details.delta.dx /
-                                  constraints.maxWidth)
+                      // A parented text is dragged in
+                      // display space: the delta converts
+                      // back into the text's own space
+                      // before it is written.
+                      double ddx =
+                          details.delta.dx / constraints.maxWidth;
+                      double ddy =
+                          details.delta.dy / constraints.maxHeight;
+                      final _ParentXform? dragParent =
+                          _parentXformFor(
+                        nullId: item.nullId,
+                        depth: item.depth,
+                        editMs: editMs,
+                        aspect: constraints.maxWidth /
+                            constraints.maxHeight,
+                      );
+                      if (dragParent != null) {
+                        final ({double dx, double dy}) conv =
+                            _xformParentDelta(
+                          ddx,
+                          ddy,
+                          dragParent,
+                          constraints.maxWidth /
+                              constraints.maxHeight,
+                        );
+                        ddx = conv.dx;
+                        ddy = conv.dy;
+                      }
+                      final double nx = (curX + ddx)
                           .clamp(0.0, 1.0)
                           .toDouble();
-                      final double ny = (curY +
-                              details.delta.dy /
-                                  constraints.maxHeight)
+                      final double ny = (curY + ddy)
                           .clamp(0.0, 1.0)
                           .toDouble();
                       if (item.kf.value('x', localMs) !=
@@ -29181,10 +33185,37 @@ class _EditorScreenState extends State<EditorScreen> {
     for (int i = 0; i < _clips.length; i++) {
       final int span = _clips[i].editDurationMs;
       if (editMs >= cursor && editMs < cursor + span) {
-        if (_clips[i].kf.isEmpty) return null;
+        // The Camera round: the camera composes over the
+        // clip's own move, weighted by the clip's depth — so
+        // the base picture DOES follow the camera live in
+        // this (non-split) preview, exactly as the export's
+        // baked track will move it.
+        final double aspect = _controller == null
+            ? 16 / 9
+            : _safeAspectRatio(_controller!);
+        final _ParentXform? parent = _parentXformFor(
+          nullId: null,
+          depth: _clips[i].depth,
+          editMs: editMs,
+          aspect: aspect,
+        );
+        if (parent == null) {
+          if (_clips[i].kf.isEmpty) return null;
+          return (
+            index: i,
+            frame: _clips[i].kf.frameAt(editMs - cursor),
+          );
+        }
+        final Map<String, double> full = <String, double>{
+          'x': 0.5,
+          'y': 0.5,
+          'scale': 1.0,
+          'rot': 0.0,
+          ..._clips[i].kf.frameAt(editMs - cursor),
+        };
         return (
           index: i,
-          frame: _clips[i].kf.frameAt(editMs - cursor),
+          frame: _xformApplyParent(full, parent, aspect),
         );
       }
       cursor += span;
@@ -29441,8 +33472,46 @@ class _EditorScreenState extends State<EditorScreen> {
                             (hasGeom ? activeEntry!.rotationDeg : 0.0);
                         final double effOpacity = kfv['opacity'] ??
                             (hasGeom ? activeEntry!.opacity : 1.0);
+                        // The Nulls round: a linked entry is
+                        // DISPLAYED through its parent — the
+                        // composition applied to the evaluated
+                        // frame; the drag below inverts it, so
+                        // the user drags what they see while the
+                        // stored values stay the child's own.
+                        final double stageAspect =
+                            constraints.maxWidth / constraints.maxHeight;
+                        final _ParentXform? insetParent =
+                            activeEntry == null
+                                ? null
+                                : _parentXformFor(
+                                    nullId: activeEntry.nullId,
+                                    depth: activeEntry.depth,
+                                    editMs: editMsInsets,
+                                    aspect: stageAspect,
+                                  );
+                        double dCx = effCx;
+                        double dCy = effCy;
+                        double dScale = effScale;
+                        double dRot = effRot;
+                        if (insetParent != null) {
+                          final Map<String, double> composed =
+                              _xformApplyParent(
+                            <String, double>{
+                              'x': effCx,
+                              'y': effCy,
+                              'scale': effScale,
+                              'rot': effRot,
+                            },
+                            insetParent,
+                            stageAspect,
+                          );
+                          dCx = composed['x']!;
+                          dCy = composed['y']!;
+                          dScale = composed['scale']!;
+                          dRot = composed['rot']!;
+                        }
                         final double insetW =
-                            effScale * constraints.maxWidth;
+                            dScale * constraints.maxWidth;
                         final double insetH =
                             insetW / _safeAspectRatio(overlay);
                         final Widget insetBody = Container(
@@ -29485,22 +33554,44 @@ class _EditorScreenState extends State<EditorScreen> {
                                       57.29577951308232;
                               _lastPinchScale = d.scale;
                               _lastPinchRot = d.rotation;
-                              final double ncx = (effCx +
+                              // The gesture works in DISPLAY
+                              // space (what the user sees); the
+                              // values written are the child's
+                              // own, inverted through the parent
+                              // when one is active.
+                              double ncx = (dCx +
                                       d.focalPointDelta.dx /
                                           constraints.maxWidth)
                                   .clamp(0.0, 1.0)
                                   .toDouble();
-                              final double ncy = (effCy +
+                              double ncy = (dCy +
                                       d.focalPointDelta.dy /
                                           constraints.maxHeight)
                                   .clamp(0.0, 1.0)
                                   .toDouble();
-                              final double nScale = (effScale * factor)
+                              double nScale = (dScale * factor)
                                   .clamp(0.05, 1.0)
                                   .toDouble();
-                              final double nRot = (effRot + dRotDeg)
+                              double nRot = (dRot + dRotDeg)
                                   .clamp(-180.0, 180.0)
                                   .toDouble();
+                              if (insetParent != null) {
+                                final Map<String, double> inv =
+                                    _xformInvertParent(
+                                  <String, double>{
+                                    'x': ncx,
+                                    'y': ncy,
+                                    'scale': nScale,
+                                    'rot': nRot,
+                                  },
+                                  insetParent,
+                                  stageAspect,
+                                );
+                                ncx = inv['x']!;
+                                ncy = inv['y']!;
+                                nScale = inv['scale']!;
+                                nRot = inv['rot']!;
+                              }
                               final int localMs =
                                   editMsInsets - entry.startOffsetMs;
                               if (entry.kf.isNotEmpty || _kfArmed) {
@@ -29552,18 +33643,19 @@ class _EditorScreenState extends State<EditorScreen> {
                         final Widget insetVisual = Opacity(
                           opacity: effOpacity.clamp(0.0, 1.0).toDouble(),
                           child: Transform.rotate(
-                            angle: effRot * 0.017453292519943295,
+                            angle: dRot * 0.017453292519943295,
                             child: insetBody,
                           ),
                         );
                         insets.add(
                           hasGeom ||
                                   kfv.containsKey('x') ||
-                                  kfv.containsKey('y')
+                                  kfv.containsKey('y') ||
+                                  insetParent != null
                               ? Positioned(
-                                  left: effCx * constraints.maxWidth -
+                                  left: dCx * constraints.maxWidth -
                                       insetW / 2,
-                                  top: effCy * constraints.maxHeight -
+                                  top: dCy * constraints.maxHeight -
                                       insetH / 2,
                                   width: insetW,
                                   child: draggableInset(insetVisual),
@@ -29637,19 +33729,60 @@ class _EditorScreenState extends State<EditorScreen> {
                                         editMs - item.startMs;
                                     final Map<String, double> kfv =
                                         item.kf.frameAt(localMs);
+                                    // The Nulls round: the
+                                    // parent composition applies
+                                    // to the keyframe-evaluated
+                                    // frame BEFORE the tracked
+                                    // point and the animation
+                                    // offsets — the export's
+                                    // order (the native pass adds
+                                    // track and anim over the
+                                    // baked keyframes).
+                                    final double imgAspect =
+                                        box.maxWidth / box.maxHeight;
+                                    final _ParentXform? imgParent =
+                                        _parentXformFor(
+                                      nullId: item.nullId,
+                                      depth: item.depth,
+                                      editMs: editMs,
+                                      aspect: imgAspect,
+                                    );
+                                    double rawX = kfv['x'] ?? item.x;
+                                    double rawY = kfv['y'] ?? item.y;
+                                    double rawScale =
+                                        kfv['scale'] ?? item.scale;
+                                    double rawRot =
+                                        kfv['rot'] ?? item.rotationDeg;
+                                    if (imgParent != null) {
+                                      final Map<String, double>
+                                          composed =
+                                          _xformApplyParent(
+                                        <String, double>{
+                                          'x': rawX,
+                                          'y': rawY,
+                                          'scale': rawScale,
+                                          'rot': rawRot,
+                                        },
+                                        imgParent,
+                                        imgAspect,
+                                      );
+                                      rawX = composed['x']!;
+                                      rawY = composed['y']!;
+                                      rawScale = composed['scale']!;
+                                      rawRot = composed['rot']!;
+                                    }
                                     final ({double x, double y}) centre =
                                         _trackedCentre(
                                       item.trackId,
-                                      kfv['x'] ?? item.x,
-                                      kfv['y'] ?? item.y,
+                                      rawX,
+                                      rawY,
                                       editMs,
                                     );
                                     final double cx = centre.x + af.dx;
                                     final double cy = centre.y + af.dy;
-                                    final double w =
-                                        (kfv['scale'] ?? item.scale) *
-                                            af.scaleMul *
-                                            box.maxWidth;
+                                    final double w = rawScale *
+                                        af.scaleMul *
+                                        box.maxWidth;
                                     return Align(
                                       alignment: Alignment(
                                         cx * 2 - 1,
@@ -29672,6 +33805,29 @@ class _EditorScreenState extends State<EditorScreen> {
                                         onPanUpdate: (
                                           DragUpdateDetails details,
                                         ) {
+                                          // A parented image is
+                                          // dragged in display
+                                          // space: the delta is
+                                          // converted back into
+                                          // the child's own space
+                                          // before it is written.
+                                          double ddx =
+                                              details.delta.dx /
+                                                  box.maxWidth;
+                                          double ddy =
+                                              details.delta.dy /
+                                                  box.maxHeight;
+                                          if (imgParent != null) {
+                                            final ({double dx, double dy})
+                                                conv = _xformParentDelta(
+                                              ddx,
+                                              ddy,
+                                              imgParent,
+                                              imgAspect,
+                                            );
+                                            ddx = conv.dx;
+                                            ddy = conv.dy;
+                                          }
                                           if (kfv.containsKey('x') ||
                                               kfv.containsKey('y') ||
                                               _kfArmed) {
@@ -29686,13 +33842,11 @@ class _EditorScreenState extends State<EditorScreen> {
                                               item,
                                               localMs,
                                               ((kfv['x'] ?? item.x) +
-                                                      details.delta.dx /
-                                                          box.maxWidth)
+                                                      ddx)
                                                   .clamp(0.0, 1.0)
                                                   .toDouble(),
                                               ((kfv['y'] ?? item.y) +
-                                                      details.delta.dy /
-                                                          box.maxHeight)
+                                                      ddy)
                                                   .clamp(0.0, 1.0)
                                                   .toDouble(),
                                             );
@@ -29701,14 +33855,10 @@ class _EditorScreenState extends State<EditorScreen> {
                                               item.id,
                                               (ImageOverlay o) =>
                                                   o.copyWith(
-                                                x: (o.x +
-                                                        details.delta.dx /
-                                                            box.maxWidth)
+                                                x: (o.x + ddx)
                                                     .clamp(0.0, 1.0)
                                                     .toDouble(),
-                                                y: (o.y +
-                                                        details.delta.dy /
-                                                            box.maxHeight)
+                                                y: (o.y + ddy)
                                                     .clamp(0.0, 1.0)
                                                     .toDouble(),
                                               ),
@@ -29727,8 +33877,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                               .clamp(0.0, 1.0)
                                               .toDouble(),
                                           child: Transform.rotate(
-                                            angle: ((kfv['rot'] ??
-                                                        item.rotationDeg) +
+                                            angle: (rawRot +
                                                     af.rotationDegAdd) *
                                                 0.017453292519943295,
                                             child: Container(
@@ -29841,6 +33990,11 @@ class _EditorScreenState extends State<EditorScreen> {
                     },
                   ),
                   _buildTextLayer(controller, constraints, behind: false),
+                  // The pen editing layer (Phase 3): while a
+                  // pen session is open it covers the stage and
+                  // captures anchors — above every layer, like
+                  // the track tap layer below.
+                  if (_penActive) _buildPenOverlay(constraints),
                   // The point-track tap layer (Phase C): while
                   // the 3D Track panel's tap mode is on, a tap
                   // anywhere on the stage is the point to track
@@ -32004,6 +36158,121 @@ class _ExportCard extends StatelessWidget {
   }
 }
 
+/// The timeline's time ruler (design round +70): major ticks
+/// carry m:ss labels on the edit clock, minor ticks divide
+/// each major step in five; the major step is the first of a
+/// fixed ladder whose on-screen spacing reaches ~54px, so
+/// the labels follow the timeline zoom (the mockup's
+/// 0:00-0:14 scale) without ever crowding.
+class _TimelineRulerPainter extends CustomPainter {
+  const _TimelineRulerPainter({required this.pps, required this.totalSec});
+
+  final double pps;
+  final double totalSec;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (pps <= 0 || totalSec <= 0 || size.width <= 0) return;
+    const List<double> ladder = <double>[
+      1, 2, 5, 10, 15, 30, 60, 120, 300, 600,
+    ];
+    double major = ladder.last;
+    for (final double step in ladder) {
+      if (step * pps >= 54) {
+        major = step;
+        break;
+      }
+    }
+    final double minor = major / 5;
+    final Paint tickPaint = Paint()..color = VydraColors.border;
+    final Paint majorPaint = Paint()..color = VydraColors.textTertiary;
+    for (double t = 0; t <= totalSec + 0.001; t += minor) {
+      final double x = t * pps;
+      if (x > size.width) break;
+      final bool isMajor =
+          (t / major - (t / major).roundToDouble()).abs() < 0.01;
+      canvas.drawRect(
+        Rect.fromLTWH(x, size.height - (isMajor ? 6 : 3.5), 1,
+            isMajor ? 6 : 3.5),
+        isMajor ? majorPaint : tickPaint,
+      );
+      if (isMajor) {
+        final TextPainter tp = TextPainter(
+          text: TextSpan(
+            text: _formatDuration(Duration(seconds: t.round())),
+            style: const TextStyle(
+              fontSize: 8,
+              fontWeight: FontWeight.w500,
+              color: VydraColors.textTertiary,
+              fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        tp.paint(canvas, Offset(x + 2, 0));
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TimelineRulerPainter oldDelegate) =>
+      oldDelegate.pps != pps || oldDelegate.totalSec != totalSec;
+}
+
+/// A dense symmetric waveform (design round +70): vertical
+/// mint bars centred in the lane, one every 3px, heights from
+/// the REAL peak buckets when they have landed and from the
+/// deterministic hash styling until then — the mockup's
+/// full-height A1/A2 treatment for both A1 spans and the
+/// extra A-track entries, which share this painter.
+class _WaveformPainter extends CustomPainter {
+  const _WaveformPainter({
+    required this.peaks,
+    required this.color,
+    required this.seed,
+  });
+
+  final List<double>? peaks;
+  final Color color;
+  final int seed;
+
+  double _fallbackPeak(int i) {
+    int hash = (i * 1103515245 + 12345 + seed * 7919) & 0x7fffffff;
+    hash = (hash >> 9) % 100;
+    return 0.08 + (hash / 100.0) * 0.88;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 4) return;
+    final int count = (size.width / 3).floor();
+    if (count <= 0) return;
+    final Paint paint = Paint()..color = color;
+    final List<double>? pk = peaks;
+    for (int j = 0; j < count; j++) {
+      final double peak = (pk != null && pk.isNotEmpty)
+          ? pk[(j * pk.length ~/ count).clamp(0, pk.length - 1)]
+              .clamp(0.0, 1.0)
+              .toDouble()
+          : _fallbackPeak(j);
+      final double h = 2 + peak * (size.height - 4);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(j * 3.0, (size.height - h) / 2, 1.8, h),
+          const Radius.circular(0.9),
+        ),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WaveformPainter oldDelegate) =>
+      oldDelegate.peaks != peaks ||
+      oldDelegate.color != color ||
+      oldDelegate.seed != seed;
+}
+
 /// One compact tile in the tools strip: icon in a soft square over
 /// a small label, ~50px wide, in a horizontally scrolling row. The
 /// selected tile (Trim, while its sliders are expanded) takes the
@@ -32036,6 +36305,22 @@ class _DockTile extends StatefulWidget {
 
 class _DockTileState extends State<_DockTile> {
   bool _pressed = false;
+  bool _flashLabel = false;
+  Timer? _flashTimer;
+
+  @override
+  void dispose() {
+    _flashTimer?.cancel();
+    super.dispose();
+  }
+
+  void _flash() {
+    _flashTimer?.cancel();
+    setState(() => _flashLabel = true);
+    _flashTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _flashLabel = false);
+    });
+  }
 
   void _setPressed(bool value) {
     if (_pressed != value && mounted) {
@@ -32049,8 +36334,8 @@ class _DockTileState extends State<_DockTile> {
     final bool premium = widget.premium;
     final Color? accent = widget.accentColor ?? kToolAccentColors[widget.label];
     final Widget iconBox = Container(
-      width: 28,
-      height: 28,
+      width: 26,
+      height: 26,
       decoration: BoxDecoration(
         // The signature colour tints the icon box (soft at
         // rest, stronger when selected); without one, the
@@ -32069,7 +36354,7 @@ class _DockTileState extends State<_DockTile> {
       ),
       child: Icon(
         widget.icon,
-        size: 14,
+        size: 15,
         color: accent ??
             (selected
                 ? VydraColors.accent
@@ -32078,13 +36363,19 @@ class _DockTileState extends State<_DockTile> {
                     : VydraColors.textSecondary),
       ),
     );
-    return InkWell(
+    return Tooltip(
+      message: widget.label,
+      child: InkWell(
       onTap: widget.onTap == null
           ? null
           : () {
               // Tile taps tick (Premium Feel round) — routed
               // through the settings-gated helper.
               VydraHaptics.tap();
+              // ICONS ONLY (Sheroz, 2026-12-07): the tap
+              // itself flashes the tool's name under its
+              // icon; a selected tile keeps its name.
+              _flash();
               widget.onTap!();
             },
       onTapDown: (_) => _setPressed(true),
@@ -32096,7 +36387,7 @@ class _DockTileState extends State<_DockTile> {
         duration: const Duration(milliseconds: 110),
         curve: Curves.easeOut,
         child: Container(
-          width: 50,
+          width: 52,
           padding: const EdgeInsets.symmetric(vertical: 2),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -32133,24 +36424,35 @@ class _DockTileState extends State<_DockTile> {
                 )
               else
                 iconBox,
-              const SizedBox(height: 3),
-              Text(
-                widget.label,
-                maxLines: 2,
-                textAlign: TextAlign.center,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 9,
-                  height: 1.1,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: selected
-                      ? VydraColors.textPrimary
-                      : VydraColors.textSecondary,
-                ),
+              const SizedBox(height: 2),
+              // The name's slot is always reserved (12px) so
+              // the row never jumps; the name itself renders
+              // only while the tile is selected or flashing
+              // after a tap — icons only at rest.
+              SizedBox(
+                height: 12,
+                child: (selected || _flashLabel)
+                    ? Text(
+                        widget.label,
+                        maxLines: 1,
+                        textAlign: TextAlign.center,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 8.5,
+                          height: 1.1,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w500,
+                          color: selected
+                              ? VydraColors.textPrimary
+                              : VydraColors.textSecondary,
+                        ),
+                      )
+                    : null,
               ),
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -32379,6 +36681,115 @@ class _MaskStrokePainter extends CustomPainter {
       oldDelegate.points != points ||
       oldDelegate.sizeFrac != sizeFrac ||
       oldDelegate.erase != erase;
+}
+
+/// Pen-tool hit + display geometry, shared by the stage
+/// handlers and the overlay painter so what is drawn is
+/// what can be grabbed.
+const double _penHitRadiusPx = 18.0;
+
+/// How far a not-yet-created handle's grip is parked from
+/// its anchor (px), so there is something to grab.
+const double _penHandleParkPx = 36.0;
+
+/// The pen tool's stage overlay: anchor points as circles,
+/// and for the selected anchor the two curve-handle grips
+/// with their control lines. Points are canvas fractions.
+/// A grip whose handle is still zero is drawn parked (see
+/// [_penHandleParkPx]) as a hollow circle on a faint line —
+/// drag it to create the curve; a real handle is a filled
+/// gold grip on a solid line.
+class _PenOverlayPainter extends CustomPainter {
+  const _PenOverlayPainter({
+    required this.layer,
+    required this.selectedPoint,
+  });
+
+  final PhotoLayer layer;
+  final int? selectedPoint;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final int n = layer.pathPoints.length ~/ 2;
+    if (n == 0 || size.width <= 0) return;
+    Offset at(int i) => Offset(
+          layer.pathPoints[i * 2] * size.width,
+          layer.pathPoints[i * 2 + 1] * size.height,
+        );
+    // Handle lines + grips for the selected point first, so
+    // the anchor circles draw over the line ends.
+    final int? sel = selectedPoint;
+    if (sel != null && sel >= 0 && sel < n) {
+      final Offset anchor = at(sel);
+      for (final bool out in <bool>[false, true]) {
+        final int base = sel * 4 + (out ? 2 : 0);
+        double hx = 0.0;
+        double hy = 0.0;
+        if (base + 1 < layer.pathHandles.length) {
+          hx = layer.pathHandles[base];
+          hy = layer.pathHandles[base + 1];
+        }
+        final bool parked = hx == 0.0 && hy == 0.0;
+        final Offset grip = parked
+            ? anchor + Offset(out ? _penHandleParkPx : -_penHandleParkPx, 0.0)
+            : anchor + Offset(hx * size.width, hy * size.height);
+        canvas.drawLine(
+          anchor,
+          grip,
+          Paint()
+            ..color = parked
+                ? const Color(0x88FFFFFF)
+                : const Color(0xCCFFFFFF)
+            ..strokeWidth = 1.5,
+        );
+        canvas.drawCircle(
+          grip,
+          6.0,
+          Paint()
+            ..color = parked
+                ? const Color(0x00000000)
+                : const Color(0xFFD9BB8E)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawCircle(
+          grip,
+          6.0,
+          Paint()
+            ..color = parked
+                ? const Color(0xFFFFFFFF)
+                : const Color(0xFF000000)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.0,
+        );
+      }
+    }
+    for (int i = 0; i < n; i++) {
+      final bool isSel = sel == i;
+      final double r = isSel ? 7.0 : 5.0;
+      canvas.drawCircle(
+        at(i),
+        r,
+        Paint()
+          ..color = isSel
+              ? const Color(0xFFD9BB8E)
+              : const Color(0xFFFFFFFF)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawCircle(
+        at(i),
+        r,
+        Paint()
+          ..color = const Color(0xFF000000)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PenOverlayPainter oldDelegate) =>
+      oldDelegate.layer != layer ||
+      oldDelegate.selectedPoint != selectedPoint;
 }
 
 /// The crop overlay on the photo stage while cropping is

@@ -114,15 +114,31 @@ class PhotoLayer {
     this.colorArgb,
     this.bold = false,
     this.shapeKind,
+    this.fillGradStartArgb,
+    this.fillGradEndArgb,
+    this.fillGradAngleDeg = 0.0,
+    this.strokeArgb,
+    this.strokeWidthFrac = 0.0,
+    this.strokeGradStartArgb,
+    this.strokeGradEndArgb,
+    this.strokeGradAngleDeg = 0.0,
+    this.dashLenFrac = 0.0,
+    this.dashGapFrac = 0.0,
+    this.cornerRadiusFrac = 0.0,
+    this.shapeSides = 6,
+    this.pathPoints = const <double>[],
+    this.pathHandles = const <double>[],
+    this.pathClosed = false,
     this.grade,
     this.maskStrokes = const <PhotoMaskStroke>[],
     this.maskInverted = false,
+    this.clipBelow = false,
   });
 
   final String id;
   final String name;
 
-  /// image | text | shape | adjustment | solid
+  /// image | text | shape | path | adjustment | solid
   final String type;
   final bool visible;
   final bool locked;
@@ -157,14 +173,83 @@ class PhotoLayer {
   /// Text layers: bold weight.
   final bool bold;
 
-  /// Shape layers: 'rect' | 'ellipse'.
+  /// Shape layers: 'rect' | 'rrect' | 'ellipse' | 'line' |
+  /// 'triangle' | 'star' | 'polygon'. ('path' is a layer
+  /// [type], not a shapeKind.)
   final String? shapeKind;
+
+  /// Shape/path layers: fill gradient. When BOTH colours
+  /// are set, the linear gradient replaces the flat
+  /// [colorArgb] fill; when either is null the flat fill
+  /// applies. Angle in degrees (direction of the gradient).
+  final int? fillGradStartArgb;
+  final int? fillGradEndArgb;
+  final double fillGradAngleDeg;
+
+  /// Shape/path layers: stroke colour; null = no stroke.
+  /// [strokeWidthFrac] is the stroke width as a fraction of
+  /// the canvas width.
+  final int? strokeArgb;
+  final double strokeWidthFrac;
+
+  /// Shape/path layers: stroke gradient, same rule as the
+  /// fill gradient — both colours set replaces the flat
+  /// [strokeArgb]; either null keeps the flat stroke.
+  final int? strokeGradStartArgb;
+  final int? strokeGradEndArgb;
+  final double strokeGradAngleDeg;
+
+  /// Shape/path layers: dash pattern, both as fractions of
+  /// the canvas width. 0 + 0 = solid stroke; dash length 0
+  /// with a gap > 0 = dotted stroke. Round caps are implied
+  /// by the rasterizer, not stored here.
+  final double dashLenFrac;
+  final double dashGapFrac;
+
+  /// Shape layers: corner radius for 'rrect', as a fraction
+  /// of the canvas width.
+  final double cornerRadiusFrac;
+
+  /// Shape layers: polygon side count (default 6); a star
+  /// uses it as its point count, and star layers are created
+  /// with 5. Any stored value is honoured for either kind.
+  final int shapeSides;
+
+  /// Path layers: anchor points, flat canvas-fraction
+  /// [x0, y0, x1, y1, ...], in draw order.
+  final List<double> pathPoints;
+
+  /// Path layers: per-point curve handles, flat
+  /// [inX0, inY0, outX0, outY0, ...] as offsets from the
+  /// anchor point in canvas fractions, aligned with
+  /// [pathPoints] (four values per point). Empty = straight
+  /// segments; the rasterizer treats a missing or
+  /// zero-length handle pair as straight.
+  final List<double> pathHandles;
+
+  /// Path layers: true = closed path (last point joins the
+  /// first); false = open path.
+  final bool pathClosed;
 
   /// Adjustment layers: the grade applied to everything below.
   final GradeSettings? grade;
 
   final List<PhotoMaskStroke> maskStrokes;
   final bool maskInverted;
+
+  /// Clipping mask (text/shape/path layers only): when
+  /// true, this layer is not drawn itself — its rendered
+  /// alpha (glyphs / filled area, transform baked in)
+  /// becomes a mask on the layer DIRECTLY BELOW it in the
+  /// stack, so that layer shows only inside this layer's
+  /// filled area. The binding is positional, not a stored
+  /// reference to the layer below: reordering the stack
+  /// re-targets the clip to the new neighbour, and
+  /// deleting this layer removes the clip with it, so no
+  /// clip reference can ever dangle. The source's opacity
+  /// scales the mask. Meaningless (and ignored at render)
+  /// on other layer types and on the bottom layer.
+  final bool clipBelow;
 
   bool get hasMask => maskStrokes.isNotEmpty;
 
@@ -185,10 +270,26 @@ class PhotoLayer {
     String? text,
     int? colorArgb,
     bool? bold,
+    int? fillGradStartArgb,
+    int? fillGradEndArgb,
+    double? fillGradAngleDeg,
+    int? strokeArgb,
+    double? strokeWidthFrac,
+    int? strokeGradStartArgb,
+    int? strokeGradEndArgb,
+    double? strokeGradAngleDeg,
+    double? dashLenFrac,
+    double? dashGapFrac,
+    double? cornerRadiusFrac,
+    int? shapeSides,
+    List<double>? pathPoints,
+    List<double>? pathHandles,
+    bool? pathClosed,
     GradeSettings? grade,
     bool clearGrade = false,
     List<PhotoMaskStroke>? maskStrokes,
     bool? maskInverted,
+    bool? clipBelow,
   }) {
     return PhotoLayer(
       id: id,
@@ -210,9 +311,25 @@ class PhotoLayer {
       colorArgb: colorArgb ?? this.colorArgb,
       bold: bold ?? this.bold,
       shapeKind: shapeKind,
+      fillGradStartArgb: fillGradStartArgb ?? this.fillGradStartArgb,
+      fillGradEndArgb: fillGradEndArgb ?? this.fillGradEndArgb,
+      fillGradAngleDeg: fillGradAngleDeg ?? this.fillGradAngleDeg,
+      strokeArgb: strokeArgb ?? this.strokeArgb,
+      strokeWidthFrac: strokeWidthFrac ?? this.strokeWidthFrac,
+      strokeGradStartArgb: strokeGradStartArgb ?? this.strokeGradStartArgb,
+      strokeGradEndArgb: strokeGradEndArgb ?? this.strokeGradEndArgb,
+      strokeGradAngleDeg: strokeGradAngleDeg ?? this.strokeGradAngleDeg,
+      dashLenFrac: dashLenFrac ?? this.dashLenFrac,
+      dashGapFrac: dashGapFrac ?? this.dashGapFrac,
+      cornerRadiusFrac: cornerRadiusFrac ?? this.cornerRadiusFrac,
+      shapeSides: shapeSides ?? this.shapeSides,
+      pathPoints: pathPoints ?? this.pathPoints,
+      pathHandles: pathHandles ?? this.pathHandles,
+      pathClosed: pathClosed ?? this.pathClosed,
       grade: clearGrade ? null : (grade ?? this.grade),
       maskStrokes: maskStrokes ?? this.maskStrokes,
       maskInverted: maskInverted ?? this.maskInverted,
+      clipBelow: clipBelow ?? this.clipBelow,
     );
   }
 
@@ -237,16 +354,34 @@ class PhotoLayer {
       if (colorArgb != null) 'color': colorArgb,
       if (bold) 'bold': true,
       if (shapeKind != null) 'shape': shapeKind,
+      if (fillGradStartArgb != null) 'fgStart': fillGradStartArgb,
+      if (fillGradEndArgb != null) 'fgEnd': fillGradEndArgb,
+      if (fillGradAngleDeg != 0.0) 'fgAng': fillGradAngleDeg,
+      if (strokeArgb != null) 'stroke': strokeArgb,
+      if (strokeWidthFrac != 0.0) 'strokeW': strokeWidthFrac,
+      if (strokeGradStartArgb != null) 'sgStart': strokeGradStartArgb,
+      if (strokeGradEndArgb != null) 'sgEnd': strokeGradEndArgb,
+      if (strokeGradAngleDeg != 0.0) 'sgAng': strokeGradAngleDeg,
+      if (dashLenFrac != 0.0) 'dashLen': dashLenFrac,
+      if (dashGapFrac != 0.0) 'dashGap': dashGapFrac,
+      if (cornerRadiusFrac != 0.0) 'cornerR': cornerRadiusFrac,
+      if (shapeSides != 6) 'sides': shapeSides,
+      if (pathPoints.isNotEmpty) 'path': pathPoints,
+      if (pathHandles.isNotEmpty) 'pathH': pathHandles,
+      if (pathClosed) 'pathClosed': true,
       if (grade != null) 'grade': grade!.toJson(),
       if (maskStrokes.isNotEmpty)
         'mask': maskStrokes.map((s) => s.toJson()).toList(),
       if (maskInverted) 'maskInv': true,
+      if (clipBelow) 'clipBelow': true,
     };
   }
 
   factory PhotoLayer.fromJson(Map<String, Object?> json) {
     final rawMask = json['mask'];
     final rawGrade = json['grade'];
+    final rawPath = json['path'];
+    final rawHandles = json['pathH'];
     return PhotoLayer(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? 'Layer',
@@ -267,6 +402,25 @@ class PhotoLayer {
       colorArgb: (json['color'] as num?)?.toInt(),
       bold: json['bold'] == true,
       shapeKind: json['shape'] as String?,
+      fillGradStartArgb: (json['fgStart'] as num?)?.toInt(),
+      fillGradEndArgb: (json['fgEnd'] as num?)?.toInt(),
+      fillGradAngleDeg: (json['fgAng'] as num?)?.toDouble() ?? 0.0,
+      strokeArgb: (json['stroke'] as num?)?.toInt(),
+      strokeWidthFrac: (json['strokeW'] as num?)?.toDouble() ?? 0.0,
+      strokeGradStartArgb: (json['sgStart'] as num?)?.toInt(),
+      strokeGradEndArgb: (json['sgEnd'] as num?)?.toInt(),
+      strokeGradAngleDeg: (json['sgAng'] as num?)?.toDouble() ?? 0.0,
+      dashLenFrac: (json['dashLen'] as num?)?.toDouble() ?? 0.0,
+      dashGapFrac: (json['dashGap'] as num?)?.toDouble() ?? 0.0,
+      cornerRadiusFrac: (json['cornerR'] as num?)?.toDouble() ?? 0.0,
+      shapeSides: (json['sides'] as num?)?.toInt() ?? 6,
+      pathPoints: rawPath is List
+          ? rawPath.whereType<num>().map((n) => n.toDouble()).toList()
+          : const <double>[],
+      pathHandles: rawHandles is List
+          ? rawHandles.whereType<num>().map((n) => n.toDouble()).toList()
+          : const <double>[],
+      pathClosed: json['pathClosed'] == true,
       grade: rawGrade is Map
           ? GradeSettings.fromJson(
               Map<String, dynamic>.from(
@@ -280,6 +434,7 @@ class PhotoLayer {
               .toList()
           : const <PhotoMaskStroke>[],
       maskInverted: json['maskInv'] == true,
+      clipBelow: json['clipBelow'] == true,
     );
   }
 }
