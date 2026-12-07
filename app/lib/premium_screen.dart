@@ -172,11 +172,15 @@ class _PremiumBodyState extends State<PremiumBody> {
       listenable: PremiumController.instance,
       builder: (BuildContext context, Widget? _) {
         final PremiumStatus status = PremiumController.instance.statusNow();
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-          children: <Widget>[
-            _PassHeader(status: status),
-            const SizedBox(height: 16),
+        // The sections, composed per orientation at the
+        // end of this builder: portrait stacks them in one
+        // scrolling column, exactly as before; LANDSCAPE
+        // panes them — status and unlocks on the left,
+        // plans, restore and redeem on the right (whole-app
+        // pro language, Sheroz 2026-12-07).
+        final List<Widget> leftSections = <Widget>[
+          _PassHeader(status: status),
+          const SizedBox(height: 16),
             _glassCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -227,8 +231,9 @@ class _PremiumBodyState extends State<PremiumBody> {
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            for (final PassPlanOption plan in kPassPlans) ...<Widget>[
+        ];
+        final List<Widget> rightSections = <Widget>[
+          for (final PassPlanOption plan in kPassPlans) ...<Widget>[
               _glassCard(
                 child: Row(
                   children: <Widget>[
@@ -332,17 +337,44 @@ class _PremiumBodyState extends State<PremiumBody> {
               ),
             ),
             const SizedBox(height: 16),
-            const Text(
-              'Pass is sold through Google Play billing in the '
-              'store build — the store collects payment and '
-              'shows the price in your currency on its own '
-              'sheet. The trial is tied to this device and '
-              'needs no payment card.',
-              style: TextStyle(
-                color: VydraColors.textTertiary,
-                fontSize: 11,
-              ),
+          const Text(
+            'Pass is sold through Google Play billing in the '
+            'store build — the store collects payment and '
+            'shows the price in your currency on its own '
+            'sheet. The trial is tied to this device and '
+            'needs no payment card.',
+            style: TextStyle(
+              color: VydraColors.textTertiary,
+              fontSize: 11,
             ),
+          ),
+        ];
+        if (MediaQuery.orientationOf(context) ==
+            Orientation.landscape) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 8, 32),
+                  children: leftSections,
+                ),
+              ),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(8, 16, 16, 32),
+                  children: rightSections,
+                ),
+              ),
+            ],
+          );
+        }
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+          children: <Widget>[
+            ...leftSections,
+            const SizedBox(height: 16),
+            ...rightSections,
           ],
         );
       },

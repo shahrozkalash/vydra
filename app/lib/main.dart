@@ -1184,6 +1184,30 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   /// Premium / Profile — under the active view, with the
   /// branded splash over everything at cold start.
   Widget _buildShell(BuildContext context) {
+    // The shell's view switcher, shared by both orientations:
+    // the same keyed cross-fade, whichever chrome carries it.
+    final Widget view = AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      child: KeyedSubtree(
+        key: ValueKey<int>(_shellTab),
+        child: switch (_shellTab) {
+          1 => _buildProjectsView(),
+          2 => _buildPremiumView(),
+          3 => _buildProfileView(),
+          _ => _buildHomeView(),
+        },
+      ),
+    );
+    // LANDSCAPE (whole-app pro language, Sheroz 2026-12-07):
+    // the shell adopts the editor's landscape navigation
+    // pattern — the slim vertical icon rail on the far left —
+    // and each view panes itself for the width (the views
+    // carry their own landscape arrangements). Portrait keeps
+    // the floating nav pill exactly as it was.
+    final bool landscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
     return Scaffold(
       body: Container(
         decoration: const BoxDecoration(
@@ -1196,33 +1220,39 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         child: Stack(
           children: <Widget>[
             SafeArea(
-              child: Column(
-                children: <Widget>[
-                  Expanded(
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      child: KeyedSubtree(
-                        key: ValueKey<int>(_shellTab),
-                        child: switch (_shellTab) {
-                          1 => _buildProjectsView(),
-                          2 => _buildPremiumView(),
-                          3 => _buildProfileView(),
-                          _ => _buildHomeView(),
-                        },
-                      ),
+              child: landscape
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        _buildShellRail(),
+                        Expanded(child: view),
+                      ],
+                    )
+                  : Column(
+                      children: <Widget>[
+                        Expanded(child: view),
+                        _buildNavPill(),
+                      ],
                     ),
-                  ),
-                  _buildNavPill(),
-                ],
-              ),
             ),
             if (_splashVisible) _buildSplash(),
           ],
         ),
       ),
     );
+  }
+
+  /// Selects a shell tab (the nav pill and the landscape
+  /// rail share the rule): a direct tap on Projects means
+  /// the full list — the studio filter is the switcher's
+  /// landing state, not a sticky preference.
+  void _selectShellTab(int tab) {
+    if (_shellTab == tab) return;
+    VydraHaptics.tap();
+    setState(() {
+      _shellTab = tab;
+      if (tab == 1) _projectsKindFilter = null;
+    });
   }
 
   /// The branded launch splash: black, the chrome emblem and
@@ -1288,18 +1318,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       return Expanded(
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: () {
-            if (_shellTab != tab) {
-              VydraHaptics.tap();
-              setState(() {
-                _shellTab = tab;
-                // A direct tap on Projects means the full
-                // list — the studio filter is the switcher's
-                // landing state, not a sticky preference.
-                if (tab == 1) _projectsKindFilter = null;
-              });
-            }
-          },
+          onTap: () => _selectShellTab(tab),
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 7),
             decoration: BoxDecoration(
@@ -1367,6 +1386,110 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     );
   }
 
+  /// The shell's LANDSCAPE rail: the editor rail's language
+  /// (see _buildTabRail) for the shell's four destinations —
+  /// ONE landscape navigation pattern across the whole app.
+  /// Icons only, like the editor rail: the selected
+  /// destination alone shows its name under its icon; the
+  /// hues are the nav pill's own family colours, and the tap
+  /// rule is the pill's (see _selectShellTab).
+  Widget _buildShellRail() {
+    Widget item(int tab, IconData icon, String label, Color hue) {
+      final bool selected = _shellTab == tab;
+      return Semantics(
+        button: true,
+        selected: selected,
+        label: label,
+        child: Tooltip(
+          message: label,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _selectShellTab(tab),
+            child: Container(
+              width: 50,
+              decoration: BoxDecoration(
+                color: selected
+                    ? VydraColors.glassSelected
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 1, vertical: 7),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    icon,
+                    size: 20,
+                    color:
+                        selected ? hue : VydraColors.textSecondary,
+                  ),
+                  if (selected) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 8.5,
+                        height: 1.1,
+                        fontWeight: FontWeight.w600,
+                        color: hue,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget divider() => Container(
+          width: 30,
+          height: 1,
+          color: VydraColors.glassDivider,
+        );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 8, 0, 8),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(26),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            width: 58,
+            decoration: BoxDecoration(
+              gradient: VydraColors.glassSheen,
+              color: VydraColors.glassSurface,
+              borderRadius: BorderRadius.circular(26),
+              border: Border.all(color: VydraColors.border),
+            ),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+            child: Column(
+              children: <Widget>[
+                item(0, Icons.home_outlined, 'Home', VydraColors.silver),
+                divider(),
+                item(1, Icons.folder_outlined, 'Projects',
+                    const Color(0xFF64B5F6)),
+                divider(),
+                item(2, Icons.workspace_premium_outlined, 'Premium',
+                    const Color(0xFFD9BB8E)),
+                divider(),
+                item(3, Icons.person_outline, 'Profile',
+                    const Color(0xFFB388FF)),
+                const Spacer(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   /// A big screen header in the serif display face (Home
   /// reference typography): used for the shell's view titles.
   Widget _viewHeader(String title) {
@@ -1391,45 +1514,50 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       return const Center(child: CircularProgressIndicator());
     }
     final List<Project> recent = _projects.take(3).toList();
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+    // Home's pieces, built once and composed per orientation
+    // below: portrait stacks them in one scrolling column,
+    // exactly as before; LANDSCAPE panes them — brand +
+    // studios in the left column, the projects in the right,
+    // each column scrolling its own content (whole-app pro
+    // language, Sheroz 2026-12-07).
+    final Widget brandHeader = Row(
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            const VydraIconArt(size: 36),
-            const SizedBox(width: 8),
-            // The wordmark column flexes (layout rescue): at
-            // 360dp the old fixed row — icon 42 + wordmark +
-            // pill + gear — overflowed right by 37px. The
-            // pill and gear now keep their size; the brand
-            // text truncates instead.
-            const Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  VydraWordmark(fontSize: 22),
-                  Text(
-                    'Edit • Create • Inspire',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 9.5,
-                      letterSpacing: 1.1,
-                      color: VydraColors.textSecondary,
-                    ),
-                  ),
-                ],
+        const VydraIconArt(size: 36),
+        const SizedBox(width: 8),
+        // The wordmark column flexes (layout rescue): at
+        // 360dp the old fixed row — icon 42 + wordmark +
+        // pill + gear — overflowed right by 37px. The
+        // pill and gear now keep their size; the brand
+        // text truncates instead.
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              VydraWordmark(fontSize: 22),
+              Text(
+                'Edit • Create • Inspire',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 9.5,
+                  letterSpacing: 1.1,
+                  color: VydraColors.textSecondary,
+                ),
               ),
-            ),
-            _buildPassPill(),
-            const SizedBox(width: 6),
-            _glassCircleButton(
-              Icons.settings_outlined,
-              () => setState(() => _shellTab = 3),
-            ),
-          ],
+            ],
+          ),
         ),
-        const SizedBox(height: 18),
+        _buildPassPill(),
+        const SizedBox(width: 6),
+        _glassCircleButton(
+          Icons.settings_outlined,
+          () => setState(() => _shellTab = 3),
+        ),
+      ],
+    );
+    final Widget studios = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -1460,44 +1588,82 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           wide: true,
           onTap: () => _createProject('audio'),
         ),
-        const SizedBox(height: 22),
-        Row(
-          children: <Widget>[
-            const Icon(
-              Icons.folder_outlined,
-              size: 19,
-              color: VydraColors.silver,
-            ),
-            const SizedBox(width: 8),
-            const Text(
-              'Your Projects',
-              style: TextStyle(
-                fontFamily: 'Playfair Display',
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-                color: VydraColors.textPrimary,
-              ),
-            ),
-            const Spacer(),
-            if (_projects.isNotEmpty)
-              TextButton(
-                onPressed: () => setState(() => _shellTab = 1),
-                child: const Text('See All'),
-              ),
-          ],
+      ],
+    );
+    final Widget projectsHead = Row(
+      children: <Widget>[
+        const Icon(
+          Icons.folder_outlined,
+          size: 19,
+          color: VydraColors.silver,
         ),
-        const SizedBox(height: 8),
-        if (_projects.isEmpty)
-          _buildNoProjects()
-        else
-          for (final Project project in recent)
-            _ProjectCard(
-              project: project,
-              thumbPath: _thumbFor(project),
-              onTap: () => _openProject(project),
-              onRename: () => _renameProjectFromList(project),
-              onDelete: () => _confirmDelete(project),
+        const SizedBox(width: 8),
+        const Text(
+          'Your Projects',
+          style: TextStyle(
+            fontFamily: 'Playfair Display',
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+            color: VydraColors.textPrimary,
+          ),
+        ),
+        const Spacer(),
+        if (_projects.isNotEmpty)
+          TextButton(
+            onPressed: () => setState(() => _shellTab = 1),
+            child: const Text('See All'),
+          ),
+      ],
+    );
+    final List<Widget> recentCards = _projects.isEmpty
+        ? <Widget>[_buildNoProjects()]
+        : <Widget>[
+            for (final Project project in recent)
+              _ProjectCard(
+                project: project,
+                thumbPath: _thumbFor(project),
+                onTap: () => _openProject(project),
+                onRename: () => _renameProjectFromList(project),
+                onDelete: () => _confirmDelete(project),
+              ),
+          ];
+    if (MediaQuery.orientationOf(context) == Orientation.landscape) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 14, 8, 16),
+              children: <Widget>[
+                brandHeader,
+                const SizedBox(height: 18),
+                studios,
+              ],
             ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(8, 14, 16, 16),
+              children: <Widget>[
+                projectsHead,
+                const SizedBox(height: 8),
+                ...recentCards,
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      children: <Widget>[
+        brandHeader,
+        const SizedBox(height: 18),
+        studios,
+        const SizedBox(height: 22),
+        projectsHead,
+        const SizedBox(height: 8),
+        ...recentCards,
       ],
     );
   }
@@ -1609,6 +1775,18 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     );
   }
 
+  /// One project card wired to the list actions (the
+  /// Projects list and its landscape pairs share it).
+  Widget _projectCardFor(Project project) {
+    return _ProjectCard(
+      project: project,
+      thumbPath: _thumbFor(project),
+      onTap: () => _openProject(project),
+      onRename: () => _renameProjectFromList(project),
+      onDelete: () => _confirmDelete(project),
+    );
+  }
+
   /// PROJECTS: the full list, with the create row on top.
   /// When the studio switcher landed here with a kind
   /// filter, the list shows only that studio's projects
@@ -1626,6 +1804,56 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       'video' => 'Video projects',
       _ => '',
     };
+    // The list's children, composed once: portrait stacks
+    // the cards full-width as before; LANDSCAPE pairs them
+    // two to a row, so the full width works (whole-app pro
+    // language, Sheroz 2026-12-07). The card is the portrait
+    // phone's own width at half a landscape screen, so its
+    // internals need no changes.
+    final bool landscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+    final List<Widget> listChildren = <Widget>[
+      _buildCreateOptions(),
+      const SizedBox(height: 18),
+    ];
+    if (_projects.isEmpty) {
+      listChildren.add(_buildNoProjects());
+    } else if (shown.isEmpty) {
+      listChildren.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 24),
+          child: Text(
+            'No $filterLabel yet — create one above.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 13,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      );
+    } else if (landscape) {
+      for (int i = 0; i < shown.length; i += 2) {
+        listChildren.add(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(child: _projectCardFor(shown[i])),
+              const SizedBox(width: 12),
+              Expanded(
+                child: i + 1 < shown.length
+                    ? _projectCardFor(shown[i + 1])
+                    : const SizedBox(),
+              ),
+            ],
+          ),
+        );
+      }
+    } else {
+      for (final Project project in shown) {
+        listChildren.add(_projectCardFor(project));
+      }
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -1677,34 +1905,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               ? const Center(child: CircularProgressIndicator())
               : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                  children: <Widget>[
-                    _buildCreateOptions(),
-                    const SizedBox(height: 18),
-                    if (_projects.isEmpty)
-                      _buildNoProjects()
-                    else if (shown.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 24),
-                        child: Text(
-                          'No $filterLabel yet — create one above.',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            color: VydraColors.textSecondary,
-                          ),
-                        ),
-                      )
-                    else
-                      for (final Project project in shown)
-                        _ProjectCard(
-                          project: project,
-                          thumbPath: _thumbFor(project),
-                          onTap: () => _openProject(project),
-                          onRename: () =>
-                              _renameProjectFromList(project),
-                          onDelete: () => _confirmDelete(project),
-                        ),
-                  ],
+                  children: listChildren,
                 ),
         ),
       ],
@@ -1732,128 +1933,159 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   /// this device, the live Pass status, and the touch-feedback
   /// setting. Nothing decorative pretending to be data.
   Widget _buildProfileView() {
-    final int videos =
-        _projects.where((Project p) => !p.isPhoto && !p.isAudio).length;
-    final int photos = _projects.where((Project p) => p.isPhoto).length;
-    final int audios = _projects.where((Project p) => p.isAudio).length;
+    final List<Widget> items = _profileItems();
+    // LANDSCAPE (whole-app pro language): the same items in
+    // two columns — identity and the status rows on the
+    // left, settings and about on the right — each column
+    // scrolling its own content. Portrait stacks them in
+    // one column, exactly as before.
+    final bool landscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         _viewHeader('Profile'),
         Expanded(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-            children: <Widget>[
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  gradient: VydraColors.glassSheen,
-                  color: VydraColors.glassSurface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: VydraColors.border),
-                ),
-                child: const Row(
+          child: landscape
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    VydraIconArt(size: 46),
-                    SizedBox(width: 12),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        VydraWordmark(fontSize: 22),
-                        Text(
-                          'Version $kVydraVersionLabel',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: VydraColors.textSecondary,
-                          ),
-                        ),
-                      ],
+                    Expanded(
+                      child: ListView(
+                        padding:
+                            const EdgeInsets.fromLTRB(16, 4, 8, 16),
+                        children: items.sublist(0, 4),
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView(
+                        padding:
+                            const EdgeInsets.fromLTRB(8, 4, 16, 16),
+                        children: items.sublist(4),
+                      ),
                     ),
                   ],
+                )
+              : ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                  children: items,
                 ),
-              ),
-              const SizedBox(height: 12),
-              _profileRow(
-                Icons.folder_outlined,
-                'Projects on this device',
-                '${_projects.length} — $videos video · $photos photo · $audios audio',
-              ),
-              ListenableBuilder(
-                listenable: PremiumController.instance,
-                builder: (BuildContext context, Widget? _) {
-                  final PremiumController pc =
-                      PremiumController.instance;
-                  return _profileRow(
-                    Icons.workspace_premium_outlined,
-                    'Vydra Pass',
-                    pc.loaded
-                        ? pc.statusNow().statusLine
-                        : 'Checking…',
-                  );
-                },
-              ),
-              ListenableBuilder(
-                listenable: AppSettings.instance,
-                builder: (BuildContext context, Widget? _) {
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    decoration: BoxDecoration(
-                      gradient: VydraColors.glassSheen,
-                      color: VydraColors.glassSurface,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: VydraColors.border),
-                    ),
-                    child: SwitchListTile(
-                      title: const Text(
-                        'Touch feedback',
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: VydraColors.textPrimary,
-                        ),
-                      ),
-                      subtitle: const Text(
-                        'A small vibration on key actions — '
-                        'tapping tools, splitting, applying, '
-                        'exporting.',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: VydraColors.textSecondary,
-                        ),
-                      ),
-                      value: AppSettings.instance.hapticsOn,
-                      onChanged: (bool v) =>
-                          AppSettings.instance.setHapticsOn(v),
-                    ),
-                  );
-                },
-              ),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  gradient: VydraColors.glassSheen,
-                  color: VydraColors.glassSurface,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: VydraColors.border),
-                ),
-                child: const Text(
-                  'Vydra is a video, photo and audio editor that '
-                  'respects your work: projects and media stay on '
-                  'this device, the manual tools are free, and '
-                  'Vydra Pass unlocks the AI door and the pro '
-                  'audio tools. You can also connect your own AI '
-                  'and let it drive the edit.',
-                  style: TextStyle(
-                    fontSize: 13,
-                    height: 1.45,
-                    color: VydraColors.textSecondary,
-                  ),
-                ),
-              ),
-            ],
-          ),
         ),
       ],
     );
+  }
+
+  /// Profile's cards and rows, in portrait order: the
+  /// identity card, the projects row, the Pass status row,
+  /// the touch-feedback setting, and the about card.
+  List<Widget> _profileItems() {
+    final int videos =
+        _projects.where((Project p) => !p.isPhoto && !p.isAudio).length;
+    final int photos = _projects.where((Project p) => p.isPhoto).length;
+    final int audios = _projects.where((Project p) => p.isAudio).length;
+    return <Widget>[
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          gradient: VydraColors.glassSheen,
+          color: VydraColors.glassSurface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: const Row(
+          children: <Widget>[
+            VydraIconArt(size: 46),
+            SizedBox(width: 12),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                VydraWordmark(fontSize: 22),
+                Text(
+                  'Version $kVydraVersionLabel',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      _profileRow(
+        Icons.folder_outlined,
+        'Projects on this device',
+        '${_projects.length} — $videos video · $photos photo · $audios audio',
+      ),
+      ListenableBuilder(
+        listenable: PremiumController.instance,
+        builder: (BuildContext context, Widget? _) {
+          final PremiumController pc = PremiumController.instance;
+          return _profileRow(
+            Icons.workspace_premium_outlined,
+            'Vydra Pass',
+            pc.loaded ? pc.statusNow().statusLine : 'Checking…',
+          );
+        },
+      ),
+      ListenableBuilder(
+        listenable: AppSettings.instance,
+        builder: (BuildContext context, Widget? _) {
+          return Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            decoration: BoxDecoration(
+              gradient: VydraColors.glassSheen,
+              color: VydraColors.glassSurface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: VydraColors.border),
+            ),
+            child: SwitchListTile(
+              title: const Text(
+                'Touch feedback',
+                style: TextStyle(
+                  fontSize: 14,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+              subtitle: const Text(
+                'A small vibration on key actions — '
+                'tapping tools, splitting, applying, '
+                'exporting.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+              value: AppSettings.instance.hapticsOn,
+              onChanged: (bool v) => AppSettings.instance.setHapticsOn(v),
+            ),
+          );
+        },
+      ),
+      Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          gradient: VydraColors.glassSheen,
+          color: VydraColors.glassSurface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: const Text(
+          'Vydra is a video, photo and audio editor that '
+          'respects your work: projects and media stay on '
+          'this device, the manual tools are free, and '
+          'Vydra Pass unlocks the AI door and the pro '
+          'audio tools. You can also connect your own AI '
+          'and let it drive the edit.',
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.45,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+      ),
+    ];
   }
 
   Widget _profileRow(IconData icon, String title, String value) {
@@ -8767,13 +8999,13 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// The editor responds to orientation. PORTRAIT is the layout
-  /// the app was designed in: header and stage over the timeline,
-  /// the tools strip, and the floating tab bar. LANDSCAPE splits
-  /// into two columns — header + stage on the LEFT; the timeline
-  /// block, the tools strip and the (still horizontal) tab bar
-  /// stacked on the RIGHT, its middle scrolling when the phone
-  /// is short. Same components, same behaviour, rearranged
-  /// only. The Home screen does not do this.
+  /// the app was designed in: header and stage over the timeline
+  /// and the slim tab bar. LANDSCAPE is the PRO MODE (Sheroz,
+  /// 2026-12-07): a Premiere-style workstation — a vertical tab
+  /// rail on the far left, the panel column and the program
+  /// monitor in the middle row, and the timeline spanning the
+  /// full width at the bottom (see _buildLandscapeScaffold).
+  /// Same components, same behaviour, rearranged only.
   @override
   Widget build(BuildContext context) {
     // Vydra Pass (M5): the editor independently re-checks the
@@ -8848,27 +9080,24 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The LANDSCAPE arrangement: two columns under the same page
-  /// gradient. Left: the project header and the stage, filling
-  /// the height. Right: the tab's side content (the export card
-  /// on the Export tab; the open tool panels + the timeline
-  /// block on Edit), then the tools strip, then the tab bar —
-  /// horizontal, at the bottom of the right column. The strip
-  /// drops its portrait clearance here because the tab bar sits
-  /// in the column flow instead of floating over the body.
-  /// The landscape WORKSTATION layout (Premium Feel round,
-  /// from Sheroz's desktop Aura reference): header on top;
-  /// centre-left the stage; RIGHT a docked inspector column
-  /// (~300-340dp) where the active tool panel lives as a
-  /// full-height scrolling rail; the tools strip riding above
-  /// the timeline (the cleaner option — the left edge stays
-  /// the stage's, and the strip keeps its full-width row);
-  /// BOTTOM the timeline spanning the full width; the glass
-  /// tab bar under everything. Portrait keeps its bottom-panel
-  /// system unchanged.
+  /// The LANDSCAPE PRO MODE (Sheroz, 2026-12-07: "Make
+  /// landscape a full Premiere-style pro mode, portrait
+  /// stays"): the editor's workstation anatomy, adapted
+  /// honestly to a phone screen. FAR LEFT: the slim vertical
+  /// tab rail (see _buildTabRail). TOP: the slim header and
+  /// the studio switcher. MIDDLE ROW: Premiere's panel area
+  /// on the LEFT — a wide panel column holding the active
+  /// tab's tools dock, or the ONE open panel (a panel
+  /// replaces the dock, the Export pattern), or the export
+  /// surface on the Export tab — and the PROGRAM MONITOR on
+  /// the RIGHT: the stage as large as the space allows, its
+  /// transport kept in the timeline block below, never on
+  /// the monitor. BOTTOM: the timeline spans the full width
+  /// under both middle columns — ruler, filmstrip, lanes,
+  /// waveforms, floating clip bar and all. Portrait is
+  /// untouched by this layout: it keeps its own scaffold,
+  /// centre-section budget and slim bar.
   Widget _buildLandscapeScaffold() {
-    final double inspectorWidth =
-        (MediaQuery.sizeOf(context).width * 0.34).clamp(300.0, 340.0);
     return Scaffold(
       body: Container(
         decoration: const BoxDecoration(
@@ -8880,42 +9109,117 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
         child: SafeArea(
           bottom: false,
-          child: Column(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              _buildEditorHeader(),
-              _buildStudioSwitcher(),
+              _buildTabRail(),
               Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                child: Column(
                   children: <Widget>[
+                    _buildEditorHeader(),
+                    _buildStudioSwitcher(),
+                    // The workstation's measured zone (the
+                    // +69 structural rule, applied to
+                    // landscape): the middle row and the
+                    // timeline split the MEASURED remainder,
+                    // the monitor keeping a protected floor
+                    // of 120px. The timeline renders at its
+                    // natural height inside a hard bound —
+                    // clipped, scaled down only if its
+                    // natural height ever exceeded the
+                    // allocation (the extreme corner: every
+                    // track added on a short screen) — so no
+                    // combination of screen height, tab and
+                    // track count can paint an overflow
+                    // banner or crush the monitor to zero.
                     Expanded(
-                      child: Column(
-                        children: <Widget>[
-                          _buildStageNameRow(),
-                          Expanded(child: _buildPreview(fill: true)),
-                          _buildStageMetaRow(),
-                        ],
+                      child: LayoutBuilder(
+                        builder: (BuildContext context,
+                            BoxConstraints constraints) {
+                          final double screenH =
+                              MediaQuery.sizeOf(context).height;
+                          final bool mini = screenH < 690;
+                          final bool slim = screenH < 790;
+                          final double tlNatural = _showTimeline
+                              ? _timelineEstimate(
+                                  slim: slim, mini: mini)
+                              : 0;
+                          const double monitorFloor = 120;
+                          double tlAlloc = tlNatural;
+                          if (tlNatural > 0 &&
+                              constraints.maxHeight - tlNatural <
+                                  monitorFloor) {
+                            tlAlloc = math.max(0,
+                                constraints.maxHeight - monitorFloor);
+                          }
+                          return Column(
+                            children: <Widget>[
+                              SizedBox(
+                                height:
+                                    constraints.maxHeight - tlAlloc,
+                                child: Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: <Widget>[
+                                    SizedBox(
+                                      width: _landscapePanelWidth(
+                                          constraints.maxWidth),
+                                      child: _buildPanelColumn(),
+                                    ),
+                                    // The PROGRAM MONITOR:
+                                    // name row, the stage
+                                    // filling what's left, and
+                                    // the meta row — the same
+                                    // three rows the old
+                                    // landscape stage column
+                                    // had, now on the right of
+                                    // the panel column.
+                                    Expanded(
+                                      child: Column(
+                                        children: <Widget>[
+                                          _buildStageNameRow(),
+                                          Expanded(
+                                              child: _buildPreview(
+                                                  fill: true)),
+                                          _buildStageMetaRow(),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              // The timeline follows the same
+                              // rule as everywhere else
+                              // (_showTimeline: the Edit tab
+                              // with a ready clip) — here it
+                              // spans the full width under
+                              // BOTH middle columns, transport
+                              // header included, as the
+                              // settled transport rule keeps
+                              // it.
+                              if (_showTimeline)
+                                SizedBox(
+                                  height: tlAlloc,
+                                  child: ClipRect(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.topCenter,
+                                      child: SizedBox(
+                                        width: constraints.maxWidth,
+                                        child: _buildTimeline(
+                                            slim: slim, mini: mini),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          );
+                        },
                       ),
-                    ),
-                    SizedBox(
-                      width: inspectorWidth,
-                      child: _buildInspector(),
                     ),
                   ],
                 ),
               ),
-              // Slim-bar round: the tab's tools dock rides
-              // in the column flow above the timeline (the
-              // Export tab's card is its whole surface, so
-              // no dock there) — no permanent second bar.
-              if (_tab != 5) _buildToolsStrip(),
-              // The timeline follows the same rule as
-              // everywhere else (_showTimeline: the Edit tab
-              // with a ready clip) — here it spans the width
-              // under the stage, transport header included, as
-              // the settled transport rule keeps it.
-              if (_showTimeline) _buildTimeline(),
-              _buildNavBar(),
             ],
           ),
         ),
@@ -8923,46 +9227,202 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The docked inspector: the ONE active panel (the same
-  /// _activePanel resolver as portrait — exclusivity by
-  /// construction) as a full-height scrolling column in a
-  /// glass dock; the colour panel reads as a grading rail
-  /// there (looks, dials, wheels, sliders in one scroll). The
-  /// Export tab docks its card area here instead. With no
-  /// panel open, a plain hint sits in the dock — never a fake
-  /// panel. The column scrolls internally, so the no-overflow
-  /// rule holds in landscape too.
-  Widget _buildInspector() {
+  /// The panel column's width in the landscape middle row:
+  /// Premiere's panel area, wider than the old inspector —
+  /// ~36% of the row, between 320 and 380 — and wider still
+  /// on the Export tab (340–460), whose card list reads
+  /// better wide. The monitor keeps its floor either way:
+  /// at least 260px of the row (240 on Export); the column
+  /// gives back width before the monitor goes under its
+  /// floor, and the column itself never goes under 280.
+  double _landscapePanelWidth(double rowWidth) {
+    final bool export = _tab == 5;
+    double w = export
+        ? (rowWidth * 0.42).clamp(340.0, 460.0)
+        : (rowWidth * 0.36).clamp(320.0, 380.0);
+    final double monitorFloor = export ? 240.0 : 260.0;
+    if (rowWidth - w < monitorFloor) {
+      w = math.max(280.0, rowWidth - monitorFloor);
+    }
+    return w;
+  }
+
+  /// The landscape PANEL COLUMN (Premiere's panel area):
+  /// one of three surfaces, by the same rules as everywhere
+  /// else. The Export tab docks its card surface here (the
+  /// EXPORT RULE, adapted: the surface takes the panel
+  /// column instead of replacing a strip). An open panel —
+  /// the same _activePanel resolver as portrait, exclusivity
+  /// by construction — docks here as a full-height scrolling
+  /// rail in glass (the colour panel reads as a grading rail:
+  /// looks, dials, wheels, sliders in one scroll). With no
+  /// panel open, the column holds the tab's TOOLS DOCK: the
+  /// strip's own tiles in a wrapping grid under the tab's
+  /// serif name — a panel replaces the dock, never stacks
+  /// over it. Every surface scrolls internally, so the
+  /// column's content can never overflow the middle row.
+  Widget _buildPanelColumn() {
     if (_tab == 5) {
       return _buildExportStage();
     }
     final ({String id, Widget panel})? active = _activePanel();
     return Container(
-      margin: const EdgeInsets.fromLTRB(0, 12, 16, 4),
+      margin: const EdgeInsets.fromLTRB(16, 12, 0, 4),
       decoration: BoxDecoration(
         gradient: VydraColors.glassSheen,
         color: VydraColors.glassSurface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: VydraColors.border),
       ),
-      child: active == null
-          ? const Center(
-              child: Padding(
-                padding: EdgeInsets.all(20),
-                child: Text(
-                  'Pick a tool below — its panel docks here.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: VydraColors.textSecondary,
-                  ),
-                ),
-              ),
-            )
-          : SingleChildScrollView(
+      child: active != null
+          ? SingleChildScrollView(
               padding: const EdgeInsets.all(8),
               child: active.panel,
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+                  child: Text(
+                    _activeTabs[_tab].label.toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: 'Playfair Display',
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.6,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                ),
+                Container(height: 1, color: VydraColors.glassDivider),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 8,
+                      children: _stripTiles(),
+                    ),
+                  ),
+                ),
+              ],
             ),
+    );
+  }
+
+  /// The landscape TAB RAIL: the six tabs as a slim vertical
+  /// glass rail on the far left — the workstation's workspace
+  /// switcher, and the app's ONE landscape navigation pattern
+  /// (the same rail language the other screens adopt in
+  /// landscape). Icons only (Sheroz, 2026-12-07): the
+  /// selected tab alone shows its name under its icon; the
+  /// rest carry their names in Semantics and the long-press
+  /// tooltip. The portrait slim bottom bar is NOT duplicated
+  /// here — the rail carries the tabs in landscape, and the
+  /// timeline takes the full width the bar used to sit over.
+  /// Chosen over a bottom bar because Premiere's workspaces
+  /// switch along the edge, and because a bar would take
+  /// vertical room a short landscape screen does not have:
+  /// the rail costs width, which landscape has, instead of
+  /// height, which it does not.
+  Widget _buildTabRail() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 8, 0, 8),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(26),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            width: 58,
+            decoration: BoxDecoration(
+              gradient: VydraColors.glassSheen,
+              borderRadius: BorderRadius.circular(26),
+              border: Border.all(color: VydraColors.border),
+            ),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+            child: Column(
+              children: <Widget>[
+                for (int i = 0; i < _activeTabs.length; i++)
+                  ...<Widget>[
+                    if (i > 0)
+                      Container(
+                        width: 30,
+                        height: 1,
+                        color: VydraColors.glassDivider,
+                      ),
+                    _buildRailItem(i),
+                  ],
+                const Spacer(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// One tab in the landscape rail: the slim bar's item
+  /// turned vertical — a gold line icon, the name under it
+  /// ONLY while the tab is selected, a light pill behind the
+  /// selected tab, and deep bronze for the unselected icons
+  /// (the same colours as _buildTabItem, so the two
+  /// navigation patterns read as one system in the two
+  /// orientations).
+  Widget _buildRailItem(int index) {
+    final EditorTab tab = _activeTabs[index];
+    final bool selected = index == _tab;
+    final Color iconColor =
+        selected ? VydraColors.accent : const Color(0xFFA68B63);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: tab.label,
+      child: Tooltip(
+        message: tab.label,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _onTabSelected(index),
+          child: Container(
+            width: 50,
+            decoration: BoxDecoration(
+              color: selected
+                  ? VydraColors.glassSelected
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 1, vertical: 6),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(tab.icon, size: 20, color: iconColor),
+                // ICONS ONLY (Sheroz, 2026-12-07): the
+                // selected tab alone shows its name, under
+                // its icon; the other five are icon-only.
+                if (selected) ...<Widget>[
+                  const SizedBox(height: 2),
+                  Text(
+                    tab.label,
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 8.5,
+                      height: 1.1,
+                      fontWeight: FontWeight.w600,
+                      color: VydraColors.accent,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 

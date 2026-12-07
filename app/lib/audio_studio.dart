@@ -611,15 +611,78 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   @override
   Widget build(BuildContext context) {
     final int totalMs = _doc.totalMs;
-    return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: <Color>[Color(0xFF101013), VydraColors.background],
+    const BoxDecoration pageGradient = BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[Color(0xFF101013), VydraColors.background],
+      ),
+    );
+    // LANDSCAPE (whole-app pro language, Sheroz 2026-12-07):
+    // the Audio Editor panes like the video editor — a
+    // CONTROLS column on the left (transport, import/export
+    // rows, and the selected clip's panel, in one scrolling
+    // column, no 330px cap) and the track LANES as the
+    // workspace on the right at full height. The header and
+    // name row span the top, as in portrait. Portrait keeps
+    // its stacked column exactly as it was.
+    if (MediaQuery.orientationOf(context) == Orientation.landscape) {
+      final double controlsWidth =
+          (MediaQuery.sizeOf(context).width * 0.42)
+              .clamp(320.0, 380.0);
+      return Scaffold(
+        body: Container(
+          decoration: pageGradient,
+          child: SafeArea(
+            child: Column(
+              children: <Widget>[
+                _buildHeader(),
+                _buildNameRow(),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      SizedBox(
+                        width: controlsWidth,
+                        child: SingleChildScrollView(
+                          child: Column(
+                            crossAxisAlignment:
+                                CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              _buildTransport(totalMs),
+                              _buildImportRow(),
+                              _buildExportRow(),
+                              if (_selectedClip() != null)
+                                _buildClipPanel(),
+                              if (_note != null)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                      16, 4, 16, 8),
+                                  child: Text(
+                                    _note!,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: VydraColors.textTertiary,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Expanded(child: _buildLanes()),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
+      );
+    }
+    return Scaffold(
+      body: Container(
+        decoration: pageGradient,
         child: SafeArea(
           child: Column(
             children: <Widget>[

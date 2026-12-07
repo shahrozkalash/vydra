@@ -2185,6 +2185,17 @@ class KfTrack {
     return a + (b - a) * eased;
   }
 
+  /// True when at least one point carries [channel] — the
+  /// channel is driven by this track, so [value] can return
+  /// a number for it (a channel no point carries is exactly
+  /// the one [value] reports as null).
+  bool drives(String channel) {
+    for (final KfPoint p in points) {
+      if (p.v.containsKey(channel)) return true;
+    }
+    return false;
+  }
+
   /// Every driven channel's value at [localMs].
   Map<String, double> frameAt(int localMs) {
     final Map<String, double> out = <String, double>{};
