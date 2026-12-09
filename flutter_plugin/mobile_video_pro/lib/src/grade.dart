@@ -53,18 +53,34 @@ class FrameAnalysis {
 /// spatial still pass in preview (MobileVideoProPlugin.kt) —
 /// the two implementations share one math spec, documented in
 /// both places: neighbour-blur based local contrast (clarity),
-/// unsharp masking (sharpen), a bounded neighbour blend (noise
-/// reduction), radial darkening (vignette, the toolbox's
-/// 1 − v·0.85·r^2.3 falloff clamped at 0.05), seeded hash grain
-/// (the toolbox's midtone-weighted luminance grain, deterministic
-/// per frame position), a corner-pin homography (perspective),
-/// and a feathered region blur (mask).
+/// unsharp masking (sharpen), radial darkening (vignette, the
+/// toolbox's 1 − v·0.85·r^2.3 falloff clamped at 0.05), seeded
+/// hash grain (the toolbox's midtone-weighted luminance grain,
+/// deterministic per frame position), a corner-pin homography
+/// (perspective), and a feathered region blur (mask).
+///
+/// The Color Studio fix rounds (2026-12-09) replace the old
+/// bounded neighbour blend for noise reduction with the
+/// toolbox's three-parameter NR (color_grade.py's
+/// _apply_noise_reduction): a bilateral filter on Y in YCrCb
+/// whose sigmaColor Detail maps, chroma Gaussian smoothing
+/// with the luminance chroma floor max(color,
+/// 0.75·luminance) — carried here as [nrLuminance], [nrColor],
+/// [nrDetail] alongside the legacy [noiseReduction] key (which
+/// now mirrors the effective luminance) — and add the
+/// toolbox's shadow chroma guard ([shadowGuard], the
+/// coherence-gated deep-shadow chroma suppressor) to both
+/// passes.
 class GradeSpatial {
   const GradeSpatial({
     this.vignette = 0,
     this.grain = 0,
     this.clarity = 0,
     this.noiseReduction = 0,
+    this.nrLuminance = 0,
+    this.nrColor = 0,
+    this.nrDetail = 0.5,
+    this.shadowGuard = 0,
     this.sharpen = 0,
     this.perspectiveH = 0,
     this.perspectiveV = 0,
@@ -74,7 +90,21 @@ class GradeSpatial {
   final double vignette;
   final double grain;
   final double clarity;
+
+  /// Legacy single NR amount; now mirrors [nrLuminance].
   final double noiseReduction;
+
+  /// Split NR (fix rounds): luminance / color strengths
+  /// 0..1 and detail 0..1 (toolbox neutral 0.5).
+  final double nrLuminance;
+  final double nrColor;
+  final double nrDetail;
+
+  /// Shadow chroma guard strength 0..1 (the toolbox's
+  /// shadow_guard; the app sends its default 1.0 whenever the
+  /// spatial pass runs).
+  final double shadowGuard;
+
   final double sharpen;
   final double perspectiveH;
   final double perspectiveV;
@@ -96,6 +126,11 @@ class GradeSpatial {
       grain: read('grain'),
       clarity: read('clarity'),
       noiseReduction: read('noiseReduction'),
+      nrLuminance:
+          map['nrLuminance'] is num ? read('nrLuminance') : read('noiseReduction'),
+      nrColor: read('nrColor'),
+      nrDetail: map['nrDetail'] is num ? read('nrDetail') : 0.5,
+      shadowGuard: read('shadowGuard'),
       sharpen: read('sharpen'),
       perspectiveH: read('perspectiveH'),
       perspectiveV: read('perspectiveV'),
@@ -110,6 +145,10 @@ class GradeSpatial {
         'grain': grain,
         'clarity': clarity,
         'noiseReduction': noiseReduction,
+        'nrLuminance': nrLuminance,
+        'nrColor': nrColor,
+        'nrDetail': nrDetail,
+        'shadowGuard': shadowGuard,
         'sharpen': sharpen,
         'perspectiveH': perspectiveH,
         'perspectiveV': perspectiveV,

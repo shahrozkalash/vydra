@@ -3750,7 +3750,19 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             sharpen = dbl("sharpen"),
             perspectiveH = dbl("perspectiveH"),
             perspectiveV = dbl("perspectiveV"),
-            mask = mask
+            mask = mask,
+            nrLuminance = if (map.containsKey("nrLuminance")) {
+                dbl("nrLuminance")
+            } else {
+                dbl("noiseReduction")
+            },
+            nrColor = dbl("nrColor"),
+            nrDetail = if (map.containsKey("nrDetail")) {
+                dbl("nrDetail")
+            } else {
+                0.5
+            },
+            shadowGuard = dbl("shadowGuard")
         )
     }
 
@@ -3769,6 +3781,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }
         return "sp_${(spec.vignette * 100).toInt()}_${(spec.grain * 100).toInt()}_" +
             "${(spec.clarity * 100).toInt()}_${(spec.noiseReduction * 100).toInt()}_" +
+            "${(spec.nrLuminance * 100).toInt()}_${(spec.nrColor * 100).toInt()}_" +
+            "${(spec.nrDetail * 100).toInt()}_${(spec.shadowGuard * 100).toInt()}_" +
             "${(spec.sharpen * 100).toInt()}_${(spec.perspectiveH * 100).toInt()}_" +
             "${(spec.perspectiveV * 100).toInt()}_$maskPart"
     }
@@ -3812,6 +3826,33 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         bitmap.recycle()
+        if (spatial != null &&
+            (spatial.shadowGuard > 0.0 ||
+                spatial.nrLuminance > 1e-9 || spatial.nrColor > 1e-9)
+        ) {
+            // Pre-LUT stages (color_grade.py's order: noise
+            // reduction, then the shadow chroma guard's early
+            // pass) run on the SOURCE pixels, before the LUT —
+            // the noise they remove lives in the source and
+            // the grade stages would amplify it.
+            val pr = DoubleArray(w * h)
+            val pg = DoubleArray(w * h)
+            val pb = DoubleArray(w * h)
+            for (i in pixels.indices) {
+                val px = pixels[i]
+                pr[i] = Color.red(px) / 255.0
+                pg[i] = Color.green(px) / 255.0
+                pb[i] = Color.blue(px) / 255.0
+            }
+            noiseReductionPlanes(pr, pg, pb, w, h, spatial)
+            shadowGuardPlanes(pr, pg, pb, w, h, spatial.shadowGuard)
+            for (i in pixels.indices) {
+                pixels[i] = (0xFF shl 24) or
+                    ((pr[i] * 255).roundToInt().coerceIn(0, 255) shl 16) or
+                    ((pg[i] * 255).roundToInt().coerceIn(0, 255) shl 8) or
+                    (pb[i] * 255).roundToInt().coerceIn(0, 255)
+            }
+        }
         val span = (size - 1).toDouble()
         for (i in pixels.indices) {
             val px = pixels[i]
@@ -4436,7 +4477,6 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
     // pass in NativeMedia.kt, implementing the SAME math spec
     // (documented identically in both places): perspective warp
     // first (bilinear, through the engine's homography), then
-    // noise reduction (mix toward a fine blur by 0.6 * amount),
     // clarity (broad-blur luma local contrast, midtone-masked,
     // clamped ±0.1765, luma-ratio applied), sharpen (fine-blur
     // unsharp, clamped ±0.1569, applied after clarity — the CPU
@@ -4446,6 +4486,18 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
     // grain (midtone-weighted, amplitude 0.065 * amount; the
     // seed is fixed, so a still's grain is stable across
     // refreshes — the GL pass seeds per frame instead).
+    //
+    // Color Studio fix rounds (2026-12-09) change where two
+    // stages live in this pass, following color_grade.py's
+    // pipeline order: noise reduction (the toolbox's
+    // three-parameter bilateral/chroma NR — see
+    // noiseReductionPlanes) and the shadow chroma guard's
+    // EARLY pass run on the SOURCE pixels in gradeStill,
+    // BEFORE the LUT is applied (the noise they remove lives
+    // in the source; the grade would amplify it); the guard's
+    // POST-TONAL pass then runs here, first, on the
+    // LUT-graded pixels (see shadowGuardPlanes). The old
+    // post-LUT blur-mix NR is gone.
     // ------------------------------------------------------------------
 
     /** Separable box blur of a single-channel double image. */
@@ -4487,6 +4539,260 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         return out
     }
 
+    /** Reflect-101 index (OpenCV's default border for its
+     *  filters): mirrors around the edge without repeating
+     *  the edge pixel itself. */
+    private fun reflect101(i: Int, n: Int): Int {
+        if (n <= 1) return 0
+        var x = i
+        while (x < 0 || x >= n) {
+            x = if (x < 0) -x else 2 * (n - 1) - x
+        }
+        return x
+    }
+
+    /** Separable Gaussian blur of a single-channel plane
+     *  (OpenCV GaussianBlur semantics: kernel built from
+     *  sigma out to 3 sigma, reflect-101 border). */
+    private fun gaussianBlurPlane(
+        src: DoubleArray,
+        w: Int,
+        h: Int,
+        sigma: Double
+    ): DoubleArray {
+        if (sigma <= 1e-9) return src.copyOf()
+        val radius = maxOf(1, kotlin.math.ceil(sigma * 3.0).toInt())
+        val kernel = DoubleArray(2 * radius + 1)
+        var ksum = 0.0
+        for (i in -radius..radius) {
+            val v = kotlin.math.exp(
+                -(i * i).toDouble() / (2.0 * sigma * sigma)
+            )
+            kernel[i + radius] = v
+            ksum += v
+        }
+        for (i in kernel.indices) kernel[i] /= ksum
+        val tmp = DoubleArray(src.size)
+        val out = DoubleArray(src.size)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var acc = 0.0
+                for (k in -radius..radius) {
+                    acc += kernel[k + radius] *
+                        src[row + reflect101(x + k, w)]
+                }
+                tmp[row + x] = acc
+            }
+        }
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var acc = 0.0
+                for (k in -radius..radius) {
+                    acc += kernel[k + radius] *
+                        tmp[reflect101(y + k, h) * w + x]
+                }
+                out[y * w + x] = acc
+            }
+        }
+        return out
+    }
+
+    /** Per-plane 3x3 median (the shadow guard's coherence
+     *  reference; reflect-101 border). */
+    private fun median3Plane(
+        src: DoubleArray,
+        w: Int,
+        h: Int
+    ): DoubleArray {
+        val out = DoubleArray(src.size)
+        val vals = DoubleArray(9)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var k = 0
+                for (dy in -1..1) {
+                    val row = reflect101(y + dy, h) * w
+                    for (dx in -1..1) {
+                        vals[k++] = src[row + reflect101(x + dx, w)]
+                    }
+                }
+                vals.sort()
+                out[y * w + x] = vals[4]
+            }
+        }
+        return out
+    }
+
+    /** The toolbox's three-parameter noise reduction
+     *  (color_grade.py's _apply_noise_reduction) on RGB
+     *  planes: the frame splits into YCrCb (BT.601, 0.5
+     *  chroma offset, as OpenCV computes it); Y is smoothed
+     *  with an edge-preserving bilateral filter (d 5,
+     *  sigmaSpace 2.0, sigmaColor = 0.45 * (1 - 0.87 *
+     *  detail) — Detail spans melt at 0 to edge-protecting
+     *  at 1) and blended back by luminance; Cr/Cb are
+     *  Gaussian-smoothed (sigma 0.6 + 2.4 * colEff) and
+     *  blended by colEff, where colEff = max(color,
+     *  0.75 * luminance) is the v8 chroma floor — without
+     *  it, Luminance alone left the chroma noise untouched
+     *  and the RGB picture barely moved. Strength 0 is an
+     *  exact no-op for its channel group. Modifies the
+     *  planes in place. */
+    private fun noiseReductionPlanes(
+        r: DoubleArray,
+        g: DoubleArray,
+        b: DoubleArray,
+        w: Int,
+        h: Int,
+        spec: NativeMediaEngine.SpatialSpec
+    ) {
+        val lumAmt = spec.nrLuminance
+        val colAmt = spec.nrColor
+        if (lumAmt <= 1e-9 && colAmt <= 1e-9) return
+        val n = w * h
+        val y = DoubleArray(n)
+        val cr = DoubleArray(n)
+        val cb = DoubleArray(n)
+        for (i in 0 until n) {
+            val yy = 0.299 * r[i] + 0.587 * g[i] + 0.114 * b[i]
+            y[i] = yy
+            cr[i] = 0.713 * (r[i] - yy) + 0.5
+            cb[i] = 0.564 * (b[i] - yy) + 0.5
+        }
+        if (lumAmt > 1e-9) {
+            val sigmaColor = 0.45 * (1.0 - 0.87 * spec.nrDetail)
+            val invRange = 1.0 / (2.0 * sigmaColor * sigmaColor)
+            val invSpace = 1.0 / (2.0 * 2.0 * 2.0)
+            val ys = DoubleArray(n)
+            for (yy in 0 until h) {
+                for (xx in 0 until w) {
+                    val i = yy * w + xx
+                    val y0 = y[i]
+                    var wsum = 0.0
+                    var ysum = 0.0
+                    for (dy in -2..2) {
+                        val row = reflect101(yy + dy, h) * w
+                        for (dx in -2..2) {
+                            val j = row + reflect101(xx + dx, w)
+                            val d = y[j] - y0
+                            val wgt = kotlin.math.exp(
+                                -(dx * dx + dy * dy) * invSpace
+                            ) * kotlin.math.exp(-(d * d) * invRange)
+                            wsum += wgt
+                            ysum += wgt * y[j]
+                        }
+                    }
+                    ys[i] = if (wsum > 1e-12) ysum / wsum else y0
+                }
+            }
+            for (i in 0 until n) {
+                y[i] = (y[i] * (1.0 - lumAmt) + ys[i] * lumAmt)
+                    .coerceIn(0.0, 1.0)
+            }
+        }
+        val colEff = if (lumAmt > 1e-9) {
+            maxOf(colAmt, 0.75 * lumAmt)
+        } else {
+            colAmt
+        }
+        if (colEff > 1e-9) {
+            val sigma = 0.6 + 2.4 * colEff
+            val crs = gaussianBlurPlane(cr, w, h, sigma)
+            val cbs = gaussianBlurPlane(cb, w, h, sigma)
+            for (i in 0 until n) {
+                cr[i] = (cr[i] * (1.0 - colEff) + crs[i] * colEff)
+                    .coerceIn(0.0, 1.0)
+                cb[i] = (cb[i] * (1.0 - colEff) + cbs[i] * colEff)
+                    .coerceIn(0.0, 1.0)
+            }
+        }
+        for (i in 0 until n) {
+            val crv = cr[i] - 0.5
+            val cbv = cb[i] - 0.5
+            r[i] = (y[i] + 1.403 * crv).coerceIn(0.0, 1.0)
+            g[i] = (y[i] - 0.714 * crv - 0.344 * cbv)
+                .coerceIn(0.0, 1.0)
+            b[i] = (y[i] + 1.773 * cbv).coerceIn(0.0, 1.0)
+        }
+    }
+
+    /** The toolbox's shadow chroma guard
+     *  (color_grade.py's _apply_shadow_chroma_guard, the
+     *  coherence-gated v8 form) on RGB planes: the weight
+     *  w = clip(1 - L/0.15) is 1 at pure black and fades to
+     *  0 at L = 0.15; inside it, chroma (rgb - luma) is
+     *  blended toward the chroma of a sigma-1.5 Gaussian
+     *  blur by strength * 0.65 * w and then scaled down by
+     *  (1 - strength * 0.95 * w). Two gates shape w: a
+     *  chroma dead-zone (suppression ramps in only where
+     *  the chroma magnitude passes a 0.01 noise floor, full
+     *  at 0.04) and coherence — the crush scales with how
+     *  much the pixel's chroma differs from the 3x3 MEDIAN
+     *  chroma of its neighbourhood (diff / 0.02), so a
+     *  coherent colour field (deliberate shadow colour)
+     *  survives while per-pixel blotches (noise) are
+     *  crushed. Luma itself is preserved exactly.
+     *  Modifies the planes in place. */
+    private fun shadowGuardPlanes(
+        r: DoubleArray,
+        g: DoubleArray,
+        b: DoubleArray,
+        w: Int,
+        h: Int,
+        strength: Double
+    ) {
+        if (strength <= 1e-9) return
+        val n = w * h
+        val luma = DoubleArray(n)
+        var anyW = false
+        for (i in 0 until n) {
+            luma[i] = 0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i]
+            if (luma[i] < 0.15) anyW = true
+        }
+        if (!anyW) return
+        val br = gaussianBlurPlane(r, w, h, 1.5)
+        val bg = gaussianBlurPlane(g, w, h, 1.5)
+        val bb = gaussianBlurPlane(b, w, h, 1.5)
+        val mr = median3Plane(r, w, h)
+        val mg = median3Plane(g, w, h)
+        val mb = median3Plane(b, w, h)
+        for (i in 0 until n) {
+            var wgt = (1.0 - luma[i] / 0.15).coerceIn(0.0, 1.0)
+            if (wgt <= 1e-9) continue
+            val cr = r[i] - luma[i]
+            val cg = g[i] - luma[i]
+            val cb = b[i] - luma[i]
+            val chromaMag = maxOf(
+                kotlin.math.abs(cr),
+                kotlin.math.abs(cg),
+                kotlin.math.abs(cb)
+            )
+            val gate = ((chromaMag - 0.01) / 0.03).coerceIn(0.0, 1.0)
+            val medLuma = 0.2126 * mr[i] + 0.7152 * mg[i] +
+                0.0722 * mb[i]
+            val diffMag = maxOf(
+                kotlin.math.abs(cr - (mr[i] - medLuma)),
+                kotlin.math.abs(cg - (mg[i] - medLuma)),
+                kotlin.math.abs(cb - (mb[i] - medLuma))
+            )
+            wgt *= gate * (diffMag / 0.02).coerceIn(0.0, 1.0)
+            if (wgt <= 1e-9) continue
+            val blurLuma = 0.2126 * br[i] + 0.7152 * bg[i] +
+                0.0722 * bb[i]
+            val mixAmt = strength * 0.65 * wgt
+            val scale = 1.0 - strength * 0.95 * wgt
+            val nr = (cr * (1.0 - mixAmt) +
+                (br[i] - blurLuma) * mixAmt) * scale
+            val ng = (cg * (1.0 - mixAmt) +
+                (bg[i] - blurLuma) * mixAmt) * scale
+            val nb = (cb * (1.0 - mixAmt) +
+                (bb[i] - blurLuma) * mixAmt) * scale
+            r[i] = (luma[i] + nr).coerceIn(0.0, 1.0)
+            g[i] = (luma[i] + ng).coerceIn(0.0, 1.0)
+            b[i] = (luma[i] + nb).coerceIn(0.0, 1.0)
+        }
+    }
+
     private fun applySpatialStill(
         pixels: IntArray,
         w: Int,
@@ -4505,6 +4811,15 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }
         fun lumaAt(i: Int): Double =
             0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i]
+
+        // 0. Shadow chroma guard, post-tonal pass: catches
+        // deep-shadow chroma the LUT stages themselves
+        // manufactured, before the spatial stages run. (The
+        // early pass ran pre-LUT, on the source, in
+        // gradeStill.)
+        if (spec.shadowGuard > 0.0) {
+            shadowGuardPlanes(r, g, b, w, h, spec.shadowGuard)
+        }
 
         // 1. Perspective warp (inverse-mapped, bilinear).
         if (spec.perspectiveH != 0.0 || spec.perspectiveV != 0.0) {
@@ -4551,18 +4866,9 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val broadRadius = maxOf(3.0, minSide * 0.012).toInt()
         val fineRadius = maxOf(1.0, minSide / 420.0).toInt()
 
-        // 2. Noise reduction: mix toward the fine blur.
-        if (spec.noiseReduction > 0.0) {
-            val mixAmt = spec.noiseReduction * 0.6
-            val br = boxBlurPlane(r, w, h, fineRadius)
-            val bg = boxBlurPlane(g, w, h, fineRadius)
-            val bb = boxBlurPlane(b, w, h, fineRadius)
-            for (i in 0 until n) {
-                r[i] += (br[i] - r[i]) * mixAmt
-                g[i] += (bg[i] - g[i]) * mixAmt
-                b[i] += (bb[i] - b[i]) * mixAmt
-            }
-        }
+        // 2. Noise reduction ran pre-LUT (on the source, in
+        // gradeStill) — see noiseReductionPlanes. Nothing to
+        // do here.
 
         // 3. Clarity, then sharpen — sequential luma deltas.
         if (spec.clarity > 0.0 || spec.sharpen > 0.0) {

@@ -33,7 +33,20 @@ const int kGradeLutSize = 17;
 /// and saturation are multipliers 1 + v/100; the rest are v/100
 /// in the toolbox's own units (highlights/shadows ±0.30 of
 /// range, fade lift 0.18, vibrance up to +85% on unsaturated
-/// colours, temperature/tint gains ±0.18/±0.12 per channel).
+/// colours).
+///
+/// The Color Studio fix rounds 1–5 (2026-12-09) are ported
+/// here from the fixed Python engine: exposure is a
+/// linear-light gain with a soft highlight shoulder (R1),
+/// temperature/tint are luma-normalized ratio gains (R4),
+/// contrast above 1 is a symmetric power S-curve and
+/// whites/blacks are per-point endpoint stretches (R2),
+/// vibrance attenuates its boost on skin tones via the
+/// shared skin weight (R3 + R5), and the tone curves
+/// interpolate with true Fritsch–Carlson monotone cubics
+/// (R4). The rounds' spatial halves (noise reduction, the
+/// shadow chroma guard) are NOT here — they live in the
+/// native grade pass, like the other spatial fields.
 ///
 /// Grade round 2 adds two more LUT stages, again mirroring
 /// color_grade.py: the TONE CURVES (the toolbox's tone_curve /
@@ -152,6 +165,42 @@ extension GradeColorTools on GradeSettings {
 double _luma(double r, double g, double b) =>
     0.2126 * r + 0.7152 * g + 0.0722 * b;
 
+/// sRGB EOTF (piecewise, exact) — color_grade.py's
+/// _srgb_to_linear.
+double _srgbToLinear(double c) => c <= 0.04045
+    ? c / 12.92
+    : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+
+/// sRGB OETF (piecewise, exact) — color_grade.py's
+/// _linear_to_srgb.
+double _linearToSrgb(double lin) => lin <= 0.0031308
+    ? 12.92 * lin
+    : 1.055 * math.pow(math.max(lin, 0.0), 1.0 / 2.4).toDouble() -
+        0.055;
+
+/// The shared skin-tone weight (color_grade.py's
+/// _compute_skin_mask gates, fix round 5): hue inside
+/// 5..50° with a 15° feather, saturation ramping in over
+/// [0.08, 0.23] and out over [0.75, 0.90] with a ceiling
+/// taper multiplied in (full weight to S 0.65, zero at
+/// S 0.90 — skin rarely exceeds 0.65, saturated orange
+/// objects do), lightness ramping in over [0.05, 0.20] —
+/// the deep-skin fix, the old [0.15, 0.30] ramp is exactly
+/// where deep skin lost its weight — and out over
+/// [0.83, 0.98]. A pure per-colour function of HSL, so it
+/// is LUT-expressible.
+double _skinWeight(double r, double g, double b) {
+  final (double hue, double sat, double lum) = _rgbToHsl(r, g, b);
+  final double hueW = _clamp01((hue - (5.0 - 15.0)) / 15.0) *
+      _clamp01(((50.0 + 15.0) - hue) / 15.0);
+  final double satW = _clamp01((sat - 0.08) / 0.15) *
+      _clamp01((0.90 - sat) / 0.15) *
+      _clamp01((0.90 - sat) / 0.25);
+  final double lumW =
+      _clamp01((lum - 0.05) / 0.15) * _clamp01((0.98 - lum) / 0.15);
+  return hueW * satW * lumW;
+}
+
 /// One colour through the grade pipeline, in 0..1 space. Stages
 /// clip where the toolbox clips, so the LUT tracks its intent
 /// stage by stage.
@@ -161,28 +210,66 @@ double _luma(double r, double g, double b) =>
   double b,
   GradeSettings grade,
 ) {
-  // 1. Exposure: a plain gain of 2^stops.
+  // 1. Exposure: linear-light gain (fix round 1, mirroring
+  // color_grade.py v8): decode to linear light, multiply by
+  // 2^stops, and for positive stops compress above a 0.70
+  // linear knee through an exponential shoulder (width 0.30,
+  // asymptote 1.0) so highlights roll off instead of
+  // hard-clipping half the ramp, then re-encode.
   if (grade.exposure != 0) {
-    final double gain = math.pow(2.0, grade.exposure / 50.0).toDouble();
-    r = _clamp01(r * gain);
-    g = _clamp01(g * gain);
-    b = _clamp01(b * gain);
+    final double stops = grade.exposure / 50.0;
+    final double gain = math.pow(2.0, stops).toDouble();
+    double expose(double c) {
+      double lin = _srgbToLinear(c) * gain;
+      if (stops > 0.0 && lin > 0.70) {
+        lin = 0.70 + 0.30 * (1.0 - math.exp(-(lin - 0.70) / 0.30));
+      }
+      return _clamp01(_linearToSrgb(lin));
+    }
+
+    r = expose(r);
+    g = expose(g);
+    b = expose(b);
   }
-  // 2. Temperature / tint: per-channel gains (warm pushes red
-  // up and blue down; tint pushes magenta against green).
+  // 2. Temperature / tint: ratio gains (fix round 4,
+  // color_grade.py v11) — exponential in the sliders
+  // (temperature axis 0.22 R / 0.26 B, split along the
+  // Planckian locus; tint keeps 0.06 / −0.12 / 0.06 in the
+  // same log space), normalized by their Rec.709
+  // luma-weighted mean, so a neutral keeps its luma exactly
+  // and white balance stops being an exposure change.
   if (grade.temperature != 0 || grade.tint != 0) {
     final double t = grade.temperature / 100.0;
     final double ti = grade.tint / 100.0;
-    r = _clamp01(r * (1.0 + 0.18 * t + 0.06 * ti));
-    g = _clamp01(g * (1.0 - 0.12 * ti));
-    b = _clamp01(b * (1.0 - 0.18 * t + 0.06 * ti));
+    final double gr = math.exp(0.22 * t + 0.06 * ti);
+    final double gg = math.exp(-0.12 * ti);
+    final double gb = math.exp(-0.26 * t + 0.06 * ti);
+    final double norm = 0.2126 * gr + 0.7152 * gg + 0.0722 * gb;
+    r = _clamp01(r * gr / norm);
+    g = _clamp01(g * gg / norm);
+    b = _clamp01(b * gb / norm);
   }
-  // 3. Contrast around mid-grey.
+  // 3. Contrast around mid-grey. For c > 1 a symmetric power
+  // S-curve about the 0.5 pivot (fix round 2, color_grade.py
+  // v9): slope exactly c at the pivot, endpoints exact
+  // (0→0, 1→1), slope falling to 0 at both ends — a filmic
+  // toe/shoulder, so nothing hard-clips. For c ≤ 1 the
+  // affine never clips (it pulls the endpoints inward) and
+  // is kept unchanged; c = 1 is identity in both branches.
   if (grade.contrast != 0) {
     final double m = 1.0 + grade.contrast / 100.0;
-    r = _clamp01((r - 0.5) * m + 0.5);
-    g = _clamp01((g - 0.5) * m + 0.5);
-    b = _clamp01((b - 0.5) * m + 0.5);
+    if (m > 1.0) {
+      double curve(double x) => x < 0.5
+          ? 0.5 * math.pow(2.0 * x, m).toDouble()
+          : 1.0 - 0.5 * math.pow(2.0 * (1.0 - x), m).toDouble();
+      r = _clamp01(curve(r));
+      g = _clamp01(curve(g));
+      b = _clamp01(curve(b));
+    } else {
+      r = _clamp01((r - 0.5) * m + 0.5);
+      g = _clamp01((g - 0.5) * m + 0.5);
+      b = _clamp01((b - 0.5) * m + 0.5);
+    }
   }
   // 4. Highlights / shadows: a luma-masked lift applied equally
   // to all channels, so hue survives.
@@ -227,14 +314,55 @@ double _luma(double r, double g, double b) =>
       b = _clamp01(b + deltaL);
     }
   }
-  // 6. Whites / blacks: black- and white-point remap.
+  // 6. Whites / blacks: per-point endpoint stretches (fix
+  // round 2, color_grade.py v9). Each point keeps its old
+  // mapping (black_pt = −0.15·blacks anchored at white 1;
+  // white_pt = 1 − 0.18·whites anchored at black 0), but
+  // each stretch is blended in with a luma-distance weight
+  // — full near its own endpoint, fading to zero across the
+  // opposite range (blacks: full below luma 0.20, zero
+  // above 0.60; whites: zero below 0.45, full above 0.85;
+  // smoothstep between) — and passes through an exponential
+  // soft floor/shoulder (knee 0.10 / 0.90) so levels past
+  // the moved endpoint compress instead of hard-clipping.
+  // Blacks apply before whites, as in the toolbox.
   if (grade.whites != 0 || grade.blacks != 0) {
-    final double blackPt = -0.15 * (grade.blacks / 100.0);
-    final double whitePt = 1.0 - 0.18 * (grade.whites / 100.0);
-    final double span = math.max(whitePt - blackPt, 0.05);
-    r = _clamp01((r - blackPt) / span);
-    g = _clamp01((g - blackPt) / span);
-    b = _clamp01((b - blackPt) / span);
+    final double l = _luma(r, g, b);
+    if (grade.blacks != 0) {
+      final double blackPt = -0.15 * (grade.blacks / 100.0);
+      final double tb = _clamp01((l - 0.20) / 0.40);
+      final double wb = 1.0 - tb * tb * (3.0 - 2.0 * tb);
+      double stretchBlack(double x) {
+        double s = (x - blackPt) / (1.0 - blackPt);
+        if (s < 0.10) {
+          s = 0.10 - 0.10 * (1.0 - math.exp(-(0.10 - s) / 0.10));
+        }
+        return x + wb * (s - x);
+      }
+
+      r = stretchBlack(r);
+      g = stretchBlack(g);
+      b = stretchBlack(b);
+    }
+    if (grade.whites != 0) {
+      final double whitePt = 1.0 - 0.18 * (grade.whites / 100.0);
+      final double tw = _clamp01((l - 0.45) / 0.40);
+      final double ww = tw * tw * (3.0 - 2.0 * tw);
+      double stretchWhite(double x) {
+        double s = x / whitePt;
+        if (s > 0.90) {
+          s = 0.90 + 0.10 * (1.0 - math.exp(-(s - 0.90) / 0.10));
+        }
+        return x + ww * (s - x);
+      }
+
+      r = stretchWhite(r);
+      g = stretchWhite(g);
+      b = stretchWhite(b);
+    }
+    r = _clamp01(r);
+    g = _clamp01(g);
+    b = _clamp01(b);
   }
   // 6b. Tone curves (Color Tools): master curve on every
   // channel, then each channel's own curve. Bounded 3-point
@@ -248,12 +376,21 @@ double _luma(double r, double g, double b) =>
     b = _applyCurve(b, grade, 3);
   }
   // 7. Vibrance (saturation-selective) then plain saturation.
+  // The vibrance boost is attenuated on skin tones (fix
+  // rounds 3 + 5, color_grade.py v10/v12): the boost — not
+  // the resulting scale — is multiplied by
+  // (1 − 0.65·skinWeight), so a full-weight skin pixel gets
+  // 0.35× the boost of a non-skin hue at equal chroma,
+  // feathered by the skin gates (no hard edges). Applies
+  // symmetrically to negative vibrance, as in the toolbox.
   if (grade.vibrance != 0) {
     final double l = _luma(r, g, b);
     final double curSat =
         math.max(r, math.max(g, b)) - math.min(r, math.min(g, b));
+    final double boost =
+        (grade.vibrance / 100.0) * 0.85 * (1.0 - curSat);
     final double scale =
-        1.0 + (grade.vibrance / 100.0) * 0.85 * (1.0 - curSat);
+        1.0 + boost * (1.0 - 0.65 * _skinWeight(r, g, b));
     r = _clamp01(l + (r - l) * scale);
     g = _clamp01(l + (g - l) * scale);
     b = _clamp01(l + (b - l) * scale);
@@ -327,9 +464,13 @@ double _luma(double r, double g, double b) =>
 /// (sliders in −1..1 units) — endpoints stay near the identity
 /// so a curve cannot invert the range. Points are clamped
 /// monotone (each y at least the previous), and interpolation
-/// between points is smoothstep, a bounded stand-in for the
-/// toolbox's monotone cubic (PCHIP) spline: same control-point
-/// semantics, cheaper closed form.
+/// between points is a true Fritsch–Carlson monotone cubic
+/// (PCHIP) — the toolbox's _build_monotone_spline_lut slope
+/// formulas evaluated directly on the five points (fix round
+/// 4). The five points span [0, 1] by construction, so the
+/// toolbox's end-slope extension beyond partial point sets
+/// has no counterpart here; what ports is the interpolation
+/// itself, replacing the old smoothstep stand-in.
 double _applyCurve(double v, GradeSettings grade, int channel) {
   final double sh = grade.curveAt(channel, 0) / 100.0;
   final double mid = grade.curveAt(channel, 1) / 100.0;
@@ -345,11 +486,70 @@ double _applyCurve(double v, GradeSettings grade, int channel) {
   for (int i = 1; i < ys.length; i++) {
     if (ys[i] < ys[i - 1]) ys[i] = ys[i - 1];
   }
-  final double x = _clamp01(v) * 4.0;
-  final int seg = math.min(x.floor(), 3);
-  final double t = x - seg;
-  final double smooth = t * t * (3.0 - 2.0 * t);
-  return _clamp01(ys[seg] + (ys[seg + 1] - ys[seg]) * smooth);
+  const List<double> xs = <double>[0.0, 0.25, 0.5, 0.75, 1.0];
+  final int n = xs.length;
+  final List<double> h = <double>[
+    for (int k = 0; k < n - 1; k++) xs[k + 1] - xs[k],
+  ];
+  final List<double> delta = <double>[
+    for (int k = 0; k < n - 1; k++) (ys[k + 1] - ys[k]) / h[k],
+  ];
+  final List<double> m = List<double>.filled(n, 0.0);
+  // Interior slopes: weighted harmonic mean of the secant
+  // slopes, zero at a local extremum (Fritsch–Carlson).
+  for (int k = 1; k < n - 1; k++) {
+    if (delta[k - 1] * delta[k] <= 0.0) {
+      m[k] = 0.0;
+    } else {
+      final double w1 = 2.0 * h[k] + h[k - 1];
+      final double w2 = h[k] + 2.0 * h[k - 1];
+      m[k] = (w1 + w2) / (w1 / delta[k - 1] + w2 / delta[k]);
+    }
+  }
+  // End slopes: the one-sided three-point estimate, zeroed
+  // against the end secant's sign and capped at 3× it.
+  double endSlope(double d0, double d1, double h0, double h1) {
+    double s = ((2.0 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+    if (s * d0 <= 0.0) {
+      s = 0.0;
+    } else if (d0 * d1 < 0.0 && s.abs() > 3.0 * d0.abs()) {
+      s = 3.0 * d0;
+    }
+    return s;
+  }
+
+  m[0] = endSlope(delta[0], delta[1], h[0], h[1]);
+  m[n - 1] = endSlope(delta[n - 2], delta[n - 3], h[n - 2], h[n - 3]);
+  // Monotonicity limiter: rescale any segment whose end
+  // slopes overshoot the secant (alpha² + beta² > 9).
+  for (int k = 0; k < n - 1; k++) {
+    if (delta[k].abs() <= 1e-14) {
+      m[k] = 0.0;
+      m[k + 1] = 0.0;
+    } else {
+      final double alpha = m[k] / delta[k];
+      final double beta = m[k + 1] / delta[k];
+      final double sq = alpha * alpha + beta * beta;
+      if (sq > 9.0) {
+        final double tau = 3.0 / math.sqrt(sq);
+        m[k] = tau * alpha * delta[k];
+        m[k + 1] = tau * beta * delta[k];
+      }
+    }
+  }
+  final double x = _clamp01(v);
+  final int seg = math.min((x / 0.25).floor(), n - 2);
+  final double t = (x - xs[seg]) / h[seg];
+  final double t2 = t * t;
+  final double t3 = t2 * t;
+  final double h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+  final double h10 = t3 - 2.0 * t2 + t;
+  final double h01 = -2.0 * t3 + 3.0 * t2;
+  final double h11 = t3 - t2;
+  return _clamp01(h00 * ys[seg] +
+      h10 * h[seg] * m[seg] +
+      h01 * ys[seg + 1] +
+      h11 * h[seg] * m[seg + 1]);
 }
 
 /// RGB (0..1) → HSL (h in degrees 0..360, s/l in 0..1) — the
@@ -474,10 +674,12 @@ List<int> buildComposedGradeLut(
 /// channel histogram-match curves. analyzeImage exposes channel
 /// means instead of gains/histograms, so the projection here
 /// uses the channel-mean RATIOS as the relative gains (the same
-/// inversion the toolbox's _project_temperature_tint performs:
-/// the R/B ratio sets temperature through r = 1 + 0.18t /
-/// b = 1 − 0.18t, the green residual then sets tint through
-/// g = 1 − 0.12ti), the median-luma ratio sets exposure, and
+/// inversion the toolbox's _project_temperature_tint performs,
+/// re-derived for the fix-round-4 ratio gains: the R/B ratio
+/// sets temperature through ln(ratio) / 0.48 — the gains are
+/// exp(0.22t) / exp(−0.26t) — the green residual then sets tint
+/// through −ln(green) / 0.12, green's gain being exp(−0.12ti)),
+/// the median-luma ratio sets exposure, and
 /// the percentile-spread ratio sets contrast in place of the
 /// toolbox's curve-based tone alignment. Bounded adaptation,
 /// stated plainly: same targets and same knob projection, from
@@ -509,13 +711,13 @@ GradeSettings continuityCorrectionGrade(
     }
   }
   final double ratioRb = relR / math.max(relB, 1e-6);
-  double temperature = (ratioRb - 1.0) / (0.18 * (ratioRb + 1.0));
+  double temperature = math.log(ratioRb) / 0.48;
   temperature = temperature.clamp(-1.0, 1.0).toDouble();
-  final double predR = 1.0 + 0.18 * temperature;
-  final double predB = 1.0 - 0.18 * temperature;
+  final double predR = math.exp(0.22 * temperature);
+  final double predB = math.exp(-0.26 * temperature);
   final double common = 0.5 * (relR / predR + relB / predB);
   final double greenTarget = common > 1e-6 ? relG / common : 1.0;
-  double tint = (1.0 - greenTarget) / 0.12;
+  double tint = -math.log(greenTarget) / 0.12;
   tint = tint.clamp(-1.0, 1.0).toDouble();
   final double refSpread = reference.p95Luma - reference.p5Luma;
   final double clipSpread = clip.p95Luma - clip.p5Luma;
@@ -570,8 +772,14 @@ GradeSettings autoGradeFromAnalysis(FrameAnalysis a) {
   final int contrast =
       (math.max(0.0, 0.62 - spread) * 0.55 * 100).round();
   // White balance: counter the cast between the channel means.
+  // The temperature factor is 1.125, rescaled from 1.5 exactly
+  // as color_grade.py's fix round 4 rescaled its grey-world
+  // factor (1.5 × 0.36/0.48) when the temperature axis widened
+  // from 0.18 to the 0.22/0.26 split — the suggestion's
+  // effective R/B correction is unchanged. Tint's coefficients
+  // did not move, so its factor stays 1.5.
   final int temperature =
-      (clampUnit((a.meanB - a.meanR) * 1.5, -0.6, 0.6) * 100).round();
+      (clampUnit((a.meanB - a.meanR) * 1.125, -0.6, 0.6) * 100).round();
   final int tint = (clampUnit(
         (a.meanG - 0.5 * (a.meanR + a.meanB)) * 1.5,
         -0.6,

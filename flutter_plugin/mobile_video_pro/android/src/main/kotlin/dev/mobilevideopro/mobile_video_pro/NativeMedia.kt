@@ -3641,7 +3641,31 @@ internal class NativeMediaEngine(
     // THE SHARED SPATIAL SPEC — the CPU still pass in
     // MobileVideoProPlugin.kt implements the same math on
     // bitmaps, and both sides document it identically:
-    //  - noise reduction: mix(pixel, 3x3-blur, 0.6 * amount)
+    //  - noise reduction (Color Studio fix rounds, replacing
+    //    the old mix(pixel, blur, 0.6 * amount)): the toolbox's
+    //    three-parameter NR (color_grade.py's
+    //    _apply_noise_reduction) — Y in YCrCb is bilateral-
+    //    filtered (sigmaColor = 0.45 * (1 - 0.87 * detail),
+    //    neighbourhood d 5, sigmaSpace 2.0) and blended by
+    //    nrLuminance; Cr/Cb are Gaussian-smoothed (sigma
+    //    0.6 + 2.4 * colEff) and blended by colEff =
+    //    max(nrColor, 0.75 * nrLuminance). The CPU still pass
+    //    implements this exactly; the GL pass approximates the
+    //    bilateral with its 9-tap kernel (edge-stopping range
+    //    weights over the blur taps) and the chroma Gaussian
+    //    with the same kernel — same constants, coarser taps.
+    //  - shadow chroma guard (fix rounds; color_grade.py's
+    //    _apply_shadow_chroma_guard, coherence-gated form):
+    //    in deep shadows (weight 1 - L/0.15) chroma is blended
+    //    toward a Gaussian blur's chroma by strength * 0.65 * w
+    //    and scaled by (1 - strength * 0.95 * w), where w is
+    //    gated by a chroma dead-zone ((mag - 0.01) / 0.03) and
+    //    by coherence (chroma's difference from the 3x3 median
+    //    chroma, ramped / 0.02), so deliberate shadow colour
+    //    survives and only incoherent blotch chroma is
+    //    crushed; luma is preserved exactly. The CPU pass runs
+    //    it pre-LUT (on the source) and again post-LUT; the GL
+    //    pass runs it once, on the decoded frame.
     //  - clarity: luma local contrast — delta =
     //    clamp((L - broadBlur(L)) * midtoneMask * amount * 1.25,
     //    ±0.1765), midtoneMask = 4L(1-L), applied by luma ratio
@@ -3686,7 +3710,17 @@ internal class NativeMediaEngine(
         val sharpen: Double,
         val perspectiveH: Double,
         val perspectiveV: Double,
-        val mask: MaskSpec?
+        val mask: MaskSpec?,
+        // Color Studio fix rounds (2026-12-09): the split NR
+        // triple and the shadow chroma guard. nrLuminance
+        // falls back to the legacy noiseReduction amount when
+        // an older Dart side sends only that; nrDetail's
+        // toolbox neutral is 0.5; shadowGuard 0 = off (an
+        // older Dart side never sends it).
+        val nrLuminance: Double = noiseReduction,
+        val nrColor: Double = 0.0,
+        val nrDetail: Double = 0.5,
+        val shadowGuard: Double = 0.0
     )
 
     data class PreRenderOutcome(
@@ -3984,6 +4018,9 @@ internal class NativeMediaEngine(
             val uFineTexel = GLES20.glGetUniformLocation(program, "uFineTexel")
             val uMaskTexel = GLES20.glGetUniformLocation(program, "uMaskTexel")
             val uAmounts = GLES20.glGetUniformLocation(program, "uAmounts")
+            val uNrParams = GLES20.glGetUniformLocation(program, "uNrParams")
+            val uPixelTexel = GLES20.glGetUniformLocation(program, "uPixelTexel")
+            val uGuardTexel = GLES20.glGetUniformLocation(program, "uGuardTexel")
             val uPersp = GLES20.glGetUniformLocation(program, "uPersp")
             val uGrainSeed = GLES20.glGetUniformLocation(program, "uGrainSeed")
             val uMaskRect = GLES20.glGetUniformLocation(program, "uMaskRect")
@@ -4054,6 +4091,19 @@ internal class NativeMediaEngine(
                     uAmounts,
                     spec.vignette.toFloat(), spec.grain.toFloat(),
                     spec.clarity.toFloat(), spec.noiseReduction.toFloat()
+                )
+                GLES20.glUniform4f(
+                    uNrParams,
+                    spec.nrLuminance.toFloat(), spec.nrColor.toFloat(),
+                    spec.nrDetail.toFloat(), spec.shadowGuard.toFloat()
+                )
+                GLES20.glUniform2f(
+                    uPixelTexel,
+                    (1.0 / outW).toFloat(), (1.0 / outH).toFloat()
+                )
+                GLES20.glUniform2f(
+                    uGuardTexel,
+                    (1.5 / outW).toFloat(), (1.5 / outH).toFloat()
                 )
                 // Sharpen rides in uMaskParams.w when no mask;
                 // the shader reads it from its own uniform below.
@@ -4187,7 +4237,11 @@ internal class NativeMediaEngine(
         // the same rotation + SurfaceTexture transform the
         // composite pass applies, so neighbours land on the
         // right texels. uAmounts = (vignette, grain, clarity,
-        // noiseReduction); uMaskParams = (oval, feather,
+        // noiseReduction — the last now only mirrors the NR
+        // luminance for older tooling; the shader reads the
+        // split triple from uNrParams); uNrParams =
+        // (nrLuminance, nrColor, nrDetail, shadowGuard);
+        // uMaskParams = (oval, feather,
         // strength, enabled).
         const val FRAGMENT_SHADER = """
             #extension GL_OES_EGL_image_external : require
@@ -4201,6 +4255,9 @@ internal class NativeMediaEngine(
             uniform vec2 uFineTexel;
             uniform vec2 uMaskTexel;
             uniform vec4 uAmounts;
+            uniform vec4 uNrParams;
+            uniform vec2 uPixelTexel;
+            uniform vec2 uGuardTexel;
             uniform float uSharpen;
             uniform mat3 uPersp;
             uniform float uGrainSeed;
@@ -4227,6 +4284,109 @@ internal class NativeMediaEngine(
             float luma(vec3 c) {
                 return dot(c, vec3(0.2126, 0.7152, 0.0722));
             }
+            float luma601(vec3 c) {
+                return dot(c, vec3(0.299, 0.587, 0.114));
+            }
+            vec3 rgbToYCrCb(vec3 c) {
+                float y = luma601(c);
+                return vec3(y, 0.713 * (c.r - y) + 0.5,
+                    0.564 * (c.b - y) + 0.5);
+            }
+            vec3 yCrCbToRgb(vec3 ycc) {
+                float cr = ycc.y - 0.5;
+                float cb = ycc.z - 0.5;
+                return vec3(ycc.x + 1.403 * cr,
+                    ycc.x - 0.714 * cr - 0.344 * cb,
+                    ycc.x + 1.773 * cb);
+            }
+            void btap(vec2 uv, vec2 off, float kw, float y0,
+                    float inv, inout float wsum, inout float ysum) {
+                float y = luma601(sampleAt(uv + off));
+                float d = y - y0;
+                float w = kw * exp(-(d * d) * inv);
+                wsum += w;
+                ysum += w * y;
+            }
+            float bilateralY(vec2 uv, float y0, float sigmaColor) {
+                float inv = 1.0 / (2.0 * sigmaColor * sigmaColor);
+                float wsum = 4.0;
+                float ysum = 4.0 * y0;
+                btap(uv, vec2(uFineTexel.x, 0.0), 2.0, y0, inv, wsum, ysum);
+                btap(uv, vec2(-uFineTexel.x, 0.0), 2.0, y0, inv, wsum, ysum);
+                btap(uv, vec2(0.0, uFineTexel.y), 2.0, y0, inv, wsum, ysum);
+                btap(uv, vec2(0.0, -uFineTexel.y), 2.0, y0, inv, wsum, ysum);
+                btap(uv, uFineTexel, 1.0, y0, inv, wsum, ysum);
+                btap(uv, -uFineTexel, 1.0, y0, inv, wsum, ysum);
+                btap(uv, vec2(uFineTexel.x, -uFineTexel.y), 1.0, y0, inv, wsum, ysum);
+                btap(uv, vec2(-uFineTexel.x, uFineTexel.y), 1.0, y0, inv, wsum, ysum);
+                return ysum / wsum;
+            }
+            vec3 noiseReduce(vec3 col, vec2 uv) {
+                float lumAmt = uNrParams.x;
+                float colAmt = uNrParams.y;
+                float colEff = lumAmt > 0.0
+                    ? max(colAmt, 0.75 * lumAmt) : colAmt;
+                if (lumAmt <= 0.0 && colEff <= 0.0) return col;
+                vec3 ycc = rgbToYCrCb(col);
+                float y = ycc.x;
+                if (lumAmt > 0.0) {
+                    float sigmaColor = 0.45 * (1.0 - 0.87 * uNrParams.z);
+                    y = mix(y, bilateralY(uv, y, sigmaColor), lumAmt);
+                }
+                float cr = ycc.y;
+                float cb = ycc.z;
+                if (colEff > 0.0) {
+                    vec3 bycc = rgbToYCrCb(blurAt(uv, uFineTexel));
+                    cr = mix(cr, bycc.y, colEff);
+                    cb = mix(cb, bycc.z, colEff);
+                }
+                return clamp(yCrCbToRgb(vec3(y, cr, cb)), 0.0, 1.0);
+            }
+            #define CS(a, b) t = min(a, b); b = max(a, b); a = t;
+            vec3 median3x3(vec2 uv) {
+                vec2 px = uPixelTexel;
+                vec3 s0 = sampleAt(uv + vec2(-px.x, -px.y));
+                vec3 s1 = sampleAt(uv + vec2(0.0, -px.y));
+                vec3 s2 = sampleAt(uv + vec2(px.x, -px.y));
+                vec3 s3 = sampleAt(uv + vec2(-px.x, 0.0));
+                vec3 s4 = sampleAt(uv);
+                vec3 s5 = sampleAt(uv + vec2(px.x, 0.0));
+                vec3 s6 = sampleAt(uv + vec2(-px.x, px.y));
+                vec3 s7 = sampleAt(uv + vec2(0.0, px.y));
+                vec3 s8 = sampleAt(uv + vec2(px.x, px.y));
+                vec3 t;
+                CS(s0, s1); CS(s2, s3); CS(s4, s5); CS(s6, s7);
+                CS(s1, s2); CS(s3, s4); CS(s5, s6); CS(s7, s8);
+                CS(s0, s1); CS(s2, s3); CS(s4, s5); CS(s6, s7);
+                CS(s1, s2); CS(s3, s4); CS(s5, s6); CS(s7, s8);
+                CS(s0, s1); CS(s2, s3); CS(s4, s5); CS(s6, s7);
+                CS(s1, s2); CS(s3, s4); CS(s5, s6); CS(s7, s8);
+                CS(s0, s1); CS(s2, s3); CS(s4, s5); CS(s6, s7);
+                CS(s1, s2); CS(s3, s4); CS(s5, s6); CS(s7, s8);
+                CS(s0, s1); CS(s2, s3); CS(s4, s5); CS(s6, s7);
+                return s4;
+            }
+            #undef CS
+            vec3 shadowGuard(vec3 col, vec2 uv, float strength) {
+                float l = luma(col);
+                float w = clamp(1.0 - l / 0.15, 0.0, 1.0);
+                if (w <= 0.0) return col;
+                vec3 chroma = col - l;
+                float chromaMag = max(abs(chroma.r),
+                    max(abs(chroma.g), abs(chroma.b)));
+                float gate = clamp((chromaMag - 0.01) / 0.03, 0.0, 1.0);
+                vec3 med = median3x3(uv);
+                vec3 medChroma = med - luma(med);
+                vec3 diff = abs(chroma - medChroma);
+                float diffMag = max(diff.r, max(diff.g, diff.b));
+                w *= gate * clamp(diffMag / 0.02, 0.0, 1.0);
+                if (w <= 0.0) return col;
+                vec3 blurred = blurAt(uv, uGuardTexel);
+                vec3 blurChroma = blurred - luma(blurred);
+                chroma = mix(chroma, blurChroma, strength * 0.65 * w);
+                chroma *= 1.0 - strength * 0.95 * w;
+                return clamp(l + chroma, 0.0, 1.0);
+            }
             float hash(vec2 p) {
                 return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
             }
@@ -4235,9 +4395,12 @@ internal class NativeMediaEngine(
                 vec2 suv = hp.xy / hp.z;
                 vec3 col = sampleAt(suv);
                 float l = luma(col);
-                if (uAmounts.w > 0.0) {
-                    vec3 blurred = blurAt(suv, uFineTexel);
-                    col = mix(col, blurred, uAmounts.w * 0.6);
+                if (uNrParams.x > 0.0 || uNrParams.y > 0.0) {
+                    col = noiseReduce(col, suv);
+                    l = luma(col);
+                }
+                if (uNrParams.w > 0.0) {
+                    col = shadowGuard(col, suv, uNrParams.w);
                     l = luma(col);
                 }
                 float delta = 0.0;

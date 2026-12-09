@@ -3170,6 +3170,22 @@ const List<String> kCurveChannelNames = <String>[
 /// spatial still pipeline in preview; the two implementations
 /// share one math spec (see NativeMedia.kt's grade shader and
 /// MobileVideoProPlugin.kt's spatial still pass).
+///
+/// The Color Studio fix rounds (2026-12-09) split noise
+/// reduction into the toolbox's three parameters —
+/// [nrLuminance], [nrColor], [nrDetail] — mirroring
+/// color_grade.py's noise_reduction dict (bilateral on Y in
+/// YCrCb, a chroma floor of max(color, 0.75·luminance), and
+/// Detail mapped to the bilateral's sigmaColor). The legacy
+/// single [noiseReduction] stays as the pre-split field:
+/// projects saved before the split carry only it, and the
+/// effective getters below fold it in (legacy amount →
+/// luminance, color 0 — the native chroma floor then supplies
+/// 0.75·luminance of chroma smoothing — detail at the
+/// toolbox's 0.5 default), so old grades keep denoising.
+/// [noiseReduction] is also kept as a mirror of the effective
+/// luminance whenever the split sliders are touched, so older
+/// app builds reading a new project still see an NR amount.
 /// One layer in a grade STACK (R3 fix round): a full
 /// [GradeSettings] plus a strength 0..100 and an enabled
 /// flag. A stack applies its layers IN ORDER — layer 1
@@ -3296,11 +3312,29 @@ GradeSettings spatialMergeOf(List<GradeLayer> layers) {
     vignette: pick((GradeSettings g) => g.vignette),
     grain: pick((GradeSettings g) => g.grain),
     clarity: pick((GradeSettings g) => g.clarity),
-    noiseReduction: pick((GradeSettings g) => g.noiseReduction),
+    noiseReduction: pick((GradeSettings g) => g.effNrLuminance),
+    nrLuminance: pick((GradeSettings g) => g.effNrLuminance),
+    nrColor: pick((GradeSettings g) => g.effNrColor),
+    nrDetail: pickNrDetail(layers),
     sharpen: pick((GradeSettings g) => g.sharpen),
     perspectiveH: pick((GradeSettings g) => g.perspectiveH),
     perspectiveV: pick((GradeSettings g) => g.perspectiveV),
   );
+}
+
+/// The merged NR detail for a stack: the LAST enabled layer
+/// whose NR is active (split or legacy) contributes its
+/// effective detail; the toolbox default 50 when none is.
+int pickNrDetail(List<GradeLayer> layers) {
+  int v = 50;
+  for (final GradeLayer l in layers) {
+    if (!l.enabled) continue;
+    if (l.settings.effNrLuminance != 0 ||
+        l.settings.effNrColor != 0) {
+      v = l.settings.effNrDetail;
+    }
+  }
+  return v;
 }
 
 class GradeSettings {
@@ -3321,6 +3355,9 @@ class GradeSettings {
     this.grain = 0,
     this.clarity = 0,
     this.noiseReduction = 0,
+    this.nrLuminance = 0,
+    this.nrColor = 0,
+    this.nrDetail = 50,
     this.sharpen = 0,
     this.perspectiveH = 0,
     this.perspectiveV = 0,
@@ -3375,6 +3412,10 @@ class GradeSettings {
       grain: readAmount('grain'),
       clarity: readAmount('clarity'),
       noiseReduction: readAmount('noiseReduction'),
+      nrLuminance: readAmount('nrLuminance'),
+      nrColor: readAmount('nrColor'),
+      nrDetail: ((json['nrDetail'] as num?)?.toInt() ?? 50)
+          .clamp(0, 100),
       sharpen: readAmount('sharpen'),
       perspectiveH: read('perspectiveH'),
       perspectiveV: read('perspectiveV'),
@@ -3404,8 +3445,42 @@ class GradeSettings {
   final int vignette;
   final int grain;
   final int clarity;
+
+  /// The legacy single noise-reduction amount (pre-split
+  /// projects carry only this). Kept as a mirror of
+  /// [effNrLuminance] once the split sliders are touched.
   final int noiseReduction;
+
+  /// The split NR parameters (Color Studio fix rounds):
+  /// luminance and color strengths 0..100, and detail
+  /// 0..100 with the toolbox's neutral at 50 (it shapes the
+  /// bilateral's sigmaColor; on its own it changes nothing,
+  /// exactly as color_grade.py's neutrality check ignores
+  /// detail). All three default to the legacy fold-in — see
+  /// the effective getters.
+  final int nrLuminance;
+  final int nrColor;
+  final int nrDetail;
+
   final int sharpen;
+
+  /// True when the split NR fields carry the grade's NR
+  /// (either split strength set).
+  bool get _nrSplitActive => nrLuminance != 0 || nrColor != 0;
+
+  /// Effective NR luminance: the split value when the split
+  /// is active, else the legacy single amount.
+  int get effNrLuminance =>
+      _nrSplitActive ? nrLuminance : noiseReduction;
+
+  /// Effective NR color: the split value when active, else
+  /// 0 — the native side's chroma floor (max(color,
+  /// 0.75·luminance)) still smooths chroma for legacy grades.
+  int get effNrColor => _nrSplitActive ? nrColor : 0;
+
+  /// Effective NR detail: the split value when active, else
+  /// the toolbox default 50.
+  int get effNrDetail => _nrSplitActive ? nrDetail : 50;
 
   // Geometry group (−100..+100, GL/CPU grade pass only).
   final int perspectiveH;
@@ -3528,6 +3603,8 @@ class GradeSettings {
       grain == 0 &&
       clarity == 0 &&
       noiseReduction == 0 &&
+      nrLuminance == 0 &&
+      nrColor == 0 &&
       sharpen == 0 &&
       perspectiveH == 0 &&
       perspectiveV == 0 &&
@@ -3561,7 +3638,8 @@ class GradeSettings {
       vignette > 0 ||
       grain > 0 ||
       clarity > 0 ||
-      noiseReduction > 0 ||
+      effNrLuminance > 0 ||
+      effNrColor > 0 ||
       sharpen > 0;
 
   /// True when a perspective tilt is set.
@@ -3574,7 +3652,8 @@ class GradeSettings {
       ..write('$exposure,$contrast,$highlights,$shadows,'
           '$whites,$blacks,$brilliance,$fade,$saturation,$vibrance,'
           '$temperature,$tint|$vignette,$grain,$clarity,'
-          '$noiseReduction,$sharpen|$perspectiveH,$perspectiveV|');
+          '$effNrLuminance,$effNrColor,$effNrDetail,$sharpen|'
+          '$perspectiveH,$perspectiveV|');
     for (int i = 0; i < 8; i++) {
       for (int c = 0; c < 3; c++) {
         b.write('${hslAt(i, c)},');
@@ -3601,13 +3680,26 @@ class GradeSettings {
   /// project's mask-blur region, when one is set. Returns null
   /// when nothing spatial, geometric, or masked is active — the
   /// caller then skips the native grade pass entirely.
+  ///
+  /// Noise reduction rides as the split triple (the legacy
+  /// 'noiseReduction' key carries the effective luminance, so
+  /// an older native build still denoises), and 'shadowGuard'
+  /// carries the toolbox's always-on shadow chroma guard
+  /// strength (color_grade.py's shadow_guard default 1.0). The
+  /// guard only rides when this map exists at all — a
+  /// LUT-only grade renders through the LUT alone, without the
+  /// guard; see the ship report for that scoping.
   Map<String, Object?>? spatialParams(MaskBlurRegion? mask) {
     if (!hasSpatial && !hasGeometry && mask == null) return null;
     return <String, Object?>{
       'vignette': vignette / 100.0,
       'grain': grain / 100.0,
       'clarity': clarity / 100.0,
-      'noiseReduction': noiseReduction / 100.0,
+      'noiseReduction': effNrLuminance / 100.0,
+      'nrLuminance': effNrLuminance / 100.0,
+      'nrColor': effNrColor / 100.0,
+      'nrDetail': effNrDetail / 100.0,
+      'shadowGuard': 1.0,
       'sharpen': sharpen / 100.0,
       'perspectiveH': perspectiveH / 100.0,
       'perspectiveV': perspectiveV / 100.0,
@@ -3632,6 +3724,9 @@ class GradeSettings {
     int? grain,
     int? clarity,
     int? noiseReduction,
+    int? nrLuminance,
+    int? nrColor,
+    int? nrDetail,
     int? sharpen,
     int? perspectiveH,
     int? perspectiveV,
@@ -3656,6 +3751,9 @@ class GradeSettings {
       grain: grain ?? this.grain,
       clarity: clarity ?? this.clarity,
       noiseReduction: noiseReduction ?? this.noiseReduction,
+      nrLuminance: nrLuminance ?? this.nrLuminance,
+      nrColor: nrColor ?? this.nrColor,
+      nrDetail: nrDetail ?? this.nrDetail,
       sharpen: sharpen ?? this.sharpen,
       perspectiveH: perspectiveH ?? this.perspectiveH,
       perspectiveV: perspectiveV ?? this.perspectiveV,
@@ -3685,6 +3783,9 @@ class GradeSettings {
       if (grain != 0) 'grain': grain,
       if (clarity != 0) 'clarity': clarity,
       if (noiseReduction != 0) 'noiseReduction': noiseReduction,
+      if (nrLuminance != 0) 'nrLuminance': nrLuminance,
+      if (nrColor != 0) 'nrColor': nrColor,
+      if (nrDetail != 50) 'nrDetail': nrDetail,
       if (sharpen != 0) 'sharpen': sharpen,
       if (perspectiveH != 0) 'perspectiveH': perspectiveH,
       if (perspectiveV != 0) 'perspectiveV': perspectiveV,

@@ -17725,6 +17725,7 @@ class _EditorScreenState extends State<EditorScreen> {
       int value,
       GradeSettings Function(GradeSettings g, int v) apply, {
       int min = -100,
+      int resetValue = 0,
       List<Color>? gradient,
     }) {
       return _GradeSliderRow(
@@ -17735,7 +17736,7 @@ class _EditorScreenState extends State<EditorScreen> {
         onChanged: (double v) => _setGrade(apply(_grade, v.round())),
         onChangeEnd: () => _persistGrade(),
         onReset: () {
-          _setGrade(apply(_grade, 0));
+          _setGrade(apply(_grade, resetValue));
           _persistGrade();
         },
       );
@@ -18441,10 +18442,37 @@ class _EditorScreenState extends State<EditorScreen> {
                   ),
                   slider(
                     'Noise Reduction',
-                    _grade.noiseReduction,
-                    (GradeSettings g, int v) =>
-                        g.copyWith(noiseReduction: v),
+                    _grade.effNrLuminance,
+                    (GradeSettings g, int v) => g.copyWith(
+                      nrLuminance: v,
+                      noiseReduction: v,
+                      nrColor: g.effNrColor,
+                      nrDetail: g.effNrDetail,
+                    ),
                     min: 0,
+                  ),
+                  slider(
+                    'Noise Color',
+                    _grade.effNrColor,
+                    (GradeSettings g, int v) => g.copyWith(
+                      nrLuminance: g.effNrLuminance,
+                      noiseReduction: g.effNrLuminance,
+                      nrColor: v,
+                      nrDetail: g.effNrDetail,
+                    ),
+                    min: 0,
+                  ),
+                  slider(
+                    'Noise Detail',
+                    _grade.effNrDetail,
+                    (GradeSettings g, int v) => g.copyWith(
+                      nrLuminance: g.effNrLuminance,
+                      noiseReduction: g.effNrLuminance,
+                      nrColor: g.effNrColor,
+                      nrDetail: v,
+                    ),
+                    min: 0,
+                    resetValue: 50,
                   ),
                   slider(
                     'Sharpen',
