@@ -615,7 +615,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
       gradient: LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
-        colors: <Color>[Color(0xFF101013), VydraColors.background],
+        colors: <Color>[Color(0xFF07090D), VydraColors.background],
       ),
     );
     // LANDSCAPE (whole-app pro language, Sheroz 2026-12-07):
@@ -763,7 +763,6 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
               style: TextStyle(
-                fontFamily: 'Playfair Display',
                 fontSize: 18,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 2.2,
@@ -835,7 +834,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               ),
               child: Icon(
                 _playing ? Icons.pause : Icons.play_arrow,
-                color: const Color(0xFF09090B),
+                color: VydraColors.onAccent,
               ),
             ),
           ),
@@ -1209,7 +1208,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                 top: 0,
                 bottom: 0,
                 child: Container(
-                  color: const Color(0x1FD9BB8E),
+                  color: const Color(0x1F2FE6A8),
                 ),
               ),
           ],
@@ -1739,14 +1738,14 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                   top: 0,
                   bottom: 0,
                   width: 5,
-                  child: Container(color: const Color(0x66D9BB8E)),
+                  child: Container(color: const Color(0x662FE6A8)),
                 ),
                 Positioned(
                   right: 0,
                   top: 0,
                   bottom: 0,
                   width: 5,
-                  child: Container(color: const Color(0x66D9BB8E)),
+                  child: Container(color: const Color(0x662FE6A8)),
                 ),
               ],
             ),
@@ -2132,7 +2131,6 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             const Text(
               'Effects',
               style: TextStyle(
-                fontFamily: 'Playfair Display',
                 fontSize: 15.5,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.8,
@@ -2392,7 +2390,6 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
         const Text(
           'Noise Reduce',
           style: TextStyle(
-            fontFamily: 'Playfair Display',
             fontSize: 14,
             fontWeight: FontWeight.w700,
             letterSpacing: 0.8,
@@ -2492,7 +2489,6 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
         const Text(
           'Variations — many sounds from one sound',
           style: TextStyle(
-            fontFamily: 'Playfair Display',
             fontSize: 15.5,
             fontWeight: FontWeight.w700,
             letterSpacing: 0.8,

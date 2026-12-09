@@ -76,9 +76,9 @@ class VydraApp extends StatelessWidget {
   }
 }
 
-/// The Vydra wordmark in chrome-silver gradient (the metal
-/// logo treatment from the install screen and Sheroz's Home
-/// reference).
+/// The Vydra wordmark (Aurora, 2026-12-10): clean sans,
+/// letter-spaced caps in plain white — no metal gradient, no
+/// serif. The wordmark is type, not jewellery.
 class VydraWordmark extends StatelessWidget {
   const VydraWordmark({super.key, this.fontSize = 26});
 
@@ -86,18 +86,13 @@ class VydraWordmark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ShaderMask(
-      shaderCallback: (Rect bounds) =>
-          VydraColors.silverGradient.createShader(bounds),
-      child: Text(
-        'Vydra',
-        style: TextStyle(
-          fontFamily: 'Playfair Display',
-          fontSize: fontSize,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 0.2,
-          color: Colors.white,
-        ),
+    return Text(
+      'VYDRA',
+      style: TextStyle(
+        fontSize: fontSize,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 3.2,
+        color: VydraColors.textPrimary,
       ),
     );
   }
@@ -188,7 +183,7 @@ class _SpeedCurvePainter extends CustomPainter {
       canvas.drawCircle(
         center,
         selected ? 9 : 7,
-        Paint()..color = const Color(0xFF131317),
+        Paint()..color = VydraColors.surface,
       );
       canvas.drawCircle(
         center,
@@ -257,11 +252,11 @@ class _ChromeEmblemPainter extends CustomPainter {
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
       colors: <Color>[
-        Color(0xFFEACC9C),
-        Color(0xFFD9BB8E),
-        Color(0xFFC8AA7F),
-        Color(0xFFA68B63),
-        Color(0xFF8E7553),
+        Color(0xFF6FF5C0),
+        Color(0xFF2FE6A8),
+        Color(0xFF22CE93),
+        Color(0xFF17AC79),
+        Color(0xFF0E8A5F),
       ],
       stops: <double>[0.0, 0.35, 0.55, 0.8, 1.0],
     ).createShader(full);
@@ -382,7 +377,7 @@ class _ChromeEmblemPainter extends CustomPainter {
           RRect.fromRectAndRadius(slatRect, Radius.circular(0.03 * s)),
         );
         canvas.drawRect(slatRect, body);
-        final Paint stripe = Paint()..color = const Color(0xFFEACC9C);
+        final Paint stripe = Paint()..color = const Color(0xFF6FF5C0);
         for (int i = -1; i < 5; i++) {
           final Path band = Path()
             ..moveTo((i * 0.19 - 0.37) * s, 0.09 * s)
@@ -1373,11 +1368,11 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               children: <Widget>[
                 item(0, Icons.home_outlined, 'Home', VydraColors.silver),
                 item(1, Icons.folder_outlined, 'Projects',
-                    const Color(0xFF64B5F6)),
+                    VydraColors.accent),
                 item(2, Icons.workspace_premium_outlined, 'Premium',
-                    const Color(0xFFD9BB8E)),
+                    VydraColors.passAccent),
                 item(3, Icons.person_outline, 'Profile',
-                    const Color(0xFFB388FF)),
+                    VydraColors.accent),
               ],
             ),
           ),
@@ -1474,13 +1469,13 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                 item(0, Icons.home_outlined, 'Home', VydraColors.silver),
                 divider(),
                 item(1, Icons.folder_outlined, 'Projects',
-                    const Color(0xFF64B5F6)),
+                    VydraColors.accent),
                 divider(),
                 item(2, Icons.workspace_premium_outlined, 'Premium',
-                    const Color(0xFFD9BB8E)),
+                    VydraColors.passAccent),
                 divider(),
                 item(3, Icons.person_outline, 'Profile',
-                    const Color(0xFFB388FF)),
+                    VydraColors.accent),
                 const Spacer(),
               ],
             ),
@@ -1498,7 +1493,6 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       child: Text(
         title,
         style: const TextStyle(
-          fontFamily: 'Playfair Display',
           fontSize: 26,
           fontWeight: FontWeight.w700,
           color: VydraColors.textPrimary,
@@ -1601,7 +1595,6 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         const Text(
           'Your Projects',
           style: TextStyle(
-            fontFamily: 'Playfair Display',
             fontSize: 20,
             fontWeight: FontWeight.w700,
             color: VydraColors.textPrimary,
@@ -1700,7 +1693,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                 const Icon(
                   Icons.workspace_premium,
                   size: 13,
-                  color: Color(0xFFD9BB8E),
+                  color: VydraColors.passAccent,
                 ),
                 const SizedBox(width: 5),
                 Text(
@@ -1754,7 +1747,6 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           const Text(
             'No projects yet',
             style: TextStyle(
-              fontFamily: 'Playfair Display',
               fontSize: 20,
               fontWeight: FontWeight.w700,
               color: VydraColors.textPrimary,
@@ -2203,7 +2195,6 @@ class _StudioCard extends StatelessWidget {
                             Text(
                               name,
                               style: const TextStyle(
-                                fontFamily: 'Playfair Display',
                                 fontSize: 17,
                                 fontWeight: FontWeight.w700,
                                 color: VydraColors.textPrimary,
@@ -2248,7 +2239,6 @@ class _StudioCard extends StatelessWidget {
                             Text(
                               name,
                               style: const TextStyle(
-                                fontFamily: 'Playfair Display',
                                 fontSize: 16,
                                 fontWeight: FontWeight.w700,
                                 color: VydraColors.textPrimary,
@@ -2995,7 +2985,7 @@ class _PenPainter extends CustomPainter {
       canvas.drawPath(
         path,
         Paint()
-          ..color = const Color(0xFFC8AA7F)
+          ..color = const Color(0xFF2FE6A8)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2.5
           ..strokeCap = StrokeCap.round
@@ -3034,7 +3024,7 @@ class _PenPainter extends CustomPainter {
       canvas.drawCircle(
         at(i),
         7,
-        Paint()..color = const Color(0xFFC8AA7F),
+        Paint()..color = const Color(0xFF2FE6A8),
       );
       canvas.drawCircle(
         at(i),
@@ -4626,7 +4616,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Text(
                   'Import',
                   style: TextStyle(
-                    fontFamily: 'Playfair Display',
                     fontSize: 18,
                     fontWeight: FontWeight.w700,
                     color: VydraColors.textPrimary,
@@ -4767,7 +4756,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Text(
                   'Add audio',
                   style: TextStyle(
-                    fontFamily: 'Playfair Display',
                     fontSize: 18,
                     fontWeight: FontWeight.w700,
                     color: VydraColors.textPrimary,
@@ -5657,7 +5645,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   /// Adds a shape layer of [shapeKind] with the house
-  /// defaults (gold fill, no stroke).
+  /// defaults (mint fill, no stroke).
   void _addShape(String shapeKind) {
     final int stamp = DateTime.now().microsecondsSinceEpoch;
     _createShapeLayer(
@@ -5666,7 +5654,7 @@ class _EditorScreenState extends State<EditorScreen> {
         kind: 'shape',
         overlayId: '$stamp',
         shapeKind: shapeKind,
-        fillArgb: 0xFFC8AA7F,
+        fillArgb: 0xFF2FE6A8,
       ),
     );
   }
@@ -9289,7 +9277,6 @@ class _EditorScreenState extends State<EditorScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontFamily: 'Playfair Display',
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 1.6,
@@ -9368,15 +9355,22 @@ class _EditorScreenState extends State<EditorScreen> {
   /// One tab in the landscape rail: the slim bar's item
   /// turned vertical — a gold line icon, the name under it
   /// ONLY while the tab is selected, a light pill behind the
-  /// selected tab, and deep bronze for the unselected icons
+  /// selected tab, and muted slate for the unselected icons
   /// (the same colours as _buildTabItem, so the two
   /// navigation patterns read as one system in the two
   /// orientations).
   Widget _buildRailItem(int index) {
     final EditorTab tab = _activeTabs[index];
     final bool selected = index == _tab;
+    // Aurora: the selected colour is mint — except the AI
+    // Studio and Export & License (Pass) tabs, which take
+    // the violet secondary.
+    final Color selectedColor =
+        (tab.label == 'AI Studio' || tab.label == 'Export & License')
+            ? VydraColors.passAccent
+            : VydraColors.accent;
     final Color iconColor =
-        selected ? VydraColors.accent : const Color(0xFFA68B63);
+        selected ? selectedColor : VydraColors.textSecondary;
     return Semantics(
       button: true,
       selected: selected,
@@ -9414,7 +9408,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       fontSize: 8.5,
                       height: 1.1,
                       fontWeight: FontWeight.w600,
-                      color: VydraColors.accent,
+                      color: selectedColor,
                     ),
                   ),
                 ],
@@ -9767,8 +9761,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Icon(
                   Icons.workspace_premium_outlined,
                   size: 22,
-                  // Vydra Pass gold — its signature colour.
-                  color: Color(0xFFD9BB8E),
+                  // Vydra Pass violet — its signature colour.
+                  color: VydraColors.passAccent,
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -9840,22 +9834,28 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// One tab in the slim glass bar: a GOLD line icon, and —
+  /// One tab in the slim glass bar: a mint line icon, and —
   /// icons only (Sheroz, 2026-12-07) — the tab's name under
   /// it ONLY while the tab is selected; the other five are
   /// icon-only, their names carried by Semantics and the
   /// long-press tooltip. The selected tab sits on a light
-  /// pill. Unselected icons wear the ramp's deep bronze so
-  /// the bar reads gold-on-black at rest, brightening to
-  /// full champagne when selected.
+  /// pill. Unselected icons wear muted slate so
+  /// the bar reads quiet-on-ink at rest, brightening to
+  /// full mint when selected.
   Widget _buildTabItem(int index) {
     final EditorTab tab = _activeTabs[index];
     final bool selected = index == _tab;
+    // Aurora: mint when selected — violet for the AI Studio
+    // and Export & License (Pass) tabs (see _buildRailItem).
+    final Color selectedColor =
+        (tab.label == 'AI Studio' || tab.label == 'Export & License')
+            ? VydraColors.passAccent
+            : VydraColors.accent;
     final Color foreground =
-        selected ? VydraColors.accent : VydraColors.textSecondary;
+        selected ? selectedColor : VydraColors.textSecondary;
     final Color iconColor = selected
-        ? VydraColors.accent
-        : const Color(0xFFA68B63);
+        ? selectedColor
+        : VydraColors.textSecondary;
     return Semantics(
       button: true,
       selected: selected,
@@ -11872,7 +11872,6 @@ class _EditorScreenState extends State<EditorScreen> {
               Text(
                 'Export in background',
                 style: TextStyle(
-                  fontFamily: 'Playfair Display',
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 1.1,
@@ -12188,7 +12187,6 @@ class _EditorScreenState extends State<EditorScreen> {
                   overflow: TextOverflow.ellipsis,
                   style: studio
                       ? const TextStyle(
-                          fontFamily: 'Playfair Display',
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 1.1,
@@ -24205,7 +24203,6 @@ class _EditorScreenState extends State<EditorScreen> {
           Text(
             title,
             style: const TextStyle(
-              fontFamily: 'Playfair Display',
               fontSize: 12,
               fontWeight: FontWeight.w700,
               color: VydraColors.accent,
@@ -24431,7 +24428,6 @@ class _EditorScreenState extends State<EditorScreen> {
                           child: Text(
                             'Beat & Blend',
                             style: TextStyle(
-                              fontFamily: 'Playfair Display',
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
                               color: VydraColors.accent,
@@ -24567,7 +24563,7 @@ class _EditorScreenState extends State<EditorScreen> {
           style: TextStyle(
             fontSize: 10,
             fontWeight: FontWeight.w700,
-            color: active ? const Color(0xFF1A1409) : VydraColors.textSecondary,
+            color: active ? VydraColors.onAccent : VydraColors.textSecondary,
           ),
         ),
       ),
@@ -24711,7 +24707,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Text(
                   'Add track',
                   style: TextStyle(
-                    fontFamily: 'Playfair Display',
                     fontSize: 18,
                     fontWeight: FontWeight.w700,
                     color: VydraColors.textPrimary,
@@ -25323,7 +25318,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                                               .silver,
                                                           border: Border.all(
                                                             color: const Color(
-                                                              0xFF09090B,
+                                                              0xFF0A0D12,
                                                             ),
                                                             width: 1,
                                                           ),
@@ -25370,7 +25365,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                                     ),
                                                     decoration: BoxDecoration(
                                                       color: const Color(
-                                                        0xB809090B,
+                                                        0xB80A0D12,
                                                       ),
                                                       borderRadius:
                                                           BorderRadius
@@ -26615,7 +26610,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       bottom: 0,
                       child: Container(
                         decoration: BoxDecoration(
-                          color: const Color(0x26D9BB8E),
+                          color: const Color(0x262FE6A8),
                           border: Border.all(
                             color: VydraColors.silver,
                             width: 1,
@@ -26749,7 +26744,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                           ),
                                           border: Border(
                                             top: BorderSide(
-                                              color: Color(0xFFD9BB8E),
+                                              color: Color(0xFF2FE6A8),
                                               width: 1.2,
                                             ),
                                           ),
@@ -26765,7 +26760,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                           vertical: 1,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: const Color(0xB309090B),
+                                          color: const Color(0xB30A0D12),
                                           borderRadius:
                                               BorderRadius.circular(3),
                                         ),
@@ -32321,7 +32316,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Text(
                   'Settings',
                   style: TextStyle(
-                    fontFamily: 'Playfair Display',
                     fontSize: 18,
                     fontWeight: FontWeight.w700,
                     color: VydraColors.textPrimary,
@@ -32415,11 +32409,12 @@ class _EditorScreenState extends State<EditorScreen> {
   /// line under it, and the settings gear at the top-right.
   /// The editor header (VYDRA STUDIO round, from Sheroz's
   /// mockup): back chevron + the open studio's name in small
-  /// caps at the left; the serif VYDRA STUDIO wordmark
+  /// caps at the left; the VYDRA STUDIO wordmark (Aurora:
+  /// clean sans, letter-spaced)
   /// centred, with the REAL AI connection status under it —
   /// the live provider's name when one is connected, "Not
   /// connected" otherwise, never a faked status; at the
-  /// right, the gold-filled Export & License / VYDRA Pass
+  /// right, the violet-tinted Export & License / VYDRA Pass
   /// pill (it selects the Export tab, exactly as the old
   /// Export pill did) and the settings gear. The project
   /// name moved down to the stage (see _buildStageNameRow),
@@ -32469,7 +32464,6 @@ class _EditorScreenState extends State<EditorScreen> {
                   maxLines: 1,
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontFamily: 'Playfair Display',
                     fontSize: mini ? 16 : 18,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 2.2,
@@ -32520,7 +32514,13 @@ class _EditorScreenState extends State<EditorScreen> {
                 vertical: 6,
               ),
               decoration: BoxDecoration(
-                gradient: VydraColors.silverGradient,
+                // Aurora: the Pass pill is violet-TINTED (the
+                // secondary accent at low alpha with a violet
+                // hairline), never a filled metal block.
+                color: VydraColors.passAccentSoft,
+                border: Border.all(
+                  color: VydraColors.passAccent.withValues(alpha: 0.55),
+                ),
                 borderRadius: BorderRadius.circular(10),
               ),
               child: const Column(
@@ -32532,7 +32532,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       fontSize: 10.5,
                       height: 1.15,
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFF09090B),
+                      color: VydraColors.textPrimary,
                     ),
                   ),
                   Text(
@@ -32541,7 +32541,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       fontSize: 9,
                       height: 1.15,
                       fontWeight: FontWeight.w600,
-                      color: Color(0xFF09090B),
+                      color: VydraColors.passAccent,
                     ),
                   ),
                 ],
@@ -33029,7 +33029,7 @@ class _EditorScreenState extends State<EditorScreen> {
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xA809090B),
+                          color: const Color(0xA80A0D12),
                           borderRadius: BorderRadius.circular(999),
                           border: Border.all(color: VydraColors.border),
                         ),
@@ -36133,8 +36133,8 @@ class _DialPainter extends CustomPainter {
         centre.dx + (radius - 2) * math.cos(endAngle),
         centre.dy + (radius - 2) * math.sin(endAngle),
       );
-      canvas.drawCircle(dot, 4, Paint()..color = const Color(0xFF8E7553));
-      canvas.drawCircle(dot, 3, Paint()..color = const Color(0xFFEACC9C));
+      canvas.drawCircle(dot, 4, Paint()..color = const Color(0xFF17AC79));
+      canvas.drawCircle(dot, 3, Paint()..color = const Color(0xFF6FF5C0));
     }
   }
 
@@ -36398,7 +36398,6 @@ class _ExportCard extends StatelessWidget {
               const Text(
                 'Export video',
                 style: TextStyle(
-                  fontFamily: 'Playfair Display',
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 1.1,
@@ -37236,7 +37235,7 @@ class _PenOverlayPainter extends CustomPainter {
           Paint()
             ..color = parked
                 ? const Color(0x00000000)
-                : const Color(0xFFD9BB8E)
+                : const Color(0xFF2FE6A8)
             ..style = PaintingStyle.fill,
         );
         canvas.drawCircle(
@@ -37259,7 +37258,7 @@ class _PenOverlayPainter extends CustomPainter {
         r,
         Paint()
           ..color = isSel
-              ? const Color(0xFFD9BB8E)
+              ? const Color(0xFF2FE6A8)
               : const Color(0xFFFFFFFF)
           ..style = PaintingStyle.fill,
       );

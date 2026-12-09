@@ -51,7 +51,6 @@ class PremiumScreen extends StatelessWidget {
         title: const Text(
           'Vydra Pass',
           style: TextStyle(
-            fontFamily: 'Playfair Display',
             fontSize: 20,
             fontWeight: FontWeight.w700,
           ),
@@ -188,7 +187,6 @@ class _PremiumBodyState extends State<PremiumBody> {
                   const Text(
                     'What Pass unlocks',
                     style: TextStyle(
-                      fontFamily: 'Playfair Display',
                       color: VydraColors.textPrimary,
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
@@ -204,7 +202,7 @@ class _PremiumBodyState extends State<PremiumBody> {
                           const Icon(
                             Icons.check_circle_outline,
                             size: 16,
-                            color: VydraColors.silver,
+                            color: VydraColors.passAccent,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -244,7 +242,6 @@ class _PremiumBodyState extends State<PremiumBody> {
                           Text(
                             plan.name,
                             style: const TextStyle(
-                              fontFamily: 'Playfair Display',
                               color: VydraColors.textPrimary,
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
@@ -285,7 +282,6 @@ class _PremiumBodyState extends State<PremiumBody> {
                   const Text(
                     'Have an access card?',
                     style: TextStyle(
-                      fontFamily: 'Playfair Display',
                       color: VydraColors.textPrimary,
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
@@ -408,7 +404,7 @@ class _PassHeader extends StatelessWidget {
         children: <Widget>[
           ShaderMask(
             shaderCallback: (Rect bounds) =>
-                VydraColors.silverGradient.createShader(bounds),
+                VydraColors.passGradient.createShader(bounds),
             child: const Icon(
               Icons.workspace_premium,
               size: 40,
@@ -423,7 +419,6 @@ class _PassHeader extends StatelessWidget {
                 Text(
                   status.statusLine,
                   style: const TextStyle(
-                    fontFamily: 'Playfair Display',
                     color: VydraColors.textPrimary,
                     fontSize: 19,
                     fontWeight: FontWeight.w700,
@@ -463,7 +458,7 @@ class _GoldPillButton extends StatelessWidget {
     const BorderRadius pillRadius = BorderRadius.all(Radius.circular(999));
     return DecoratedBox(
       decoration: const BoxDecoration(
-        gradient: VydraColors.silverGradient,
+        gradient: VydraColors.passGradient,
         borderRadius: pillRadius,
       ),
       child: Opacity(
@@ -535,13 +530,12 @@ class BlockedScreen extends StatelessWidget {
                   Icon(
                     Icons.shield_outlined,
                     size: 48,
-                    color: VydraColors.silver,
+                    color: VydraColors.passAccent,
                   ),
                   SizedBox(height: 16),
                   Text(
                     'This copy of Vydra is modified',
                     style: TextStyle(
-                      fontFamily: 'Playfair Display',
                       color: VydraColors.textPrimary,
                       fontSize: 21,
                       fontWeight: FontWeight.w700,
@@ -586,7 +580,6 @@ class BlockedScreen extends StatelessWidget {
                     Text(
                       'Your trial has ended',
                       style: TextStyle(
-                        fontFamily: 'Playfair Display',
                         color: VydraColors.textPrimary,
                         fontSize: 23,
                         fontWeight: FontWeight.w700,

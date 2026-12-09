@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
 
 /// Vydra design tokens — Stage 5 design system (locked 2026-12-03;
-/// palette revised 2026-12-04 to the user's monochrome reference).
+/// palette revised 2026-12-04 to the user's monochrome reference;
+/// RESKINNED 2026-12-10 to "Aurora" — Spark's own design, by
+/// Sheroz's free choice: ink blue-black surfaces, a mint primary
+/// accent, and a soft violet reserved for AI Studio / Vydra Pass
+/// elements only. The champagne-gold metal era ends here; every
+/// token below is Aurora's, so the whole app follows.
 ///
 /// Apple-clean, dark-first and dark-only for v1: a near-true-black stage
 /// so the video is always the brightest element, frosted-glass panels
@@ -16,64 +21,84 @@ import 'package:flutter/material.dart';
 class VydraColors {
   VydraColors._();
 
-  /// App/stage background — near-true black (the Aura
-  /// reference's #09090B, adopted 2026-12-05).
-  static const Color background = Color(0xFF09090B);
+  /// App/stage background — Aurora ink, a blue-black
+  /// (#0A0D12) so the video is always the brightest element.
+  static const Color background = Color(0xFF0A0D12);
 
-  /// Standard card/panel surface (reference #131317).
-  static const Color surface = Color(0xFF131317);
+  /// Standard card/panel surface (#12161E).
+  static const Color surface = Color(0xFF12161E);
 
-  /// Frosted panel surface (translucent neutral gray, sits over the
+  /// Frosted panel surface (translucent ink, sits over the
   /// preview; the glass blur does the rest).
-  static const Color surfaceFrosted = Color(0xCC1C1C1E);
+  static const Color surfaceFrosted = Color(0xCC12161E);
 
-  /// Raised surface (sheets, snackbars, menus; reference
-  /// #27272F — a lighter lift than the old neutral gray).
-  static const Color surfaceRaised = Color(0xFF27272F);
+  /// Raised surface (sheets, snackbars, menus; #1A1F29).
+  static const Color surfaceRaised = Color(0xFF1A1F29);
 
-  /// Hairline borders/dividers.
-  static const Color border = Color(0x1FFFFFFF);
+  /// Hairline borders/dividers — white at ~7%.
+  static const Color border = Color(0x12FFFFFF);
 
-  /// The one accent — champagne gold (METAL DECISION, Sheroz,
-  /// 2026-12-05: "Gold like the picture" — the accent metal is
-  /// gold on black, replacing chrome silver; these tokens are
-  /// the single source, so the metal is a token swap): active
-  /// tool + premium + selected states. On dark surfaces it
-  /// reads as a gold icon/label; as a fill (primary buttons,
-  /// selection pill) it pairs with [onAccent] black text.
-  static const Color accent = Color(0xFFD9BB8E);
+  /// The primary accent — Aurora mint (#2FE6A8): active tool,
+  /// selected states, playhead, primary buttons, slider tracks.
+  /// On dark surfaces it reads as a mint icon/label; as a fill
+  /// (primary buttons, selection pill) it pairs with
+  /// [onAccent] ink text.
+  static const Color accent = Color(0xFF2FE6A8);
 
-  /// Accent at low alpha (selection indicators, chips) — a
-  /// subtle gold wash.
-  static const Color accentSoft = Color(0x33D9BB8E);
+  /// Accent at ~18% alpha (selection indicators, chips) — a
+  /// subtle mint wash; also the selected tab's pill fill in
+  /// the floating bars.
+  static const Color accentSoft = Color(0x2E2FE6A8);
 
-  /// Foreground on an accent fill — black (gold button, black text).
-  static const Color onAccent = Color(0xFF000000);
+  /// Foreground on an accent fill — ink (mint button, ink text).
+  static const Color onAccent = Color(0xFF0A0D12);
 
-  /// Flat champagne gold — the metal token (historically named
-  /// silver from the chrome era; the VALUE is the metal, swapped
-  /// 2026-12-05): chip text/icons, the Pass chip border,
-  /// anywhere a full gradient would be too much.
-  static const Color silver = Color(0xFFD9BB8E);
+  /// The secondary accent — soft violet (#8B7CFF), reserved
+  /// ONLY for AI Studio and Vydra Pass elements (the Pass
+  /// pill, premium surfaces, AI tiles). Never a general accent.
+  static const Color passAccent = Color(0xFF8B7CFF);
 
-  /// Polished champagne-gold gradient — SAMPLED FROM THE
-  /// IMAGE Sheroz chose (2026-12-05, 1000264523_10_qrmy.jpg;
-  /// the image is the colour authority, not the HTML mockup's
-  /// hex ramp): percentiles of the Export pill's gold pixels —
-  /// highlight #EACC9C (p90), bright #D9BB8E (p70), primary
-  /// #C8AA7F (p50), mid #A68B63 (p25), deep bronze #8E7553
-  /// (p8). Warm, brushed, pale-luxury. Used for the brand
-  /// wordmark (via ShaderMask) and for filled primary buttons
-  /// (Export / Create).
+  /// Violet at ~18% alpha — the Pass pill's tinted fill.
+  static const Color passAccentSoft = Color(0x2E8B7CFF);
+
+  /// Flat accent — the flat counterpart of the gradient token
+  /// (historically named silver from the chrome era; the VALUE
+  /// is the current design's flat accent, Aurora mint): chip
+  /// text/icons, selected outlines, anywhere a full gradient
+  /// would be too much.
+  static const Color silver = Color(0xFF2FE6A8);
+
+  /// The Aurora mint gradient — a bright-to-deep mint ramp
+  /// (highlight #6FF5C0 → mint #2FE6A8 → deep #0E8A5F). Used
+  /// for filled primary buttons (Export / Create) via the
+  /// shared gradient-button widget. (Historically named
+  /// silverGradient from the chrome era; the VALUE is the
+  /// current design's gradient.)
   static const LinearGradient silverGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
     colors: <Color>[
-      Color(0xFFEACC9C),
-      Color(0xFFD9BB8E),
-      Color(0xFFC8AA7F),
-      Color(0xFFA68B63),
-      Color(0xFF8E7553),
+      Color(0xFF6FF5C0),
+      Color(0xFF2FE6A8),
+      Color(0xFF22CE93),
+      Color(0xFF17AC79),
+      Color(0xFF0E8A5F),
+    ],
+    stops: <double>[0.0, 0.3, 0.52, 0.78, 1.0],
+  );
+
+  /// The Aurora violet gradient — the Pass/AI counterpart of
+  /// [silverGradient] (bright #B3A8FF → violet #8B7CFF → deep
+  /// #4636B4): the Premium screen's pill button and emblem.
+  static const LinearGradient passGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: <Color>[
+      Color(0xFFB3A8FF),
+      Color(0xFF8B7CFF),
+      Color(0xFF6F5EF0),
+      Color(0xFF5A48D8),
+      Color(0xFF4636B4),
     ],
     stops: <double>[0.0, 0.3, 0.52, 0.78, 1.0],
   );
@@ -86,7 +111,7 @@ class VydraColors {
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
     colors: <Color>[
-      Color(0xFF26262B),
+      Color(0xFF232A36),
       surface,
       surfaceRaised,
     ],
@@ -97,7 +122,7 @@ class VydraColors {
   /// editor's tab bar and tools strip, the stage's import pills):
   /// dark enough to read as a surface, light enough that the
   /// frosted blur behind it shows through.
-  static const Color glassSurface = Color(0xB81C1C1E);
+  static const Color glassSurface = Color(0xB812161E);
 
   /// The glass tint as a top-lit gradient: a subtle sheen pooled at
   /// the top edge settling into [glassSurface] — for the blurred
@@ -106,31 +131,30 @@ class VydraColors {
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
     colors: <Color>[
-      Color(0xD12E2E34),
+      Color(0xD1242C3A),
       glassSurface,
     ],
     stops: <double>[0.0, 1.0],
   );
 
-  /// The audio family's mint (layout-rescue rack decision,
-  /// 2026-12-05): live audio waveforms and audio accents
+  /// The audio family's colour — Aurora mint (the design's
+  /// primary accent): live audio waveforms and audio accents
   /// across the editors — A1/A-track peaks in the video
   /// editor, the Audio Editor's waveforms and track sliders.
-  /// Gold stays the chrome; mint is the SOUND colour and is
-  /// never repainted gold.
-  static const Color audioMint = Color(0xFF7FE7B2);
+  static const Color audioMint = Color(0xFF2FE6A8);
 
   /// The mint at rest: muted tracks and quiet waveform
   /// states.
-  static const Color audioMintMuted = Color(0xFF46685A);
+  static const Color audioMintMuted = Color(0xFF2E5C4B);
 
   /// Hairline divider inside the glass tab bar, between tabs —
   /// white at ~8%.
   static const Color glassDivider = Color(0x14FFFFFF);
 
-  /// Fill of the selected tab's pill inside the glass tab bar —
-  /// white at ~12%.
-  static const Color glassSelected = Color(0x1FFFFFFF);
+  /// Fill of the selected tab's pill inside the glass bars —
+  /// the Aurora mint at ~18%: the selected tab reads as a
+  /// mint-tinted filled pill.
+  static const Color glassSelected = Color(0x2E2FE6A8);
 
   /// The preview stage's gloss: a gentle diagonal light sweep,
   /// strongest at the top-left and fading down across a near-black
@@ -139,117 +163,115 @@ class VydraColors {
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
     colors: <Color>[
-      Color(0xFF34343B),
-      Color(0xFF1D1D21),
+      Color(0xFF262E3C),
+      Color(0xFF171C26),
       surface,
-      Color(0xFF101013),
+      Color(0xFF07090D),
     ],
     stops: <double>[0.0, 0.35, 0.7, 1.0],
   );
-  static const Color textPrimary = Color(0xFFFFFFFF);
-  static const Color textSecondary = Color(0xFF9A9AA0);
-  static const Color textTertiary = Color(0xFF636366);
+  static const Color textPrimary = Color(0xFFEEF2F6);
+  static const Color textSecondary = Color(0xFF93A0B4);
+  static const Color textTertiary = Color(0xFF5C6578);
   static const Color error = Color(0xFFFF6B6B);
 }
 
-/// Meaningful colour for tool tiles (glow-up addition,
-/// 2026-12-05, Sheroz: "instead of black and white, the
-/// color will represent their buttons"). Every strip tile
-/// gets a signature hue — one family per tab, distinct per
-/// tool, tasteful saturation: colour carries MEANING, it is
-/// not decoration confetti. The tile's icon glyph takes the
-/// hue and its icon box a soft tint of it (stronger when
-/// selected); labels stay white/neutral for readability.
-/// Tiles whose label is absent here keep the chrome look.
+/// Meaningful colour for tool tiles. AURORA RULE (2026-12-10):
+/// the dock is one language — every tool tile wears the mint
+/// accent on a raised-surface chip; ONLY the AI Studio family
+/// and Vydra Pass wear the violet secondary. (This replaces
+/// the 2026-12-05 per-family rainbow: in Aurora, colour
+/// carries the AI/manual distinction, nothing else.) Tiles
+/// whose label is absent here keep the chrome treatment.
 const Map<String, Color> kToolAccentColors = <String, Color>{
-  // Edit family — steel blues.
-  'Trim': Color(0xFF4FC3F7),
-  'Split': Color(0xFF29B6F6),
-  'Import': Color(0xFF90A4AE),
-  'Speed': Color(0xFF64B5F6),
-  'Speed & Reverse': Color(0xFF64B5F6),
-  'Text': Color(0xFF90CAF9),
-  'Text Editor': Color(0xFF90CAF9),
-  // Color & Image family — the Lightroom-warm set.
-  'Adjust': Color(0xFFFFB300),
-  'Color Studio': Color(0xFFFFB300),
-  'Auto Grade': Color(0xFF7E57C2),
-  'Reset': Color(0xFFB0BEC5),
-  'Clarity & Sharpen': Color(0xFF4DD0E1),
-  'Perspective': Color(0xFF00897B),
-  'Color Tools': Color(0xFFEF5350),
-  'Mask Blur': Color(0xFF9575CD),
-  'Color Scopes': Color(0xFF4CE0B3),
-  'Motion Blur': Color(0xFF29B6F6),
-  'LockSteady': Color(0xFF9CCC65),
-  'Smart Continuity': Color(0xFF26C6DA),
-  // Effects & Tracking family — violets (Chroma Key is the
-  // honourable exception: its colour is its meaning, the
-  // green screen).
-  'Auto Follow': Color(0xFFB39DDB),
-  '3D Track': Color(0xFF7E57C2),
-  'Overlays': Color(0xFFBA68C8),
-  'Animation': Color(0xFFAB47BC),
-  'Cutout': Color(0xFFCE93D8),
-  'Nulls': Color(0xFF9575CD),
-  'Camera': Color(0xFF5E35B1),
-  'Shapes': Color(0xFF7C4DFF),
-  'Particles': Color(0xFFF06292),
-  'Chroma Key': Color(0xFF43A047),
-  'Split Screen': Color(0xFF5C6BC0),
-  // Audio family — warm + teal.
-  'Audio Tools': Color(0xFF26A69A),
-  'Volume Envelope': Color(0xFFFFA726),
-  'Beat Grid': Color(0xFFFFCA28),
-  'Beat Pump': Color(0xFFFF7043),
-  'DJ Blend': Color(0xFFEC407A),
-  'Audio Split': Color(0xFF4DB6AC),
-  'Voice Enhance': Color(0xFF26C6DA),
-  'Noise Reduce': Color(0xFF80CBC4),
-  // AI Studio family — purple sparkle.
-  'Connect AI': Color(0xFFCE93D8),
-  'Match This Edit': Color(0xFFBA68C8),
-  'AI Edit Session': Color(0xFFB388FF),
-  'Brush Tracker': Color(0xFF9575CD),
-  'Object Remover': Color(0xFF7E57C2),
-  'Best Thumbnail': Color(0xFFF48FB1),
-  'Thumbnail': Color(0xFFF48FB1),
-  'Background Jobs': Color(0xFF7986CB),
-  // Export family.
-  'Vydra Pass': Color(0xFFD9BB8E),
-  'Quality Inspector': Color(0xFFAED581),
-  'GIF Export': Color(0xFF4DD0E1),
-  'Platform Presets': Color(0xFF90CAF9),
-  // Photo workspace tiles.
-  'Layers': Color(0xFF90CAF9),
-  'Add Photo': Color(0xFF81C784),
-  'Add Text': Color(0xFFB39DDB),
-  'Edit Text': Color(0xFFB39DDB),
-  'Add Shape': Color(0xFFFFB74D),
-  'Add Solid': Color(0xFFF48FB1),
-  'Double Exposure': Color(0xFFBA68C8),
-  'Add Adjustment': Color(0xFFFFB300),
-  'Layer Blend': Color(0xFF4DD0E1),
-  'Mask Brush': Color(0xFF9575CD),
-  'Canvas': Color(0xFF26A69A),
+  // Edit family — mint.
+  'Trim': Color(0xFF2FE6A8),
+  'Split': Color(0xFF2FE6A8),
+  'Import': Color(0xFF2FE6A8),
+  'Speed': Color(0xFF2FE6A8),
+  'Speed & Reverse': Color(0xFF2FE6A8),
+  'Text': Color(0xFF2FE6A8),
+  'Text Editor': Color(0xFF2FE6A8),
+  // Color & Image family — mint.
+  'Adjust': Color(0xFF2FE6A8),
+  'Color Studio': Color(0xFF2FE6A8),
+  'Auto Grade': Color(0xFF2FE6A8),
+  'Reset': Color(0xFF2FE6A8),
+  'Clarity & Sharpen': Color(0xFF2FE6A8),
+  'Perspective': Color(0xFF2FE6A8),
+  'Color Tools': Color(0xFF2FE6A8),
+  'Mask Blur': Color(0xFF2FE6A8),
+  'Color Scopes': Color(0xFF2FE6A8),
+  'Motion Blur': Color(0xFF2FE6A8),
+  'LockSteady': Color(0xFF2FE6A8),
+  'Smart Continuity': Color(0xFF2FE6A8),
+  // Effects & Tracking family — mint (Chroma Key included:
+  // Aurora has no exceptions in the dock).
+  'Auto Follow': Color(0xFF2FE6A8),
+  '3D Track': Color(0xFF2FE6A8),
+  'Overlays': Color(0xFF2FE6A8),
+  'Animation': Color(0xFF2FE6A8),
+  'Cutout': Color(0xFF2FE6A8),
+  'Nulls': Color(0xFF2FE6A8),
+  'Camera': Color(0xFF2FE6A8),
+  'Shapes': Color(0xFF2FE6A8),
+  'Particles': Color(0xFF2FE6A8),
+  'Chroma Key': Color(0xFF2FE6A8),
+  'Split Screen': Color(0xFF2FE6A8),
+  // Audio family — mint.
+  'Audio Tools': Color(0xFF2FE6A8),
+  'Volume Envelope': Color(0xFF2FE6A8),
+  'Beat Grid': Color(0xFF2FE6A8),
+  'Beat Pump': Color(0xFF2FE6A8),
+  'DJ Blend': Color(0xFF2FE6A8),
+  'Audio Split': Color(0xFF2FE6A8),
+  'Voice Enhance': Color(0xFF2FE6A8),
+  'Noise Reduce': Color(0xFF2FE6A8),
+  // AI Studio family — violet (the secondary accent's only
+  // home, with the Pass).
+  'Connect AI': Color(0xFF8B7CFF),
+  'Match This Edit': Color(0xFF8B7CFF),
+  'AI Edit Session': Color(0xFF8B7CFF),
+  'Brush Tracker': Color(0xFF8B7CFF),
+  'Object Remover': Color(0xFF8B7CFF),
+  'Best Thumbnail': Color(0xFF8B7CFF),
+  'Thumbnail': Color(0xFF8B7CFF),
+  'Background Jobs': Color(0xFF8B7CFF),
+  // Export family — mint, except the Pass itself (violet).
+  'Vydra Pass': Color(0xFF8B7CFF),
+  'Quality Inspector': Color(0xFF2FE6A8),
+  'GIF Export': Color(0xFF2FE6A8),
+  'Platform Presets': Color(0xFF2FE6A8),
+  // Photo workspace tiles — mint.
+  'Layers': Color(0xFF2FE6A8),
+  'Add Photo': Color(0xFF2FE6A8),
+  'Add Text': Color(0xFF2FE6A8),
+  'Edit Text': Color(0xFF2FE6A8),
+  'Add Shape': Color(0xFF2FE6A8),
+  'Add Solid': Color(0xFF2FE6A8),
+  'Double Exposure': Color(0xFF2FE6A8),
+  'Add Adjustment': Color(0xFF2FE6A8),
+  'Layer Blend': Color(0xFF2FE6A8),
+  'Mask Brush': Color(0xFF2FE6A8),
+  'Canvas': Color(0xFF2FE6A8),
 };
 
-/// The family hue each main tab's icon takes when selected
-/// (a subtle version of its tools' family; unselected tabs
-/// stay neutral chrome).
+/// The hue each main tab's icon takes when selected
+/// (Aurora: mint everywhere; AI Studio and Export & License —
+/// the Pass's tab — take the violet secondary).
 const Map<String, Color> kTabAccentColors = <String, Color>{
-  'Edit': Color(0xFF64B5F6),
-  'Color & Image': Color(0xFFFFB300),
-  'Effects & Tracking': Color(0xFF9575CD),
-  'Audio': Color(0xFF26A69A),
-  'AI Studio': Color(0xFFB388FF),
-  'Export & License': Color(0xFF81C784),
-  'Layers': Color(0xFF64B5F6),
-  'Adjust': Color(0xFFFFB300),
-  'Mask': Color(0xFF9575CD),
-  'Text': Color(0xFFB388FF),
-  'Canvas': Color(0xFF26A69A),
-  'Export': Color(0xFF81C784),
+  'Edit': Color(0xFF2FE6A8),
+  'Color & Image': Color(0xFF2FE6A8),
+  'Effects & Tracking': Color(0xFF2FE6A8),
+  'Audio': Color(0xFF2FE6A8),
+  'AI Studio': Color(0xFF8B7CFF),
+  'Export & License': Color(0xFF8B7CFF),
+  'Layers': Color(0xFF2FE6A8),
+  'Adjust': Color(0xFF2FE6A8),
+  'Mask': Color(0xFF2FE6A8),
+  'Text': Color(0xFF2FE6A8),
+  'Canvas': Color(0xFF2FE6A8),
+  'Export': Color(0xFF2FE6A8),
 };
 
 /// The eight HSL band colours, in kHslBandNames order (band
@@ -267,13 +289,14 @@ const List<Color> kHslBandColors = <Color>[
   Color(0xFFD81B60), // Magenta
 ];
 
-/// Corner radii — large and friendly, per the design system.
+/// Corner radii — Aurora's language: cards at 20, sheets a
+/// touch larger, chips and fields fully pill.
 class VydraRadii {
   VydraRadii._();
 
-  static const double chip = 12;
-  static const double card = 16;
-  static const double sheet = 20;
+  static const double chip = 999;
+  static const double card = 20;
+  static const double sheet = 24;
 
   static const BorderRadius cardRadius =
       BorderRadius.all(Radius.circular(card));
@@ -393,7 +416,7 @@ ThemeData buildVydraTheme() {
         backgroundColor: VydraColors.accent,
         foregroundColor: VydraColors.onAccent,
         shape: const RoundedRectangleBorder(
-          borderRadius: VydraRadii.cardRadius,
+          borderRadius: BorderRadius.all(Radius.circular(999)),
         ),
         textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
@@ -429,7 +452,6 @@ ThemeData buildVydraTheme() {
         borderRadius: BorderRadius.all(Radius.circular(VydraRadii.sheet)),
       ),
       titleTextStyle: TextStyle(
-        fontFamily: 'Playfair Display',
         fontSize: 19,
         fontWeight: FontWeight.w700,
         color: VydraColors.textPrimary,
