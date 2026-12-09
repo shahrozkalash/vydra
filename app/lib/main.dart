@@ -10129,6 +10129,50 @@ class _EditorScreenState extends State<EditorScreen> {
   /// the bottom image layer's raw photo instead of the stack.
   bool _photoComparing = false;
 
+  /// Photo stage view zoom (+81, Lightroom parity): a pure
+  /// VIEW transform over the photo canvas — pinch (two
+  /// fingers) zooms 1x..4x about the gesture focal point, a
+  /// one-finger drag pans while zoomed (only where no tool
+  /// owns single-finger input), double-tap toggles fit / 2x.
+  /// Driven by a raw pointer Listener on the stage, NOT a
+  /// gesture recognizer, so it never enters the arena against
+  /// the pen / mask / layer-transform recognizers: their
+  /// single-finger input is literally untouched, and only
+  /// two-finger geometry ever moves the view. The transform
+  /// wraps the canvas content AND the tool gesture layers
+  /// (their local coordinates stay in canvas space, so tools
+  /// draw exactly under the fingers at any zoom); the crop
+  /// overlay and the compare button stay outside it, and the
+  /// view resets to identity while the crop tool is armed.
+  double _photoViewZoom = 1.0;
+  Offset _photoViewPan = Offset.zero;
+
+  /// Live pointers over the photo stage (pointer id -> rect-
+  /// space position), tracked by the view-zoom Listener.
+  final Map<int, Offset> _photoStagePointers = <int, Offset>{};
+
+  /// The pinch session's baselines, captured when the second
+  /// finger lands: zoom/pan at that moment, the focal point
+  /// (rect space) and the finger span — updates are computed
+  /// from these, never accumulated, so the view can't drift.
+  bool _photoPinching = false;
+  double _photoPinchZoom0 = 1.0;
+  Offset _photoPinchPan0 = Offset.zero;
+  Offset _photoPinchFocal0 = Offset.zero;
+  double _photoPinchSpan0 = 1.0;
+
+  /// Last position of a lone finger (the free-mode view pan).
+  Offset? _photoViewPanLast;
+
+  /// Double-tap bookkeeping: the last qualifying tap's time
+  /// and position (rect space), and the current press's start
+  /// (a press that moves too far stops being a tap).
+  int _photoTapDownMs = 0;
+  Offset _photoTapDownPos = Offset.zero;
+  bool _photoTapMoved = false;
+  int _photoLastTapMs = 0;
+  Offset _photoLastTapPos = Offset.zero;
+
   /// The red-tint mask overlay's raster (Phase 6b), refreshed
   /// whenever the selected layer's mask changes.
   String? _maskOverlayPath;
@@ -28385,6 +28429,20 @@ class _EditorScreenState extends State<EditorScreen> {
       builder: (BuildContext context, BoxConstraints constraints) {
         final Size box = Size(constraints.maxWidth, constraints.maxHeight);
         final Rect rect = _photoCanvasRect(box);
+        // View zoom (+81): identity while the crop tool is
+        // armed (crop maths is rect-space), and the pan is
+        // re-clamped against the CURRENT rect on every build,
+        // so a stale pan can never strand the photo off-stage
+        // after the canvas aspect changes.
+        final double viewZoom = _photoCropArmed ? 1.0 : _photoViewZoom;
+        final Offset viewPan = _photoCropArmed
+            ? Offset.zero
+            : _clampPhotoViewPan(_photoViewPan, viewZoom, rect.size);
+        final Offset viewCentre = Offset(rect.width / 2, rect.height / 2);
+        final Matrix4 viewMatrix = Matrix4.identity()
+          ..translate(viewCentre.dx + viewPan.dx, viewCentre.dy + viewPan.dy)
+          ..scale(viewZoom)
+          ..translate(-viewCentre.dx, -viewCentre.dy);
         return Stack(
           children: <Widget>[
             Positioned.fromRect(
@@ -28392,116 +28450,131 @@ class _EditorScreenState extends State<EditorScreen> {
               child: Stack(
                 fit: StackFit.expand,
                 children: <Widget>[
-                  // Checkerboard behind transparency.
-                  const CustomPaint(painter: _CheckerboardPainter()),
-                  if (comparing)
-                    Image.file(
-                      File(bottomImagePath!),
-                      fit: BoxFit.contain,
-                      errorBuilder: (BuildContext context, Object error,
-                          StackTrace? stackTrace) {
-                        return const SizedBox.shrink();
-                      },
-                    )
-                  else if (_photoPreviewPath != null)
-                    Image.file(
-                      File(_photoPreviewPath!),
-                      fit: BoxFit.fill,
-                      gaplessPlayback: true,
-                      errorBuilder: (BuildContext context, Object error,
-                          StackTrace? stackTrace) {
-                        return const SizedBox.shrink();
-                      },
+                  // The zoomable canvas (+81): the content AND
+                  // the tool gesture layers live inside the
+                  // view transform, so at any zoom the tools
+                  // keep drawing exactly under the fingers
+                  // (their local coordinates are canvas space).
+                  // The crop overlay, the compare button and
+                  // the view-zoom Listener stay outside it.
+                  Transform(
+                    transform: viewMatrix,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        // Checkerboard behind transparency.
+                        const CustomPaint(painter: _CheckerboardPainter()),
+                        if (comparing)
+                          Image.file(
+                            File(bottomImagePath!),
+                            fit: BoxFit.contain,
+                            errorBuilder: (BuildContext context, Object error,
+                                StackTrace? stackTrace) {
+                              return const SizedBox.shrink();
+                            },
+                          )
+                        else if (_photoPreviewPath != null)
+                          Image.file(
+                            File(_photoPreviewPath!),
+                            fit: BoxFit.fill,
+                            gaplessPlayback: true,
+                            errorBuilder: (BuildContext context, Object error,
+                                StackTrace? stackTrace) {
+                              return const SizedBox.shrink();
+                            },
+                          ),
+                        if (selected != null && selected.visible)
+                          Positioned.fill(
+                            child: CustomPaint(
+                              painter: _LayerFramePainter(
+                                bounds: _photoLayerBounds(selected, doc),
+                                rotationDeg: selected.rotationDeg,
+                              ),
+                            ),
+                          ),
+                        if (_showMask &&
+                            selected != null &&
+                            selected.hasMask &&
+                            _maskOverlayPath != null &&
+                            _maskOverlayLayerId == selected.id)
+                          Positioned.fill(
+                            child: Opacity(
+                              opacity: 0.55,
+                              child: ColorFiltered(
+                                colorFilter: const ColorFilter.mode(
+                                  Color(0xFFFF3B30),
+                                  BlendMode.srcIn,
+                                ),
+                                child: Image.file(
+                                  File(_maskOverlayPath!),
+                                  fit: BoxFit.fill,
+                                  gaplessPlayback: true,
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (_maskStrokePoints != null)
+                          Positioned.fill(
+                            child: CustomPaint(
+                              painter: _MaskStrokePainter(
+                                points: _maskStrokePoints!,
+                                sizeFrac: _maskBrushSize,
+                                erase: _maskErase,
+                              ),
+                            ),
+                          ),
+                        if (penMode)
+                          Positioned.fill(
+                            child: CustomPaint(
+                              painter: _PenOverlayPainter(
+                                layer: selected!,
+                                selectedPoint: _penSelectedPoint,
+                              ),
+                            ),
+                          ),
+                        if (penMode)
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTapUp: (TapUpDetails details) =>
+                                  _penTapUp(details, rect.size),
+                              onPanStart: (DragStartDetails details) =>
+                                  _penPanStart(details, rect.size),
+                              onPanUpdate: (DragUpdateDetails details) =>
+                                  _penPanUpdate(details, rect.size),
+                              onPanEnd: _penPanEnd,
+                            ),
+                          )
+                        else if (maskMode)
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onPanStart: (DragStartDetails details) =>
+                                  _maskPanStart(details, rect.size),
+                              onPanUpdate: (DragUpdateDetails details) =>
+                                  _maskPanUpdate(details, rect.size),
+                              onPanEnd: _maskPanEnd,
+                            ),
+                          )
+                        else if (transformable)
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onScaleStart: _photoScaleStart,
+                              onScaleUpdate: (ScaleUpdateDetails details) =>
+                                  _photoScaleUpdate(details, rect.size),
+                              onScaleEnd: _photoScaleEnd,
+                            ),
+                          ),
+                      ],
                     ),
+                  ),
                   if (_photoPreviewBusy && _photoPreviewPath == null)
                     const Center(
                       child: SizedBox(
                         width: 22,
                         height: 22,
                         child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    ),
-                  if (selected != null && selected.visible)
-                    Positioned.fill(
-                      child: CustomPaint(
-                        painter: _LayerFramePainter(
-                          bounds: _photoLayerBounds(selected, doc),
-                          rotationDeg: selected.rotationDeg,
-                        ),
-                      ),
-                    ),
-                  if (_showMask &&
-                      selected != null &&
-                      selected.hasMask &&
-                      _maskOverlayPath != null &&
-                      _maskOverlayLayerId == selected.id)
-                    Positioned.fill(
-                      child: Opacity(
-                        opacity: 0.55,
-                        child: ColorFiltered(
-                          colorFilter: const ColorFilter.mode(
-                            Color(0xFFFF3B30),
-                            BlendMode.srcIn,
-                          ),
-                          child: Image.file(
-                            File(_maskOverlayPath!),
-                            fit: BoxFit.fill,
-                            gaplessPlayback: true,
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (_maskStrokePoints != null)
-                    Positioned.fill(
-                      child: CustomPaint(
-                        painter: _MaskStrokePainter(
-                          points: _maskStrokePoints!,
-                          sizeFrac: _maskBrushSize,
-                          erase: _maskErase,
-                        ),
-                      ),
-                    ),
-                  if (penMode)
-                    Positioned.fill(
-                      child: CustomPaint(
-                        painter: _PenOverlayPainter(
-                          layer: selected!,
-                          selectedPoint: _penSelectedPoint,
-                        ),
-                      ),
-                    ),
-                  if (penMode)
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTapUp: (TapUpDetails details) =>
-                            _penTapUp(details, rect.size),
-                        onPanStart: (DragStartDetails details) =>
-                            _penPanStart(details, rect.size),
-                        onPanUpdate: (DragUpdateDetails details) =>
-                            _penPanUpdate(details, rect.size),
-                        onPanEnd: _penPanEnd,
-                      ),
-                    )
-                  else if (maskMode)
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onPanStart: (DragStartDetails details) =>
-                            _maskPanStart(details, rect.size),
-                        onPanUpdate: (DragUpdateDetails details) =>
-                            _maskPanUpdate(details, rect.size),
-                        onPanEnd: _maskPanEnd,
-                      ),
-                    )
-                  else if (transformable)
-                    Positioned.fill(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onScaleStart: _photoScaleStart,
-                        onScaleUpdate: (ScaleUpdateDetails details) =>
-                            _photoScaleUpdate(details, rect.size),
-                        onScaleEnd: _photoScaleEnd,
                       ),
                     ),
                   if (_photoCropArmed && _cropDraft != null) ...<Widget>[
@@ -28620,6 +28693,25 @@ class _EditorScreenState extends State<EditorScreen> {
                         ),
                       ),
                     ),
+                  // The view-zoom Listener (+81): LAST child
+                  // so hit testing reaches it first; it is
+                  // translucent and childless, so it only
+                  // OBSERVES pointers — every recognizer below
+                  // behaves exactly as before.
+                  Positioned.fill(
+                    child: Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerDown: (PointerDownEvent e) =>
+                          _photoViewPointerDown(e, rect.size),
+                      onPointerMove: (PointerMoveEvent e) =>
+                          _photoViewPointerMove(e, rect.size),
+                      onPointerUp: (PointerUpEvent e) =>
+                          _photoViewPointerUp(e, rect.size),
+                      onPointerCancel: (PointerCancelEvent e) =>
+                          _photoViewPointerUp(e, rect.size),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -28637,6 +28729,180 @@ class _EditorScreenState extends State<EditorScreen> {
         );
       },
     );
+  }
+
+  // ---------------------------------------------------------------
+  // Photo stage view zoom (+81): pinch / pan / double-tap over
+  // the canvas, driven by the stage Listener's raw pointers.
+  // The Listener never joins the gesture arena, so the pen,
+  // mask and layer-transform recognizers behave exactly as
+  // they did before the view zoom existed.
+  // ---------------------------------------------------------------
+
+  /// The stage modes that own single-finger input, recomputed
+  /// from the same state the stage builder reads. While the
+  /// layer transform owns the stage, pinch belongs to it too
+  /// (existing behaviour, untouched) — the view zoom steps
+  /// aside entirely.
+  bool get _photoViewPenMode {
+    final PhotoLayer? s = _selectedPhotoLayer;
+    return _photoPanel == 'pen' && s != null && s.type == 'path';
+  }
+
+  bool get _photoViewMaskMode {
+    final PhotoLayer? s = _selectedPhotoLayer;
+    return _tab == 2 &&
+        _photoPanel == 'mask' &&
+        s != null &&
+        s.type != 'adjustment';
+  }
+
+  bool get _photoViewTransformable {
+    final PhotoLayer? s = _selectedPhotoLayer;
+    return s != null &&
+        !s.locked &&
+        s.visible &&
+        (s.type == 'image' || s.type == 'text' || s.type == 'shape');
+  }
+
+  /// True when no tool owns the stage: one finger is then the
+  /// view's (pan while zoomed; double-tap toggles the zoom).
+  bool get _photoViewFree =>
+      !_photoViewPenMode && !_photoViewMaskMode && !_photoViewTransformable;
+
+  /// Keeps at least ~56 px of the canvas inside the stage on
+  /// every axis; at 1x the only legal pan is zero.
+  Offset _clampPhotoViewPan(Offset pan, double zoom, Size stage) {
+    if (zoom <= 1.0 || stage.width <= 0 || stage.height <= 0) {
+      return Offset.zero;
+    }
+    final double mx = stage.width * zoom / 2 + stage.width / 2 - 56;
+    final double my = stage.height * zoom / 2 + stage.height / 2 - 56;
+    return Offset(
+      pan.dx.clamp(-mx, mx).toDouble(),
+      pan.dy.clamp(-my, my).toDouble(),
+    );
+  }
+
+  void _photoViewPointerDown(PointerDownEvent event, Size stage) {
+    _photoStagePointers[event.pointer] = event.localPosition;
+    if (_photoCropArmed || _photoViewTransformable) return;
+    if (_photoStagePointers.length == 2) {
+      // Second finger: the pinch session baselines itself on
+      // the two fingers' CURRENT positions, so a finger that
+      // was already down (even mid-stroke) causes no jump.
+      final List<Offset> pts = _photoStagePointers.values.toList();
+      _photoPinching = true;
+      _photoPinchZoom0 = _photoViewZoom;
+      _photoPinchPan0 = _photoViewPan;
+      _photoPinchFocal0 = (pts[0] + pts[1]) / 2;
+      _photoPinchSpan0 = math.max((pts[0] - pts[1]).distance, 1.0);
+      _photoViewPanLast = null;
+    } else if (_photoStagePointers.length == 1) {
+      _photoViewPanLast = event.localPosition;
+      _photoTapDownMs = DateTime.now().millisecondsSinceEpoch;
+      _photoTapDownPos = event.localPosition;
+      _photoTapMoved = false;
+    }
+  }
+
+  void _photoViewPointerMove(PointerMoveEvent event, Size stage) {
+    if (!_photoStagePointers.containsKey(event.pointer)) return;
+    _photoStagePointers[event.pointer] = event.localPosition;
+    if ((event.localPosition - _photoTapDownPos).distance > 12) {
+      _photoTapMoved = true;
+    }
+    if (_photoCropArmed || _photoViewTransformable) return;
+    if (_photoPinching && _photoStagePointers.length >= 2) {
+      final List<Offset> pts = _photoStagePointers.values.toList();
+      final double span = (pts[0] - pts[1]).distance;
+      final Offset focal = (pts[0] + pts[1]) / 2;
+      final double zoom = (_photoPinchZoom0 * span / _photoPinchSpan0)
+          .clamp(1.0, 4.0)
+          .toDouble();
+      // Anchor: the canvas point under the starting focal
+      // point stays under the moving focal point.
+      final Offset centre = Offset(stage.width / 2, stage.height / 2);
+      final Offset pan = focal -
+          centre -
+          (zoom / _photoPinchZoom0) *
+              (_photoPinchFocal0 - centre - _photoPinchPan0);
+      setState(() {
+        _photoViewZoom = zoom;
+        _photoViewPan = _clampPhotoViewPan(pan, zoom, stage);
+      });
+    } else if (_photoStagePointers.length == 1 &&
+        _photoViewFree &&
+        _photoViewZoom > 1.0 &&
+        _photoViewPanLast != null) {
+      final Offset delta = event.localPosition - _photoViewPanLast!;
+      _photoViewPanLast = event.localPosition;
+      if (delta != Offset.zero) {
+        setState(() {
+          _photoViewPan =
+              _clampPhotoViewPan(_photoViewPan + delta, _photoViewZoom, stage);
+        });
+      }
+    }
+  }
+
+  void _photoViewPointerUp(PointerEvent event, Size stage) {
+    final bool wasSingle = _photoStagePointers.length == 1 &&
+        _photoStagePointers.containsKey(event.pointer);
+    _photoStagePointers.remove(event.pointer);
+    if (_photoStagePointers.length < 2) _photoPinching = false;
+    if (_photoStagePointers.isEmpty) _photoViewPanLast = null;
+    if (!wasSingle || _photoCropArmed || !_photoViewFree) return;
+    // Double-tap (free mode only): a quick, still press. The
+    // compare button owns its corner of the canvas — presses
+    // there are not tap candidates.
+    if (_photoTapMoved) return;
+    final int now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _photoTapDownMs > 300) return;
+    final PhotoDoc? doc = _photoDoc;
+    if (doc != null) {
+      bool hasImage = false;
+      for (final PhotoLayer l in doc.layers) {
+        if (l.type == 'image' && l.sourcePath != null) {
+          hasImage = true;
+          break;
+        }
+      }
+      if (hasImage &&
+          event.localPosition.dx > stage.width - 150 &&
+          event.localPosition.dy > stage.height - 48) {
+        return;
+      }
+    }
+    if (now - _photoLastTapMs <= 350 &&
+        (event.localPosition - _photoLastTapPos).distance <= 48) {
+      _photoLastTapMs = 0;
+      _photoViewToggleZoom(event.localPosition, stage);
+    } else {
+      _photoLastTapMs = now;
+      _photoLastTapPos = event.localPosition;
+    }
+  }
+
+  /// Double-tap: fit -> 2x centred on the tap; zoomed -> fit.
+  void _photoViewToggleZoom(Offset focal, Size stage) {
+    final Offset centre = Offset(stage.width / 2, stage.height / 2);
+    if (_photoViewZoom > 1.01) {
+      setState(() {
+        _photoViewZoom = 1.0;
+        _photoViewPan = Offset.zero;
+      });
+      return;
+    }
+    const double target = 2.0;
+    // The canvas point under the tap stays under the tap.
+    final Offset p =
+        centre + (focal - centre - _photoViewPan) / _photoViewZoom;
+    final Offset pan = focal - centre - target * (p - centre);
+    setState(() {
+      _photoViewZoom = target;
+      _photoViewPan = _clampPhotoViewPan(pan, target, stage);
+    });
   }
 
   // The transform gesture session: the layer's transform when
@@ -31189,6 +31455,68 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     }
 
+    // One Colour Mixer channel chip (+81): the band's own
+    // colour as a dot, its name, a mint ring when selected,
+    // and a small mint dot when the band carries any non-zero
+    // value — the Lightroom mixer's "this colour is edited"
+    // tell, in Aurora tokens.
+    Widget mixerChip(int band) {
+      final Color c = kHslBandColors[band];
+      final bool selected = _hslBand == band;
+      final bool modified = grade.hslAt(band, 0) != 0 ||
+          grade.hslAt(band, 1) != 0 ||
+          grade.hslAt(band, 2) != 0;
+      return GestureDetector(
+        onTap: () => setState(() {
+          _hslBand = band;
+        }),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? VydraColors.glassSelected
+                : VydraColors.surfaceFrosted,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selected ? VydraColors.silver : VydraColors.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(color: c, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                kHslBandNames[band],
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: selected
+                      ? VydraColors.silver
+                      : VydraColors.textSecondary,
+                ),
+              ),
+              if (modified) ...<Widget>[
+                const SizedBox(width: 5),
+                Container(
+                  width: 5,
+                  height: 5,
+                  decoration: const BoxDecoration(
+                    color: VydraColors.silver,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
     return <Widget>[
       slider('Exposure', grade.exposure,
           (GradeSettings g, int v) => g.copyWith(exposure: v)),
@@ -31214,6 +31542,45 @@ class _EditorScreenState extends State<EditorScreen> {
           (GradeSettings g, int v) => g.copyWith(brilliance: v)),
       slider('Fade', grade.fade,
           (GradeSettings g, int v) => g.copyWith(fade: v)),
+      // Colour Mixer (+81, Lightroom parity): the 8-band HSL
+      // mixer the engine already had (GradeSettings.hsl ->
+      // grade_lut's _applyHslMixer, the toolbox port) finally
+      // surfaces in the Photo Editor — pick a colour, then
+      // bend its hue / saturation / luminance. Neutrals never
+      // move; all-zero is a bit-exact no-op.
+      const SizedBox(height: 10),
+      const Text(
+        'Colour Mixer',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: VydraColors.textSecondary,
+        ),
+      ),
+      const SizedBox(height: 2),
+      const Text(
+        'Pick a colour, then bend it — every other colour '
+        'stays put, and greys never move.',
+        style: TextStyle(
+          fontSize: 12,
+          color: VydraColors.textTertiary,
+        ),
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: <Widget>[
+          for (int b = 0; b < kHslBandNames.length; b++) mixerChip(b),
+        ],
+      ),
+      const SizedBox(height: 4),
+      slider('Hue', grade.hslAt(_hslBand, 0),
+          (GradeSettings g, int v) => g.withHsl(_hslBand, 0, v)),
+      slider('Saturation', grade.hslAt(_hslBand, 1),
+          (GradeSettings g, int v) => g.withHsl(_hslBand, 1, v)),
+      slider('Luminance', grade.hslAt(_hslBand, 2),
+          (GradeSettings g, int v) => g.withHsl(_hslBand, 2, v)),
     ];
   }
 
