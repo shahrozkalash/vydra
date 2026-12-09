@@ -10,6 +10,8 @@ on:
 
 jobs:
   build:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,8 +47,16 @@ jobs:
       - name: Build debug APK
         run: flutter build apk --debug
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v5
-        with:
-          name: vydra-debug-apk
-          path: app/build/app/outputs/flutter-apk/app-debug.apk
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          VERSION=$(grep '^version:' app/pubspec.yaml | awk '{print $2}')
+          TAG="v$VERSION"
+          APK="app/build/app/outputs/flutter-apk/app-debug.apk"
+          if gh release create "$TAG" --title "Vydra $VERSION" --notes "Automated debug build from commit ${{ github.sha }}" "$APK"; then
+            echo "Published $APK to release $TAG."
+          else
+            gh release upload "$TAG" "$APK" --clobber
+          fi
