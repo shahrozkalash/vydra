@@ -2181,12 +2181,10 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       children: <Widget>[
         _viewHeader('Premium',
             subtitle: 'Vydra Pass — trial, unlocks and plans'),
-        const Expanded(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(16, 4, 16, 16),
-            child: PremiumBody(),
-          ),
-        ),
+        // PremiumBody scrolls itself (ListView / two-column
+        // ListViews); wrapping it in another scroll view
+        // would give it unbounded height.
+        const Expanded(child: PremiumBody()),
       ],
     );
   }
