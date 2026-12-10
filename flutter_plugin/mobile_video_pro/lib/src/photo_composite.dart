@@ -25,6 +25,7 @@ class PhotoCompositeLayer {
     this.qualifier,
     this.qualifierMatte = false,
     this.recolour,
+    this.vanish,
     this.blendIf,
   });
 
@@ -89,6 +90,14 @@ class PhotoCompositeLayer {
   /// and recolour in one stack position.
   final Map<String, Object?>? recolour;
 
+  /// Adjustment layers: Perspective Stretch (+87) as the
+  /// flat map VanishSettings.toNativeMap builds (facade
+  /// corners in canvas fractions, extension, mode, feather).
+  /// The native pass warps the accumulated stack below along
+  /// the pinned plane's homography — after grade, qualifier
+  /// and recolour — per-pixel, so preview and export agree.
+  final Map<String, Object?>? vanish;
+
   /// Any layer: Blend If luma-range gating (+86) as the flat
   /// map BlendIfSettings.toNativeMap builds. The native pass
   /// multiplies the layer's effective alpha (bitmap/solid) or
@@ -116,6 +125,7 @@ class PhotoCompositeLayer {
       if (qualifier != null) 'qualifier': qualifier,
       if (qualifierMatte) 'qualifierMatte': true,
       if (recolour != null) 'recolour': recolour,
+      if (vanish != null) 'vanish': vanish,
       if (blendIf != null) 'blendIf': blendIf,
     };
   }

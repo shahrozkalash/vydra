@@ -22,6 +22,7 @@ import 'premium_screen.dart';
 import 'serif_font.dart';
 import 'grade_lut.dart';
 import 'photo_layers.dart';
+import 'vanish_math.dart';
 import 'project.dart';
 import 'plan_engine.dart';
 import 'jobs.dart';
@@ -12991,6 +12992,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// qualifier's.
   final Map<String, RecolourSettings> _recolourStash =
       <String, RecolourSettings>{};
+
+  /// Perspective Stretch (+87): which stage handle is being
+  /// dragged — 0..3 facade corners (TL, TR, BR, BL), 4 the
+  /// extended top edge. Null between drags.
+  int? _vanishDragHandle;
   final Map<String, BlendIfSettings> _blendIfStash =
       <String, BlendIfSettings>{};
 
@@ -30726,7 +30732,14 @@ class _EditorScreenState extends State<EditorScreen> {
               (layer.recolour?.isActive ?? false)
                   ? layer.recolour
                   : null;
-          if (grade.isNeutral && !qualLive && recolour == null) {
+          // Perspective Stretch (+87) rides the same pass; a
+          // zero extension is a no-op and does not ride.
+          final VanishSettings? vanish =
+              (layer.vanish?.isActive ?? false) ? layer.vanish : null;
+          if (grade.isNeutral &&
+              !qualLive &&
+              recolour == null &&
+              vanish == null) {
             continue;
           }
           // The native qualifier pass applies the mini-grade
@@ -30746,6 +30759,7 @@ class _EditorScreenState extends State<EditorScreen> {
             qualifier: qualLive ? qual.toNativeMap() : null,
             qualifierMatte: isMatte,
             recolour: recolour?.toNativeMap(),
+            vanish: vanish?.toNativeMap(),
             blendIf: layer.blendIf?.toNativeMap(),
             maskPath: maskPath,
             maskInverted: layer.maskInverted,
@@ -30855,6 +30869,7 @@ class _EditorScreenState extends State<EditorScreen> {
       qualifier: spec.qualifier,
       qualifierMatte: spec.qualifierMatte,
       recolour: spec.recolour,
+      vanish: spec.vanish,
       blendIf: spec.blendIf,
     );
   }
@@ -31524,6 +31539,12 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool penMode = _photoPanel == 'pen' &&
         selected != null &&
         selected.type == 'path';
+    // Perspective Stretch (+87): the vanish panel owns the
+    // stage — corner handles pin the facade plane, the top
+    // handle drags the extension. Ahead of mask/transform.
+    final bool vanishMode = _photoPanel == 'vanish' &&
+        selected != null &&
+        selected.vanish != null;
     // Qualifier eyedropper (+85): while armed, a tap on the
     // canvas picks the colour under the finger into the
     // selected adjustment layer's qualifier. It owns the
@@ -31646,6 +31667,15 @@ class _EditorScreenState extends State<EditorScreen> {
                               ),
                             ),
                           ),
+                        if (vanishMode)
+                          Positioned.fill(
+                            child: CustomPaint(
+                              painter: _VanishOverlayPainter(
+                                settings: selected!.vanish!,
+                                activeHandle: _vanishDragHandle,
+                              ),
+                            ),
+                          ),
                         if (pickMode)
                           Positioned.fill(
                             child: GestureDetector(
@@ -31653,6 +31683,17 @@ class _EditorScreenState extends State<EditorScreen> {
                               onTapUp: (TapUpDetails details) =>
                                   _qualifierPickTap(
                                       details, rect.size),
+                            ),
+                          )
+                        else if (vanishMode)
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onPanStart: (DragStartDetails details) =>
+                                  _vanishPanStart(details, rect.size),
+                              onPanUpdate: (DragUpdateDetails details) =>
+                                  _vanishPanUpdate(details, rect.size),
+                              onPanEnd: _vanishPanEnd,
                             ),
                           )
                         else if (penMode)
@@ -31776,6 +31817,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   if (bottomImagePath != null &&
                       !maskMode &&
                       !pickMode &&
+                      !vanishMode &&
                       !_photoCropArmed)
                     Positioned(
                       bottom: 8,
@@ -31878,6 +31920,11 @@ class _EditorScreenState extends State<EditorScreen> {
     return _tab == 2 && _photoPanel == 'mask' && s != null;
   }
 
+  bool get _photoViewVanishMode {
+    final PhotoLayer? s = _selectedPhotoLayer;
+    return _photoPanel == 'vanish' && s != null && s.vanish != null;
+  }
+
   bool get _photoViewTransformable {
     final PhotoLayer? s = _selectedPhotoLayer;
     return s != null &&
@@ -31889,7 +31936,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// True when no tool owns the stage: one finger is then the
   /// view's (pan while zoomed; double-tap toggles the zoom).
   bool get _photoViewFree =>
-      !_photoViewPenMode && !_photoViewMaskMode && !_photoViewTransformable;
+      !_photoViewPenMode &&
+      !_photoViewMaskMode &&
+      !_photoViewVanishMode &&
+      !_photoViewTransformable;
 
   /// Keeps at least ~56 px of the canvas inside the stage on
   /// every axis; at 1x the only legal pan is zero.
@@ -32966,6 +33016,12 @@ class _EditorScreenState extends State<EditorScreen> {
                 ? null
                 : () => _togglePhotoPanel('mask'),
           ),
+          _DockTile(
+            icon: Icons.architecture_outlined,
+            label: 'Perspective',
+            selected: _photoPanel == 'vanish',
+            onTap: _photoOpenVanish,
+          ),
         ];
       case 3:
         return <Widget>[
@@ -33013,6 +33069,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildDoubleExposurePanel();
       case 'pen':
         return _buildPenPanel();
+      case 'vanish':
+        return _buildVanishPanel();
       default:
         return const SizedBox.shrink();
     }
@@ -33271,6 +33329,7 @@ class _EditorScreenState extends State<EditorScreen> {
       maskInverted: layer.maskInverted,
       clipBelow: layer.clipBelow,
       recolour: layer.recolour,
+      vanish: layer.vanish,
       blendIf: layer.blendIf,
     );
   }
@@ -33342,6 +33401,7 @@ class _EditorScreenState extends State<EditorScreen> {
       maskInverted: base.maskInverted,
       clipBelow: base.clipBelow,
       recolour: base.recolour,
+      vanish: base.vanish,
       blendIf: base.blendIf,
     );
   }
@@ -33477,6 +33537,285 @@ class _EditorScreenState extends State<EditorScreen> {
       _tab = 1;
       _photoPanel = 'adjust';
     });
+  }
+
+  /// Perspective Stretch (+87): open the vanish panel on the
+  /// selected layer when it already carries one, else add a
+  /// fresh Perspective adjustment layer (default facade quad
+  /// mid-frame) and open its panel. The layer warps
+  /// everything below it along the pinned plane; Done keeps
+  /// it (non-destructive, re-editable), Remove deletes it.
+  void _photoOpenVanish() {
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    if (selected?.vanish != null) {
+      _togglePhotoPanel('vanish');
+      return;
+    }
+    _insertPhotoLayer(PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: 'Perspective',
+      type: 'adjustment',
+      grade: const GradeSettings(),
+      vanish: const VanishSettings(),
+    ));
+    setState(() {
+      _photoPanel = 'vanish';
+    });
+  }
+
+  /// Stage positions (canvas px) of the five vanish handles:
+  /// the four facade corners TL, TR, BR, BL, then the
+  /// extended top edge's midpoint via the plane homography.
+  List<Offset> _vanishHandlePoints(VanishSettings v, Size stage) {
+    final List<Offset> pts = <Offset>[
+      for (int i = 0; i < 4; i++)
+        Offset(
+          v.corners[i * 2] * stage.width,
+          v.corners[i * 2 + 1] * stage.height,
+        ),
+    ];
+    Offset top = (pts[0] + pts[1]) / 2;
+    final Homography? hom = vanishHomography(v.corners);
+    if (hom != null) {
+      final (double, double)? mapped =
+          vanishMap(hom, 0.5, 1.0 + v.extension);
+      if (mapped != null) {
+        top = Offset(
+          mapped.$1 * stage.width,
+          mapped.$2 * stage.height,
+        );
+      }
+    }
+    pts.add(top);
+    return pts;
+  }
+
+  void _vanishPanStart(DragStartDetails details, Size stage) {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final VanishSettings? v = layer?.vanish;
+    if (layer == null || v == null) return;
+    final List<Offset> pts = _vanishHandlePoints(v, stage);
+    int? best;
+    double bestDist = 34.0; // grab tolerance, stage px
+    for (int i = 0; i < pts.length; i++) {
+      final double d = (pts[i] - details.localPosition).distance;
+      if (d < bestDist) {
+        bestDist = d;
+        best = i;
+      }
+    }
+    setState(() {
+      _vanishDragHandle = best;
+    });
+  }
+
+  void _vanishPanUpdate(DragUpdateDetails details, Size stage) {
+    final int? handle = _vanishDragHandle;
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final VanishSettings? v = layer?.vanish;
+    if (handle == null || layer == null || v == null) return;
+    final double fx = details.localPosition.dx / stage.width;
+    final double fy = details.localPosition.dy / stage.height;
+    VanishSettings next;
+    if (handle < 4) {
+      final List<double> corners = List<double>.of(v.corners);
+      corners[handle * 2] = fx.clamp(-0.25, 1.25).toDouble();
+      corners[handle * 2 + 1] = fy.clamp(-0.25, 1.25).toDouble();
+      next = v.copyWith(corners: corners);
+    } else {
+      // Top-edge drag: the pointer's plane v IS the new
+      // extension (v = 1 + e), through the inverse
+      // homography, so the edge tracks the finger in true
+      // perspective at any facade tilt.
+      final Homography? hom = vanishHomography(v.corners);
+      final Homography? inv = hom == null ? null : vanishInvert(hom);
+      if (inv == null) return;
+      final (double, double)? plane = vanishMap(inv, fx, fy);
+      if (plane == null) return;
+      next = v.copyWith(
+        extension: (plane.$2 - 1.0).clamp(0.0, 2.0).toDouble(),
+      );
+    }
+    setState(() {
+      _setPhotoLayer(layer.copyWith(vanish: next));
+    });
+    _schedulePhotoPreview();
+  }
+
+  void _vanishPanEnd(DragEndDetails details) {
+    if (_vanishDragHandle == null) return;
+    setState(() {
+      _vanishDragHandle = null;
+    });
+    _commitPhotoDoc();
+  }
+
+  /// One chip in the Perspective panel (mode + actions),
+  /// the mask panel's chip language.
+  Widget _vanishChip(String label, bool selected, VoidCallback onTap) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 7,
+          ),
+          decoration: BoxDecoration(
+            color: selected
+                ? VydraColors.glassSelected
+                : VydraColors.surfaceFrosted,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected
+                  ? VydraColors.silver
+                  : VydraColors.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected
+                  ? VydraColors.silver
+                  : VydraColors.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The Perspective panel (+87): mode, extension and feather
+  /// for the selected vanish layer; the corners and top edge
+  /// drag on the stage itself. Live preview throughout —
+  /// Done keeps the layer, Remove deletes it (the apply /
+  /// cancel pair for a non-destructive layer).
+  Widget _buildVanishPanel() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final VanishSettings? v = layer?.vanish;
+    if (layer == null || v == null) {
+      return _aiCardShell(
+        studio: true,
+        title: 'Perspective',
+        icon: Icons.architecture_outlined,
+        children: const <Widget>[
+          Text(
+            'Select a Perspective layer, or tap Perspective in '
+            'the strip to pin a facade plane.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+
+    void apply(VanishSettings next, {bool commit = true}) {
+      setState(() {
+        _setPhotoLayer(layer.copyWith(vanish: next));
+      });
+      if (commit) {
+        _commitPhotoDoc();
+      } else {
+        _schedulePhotoPreview();
+      }
+    }
+
+    return _aiCardShell(
+      studio: true,
+      title: 'Perspective — ${layer.name}',
+      icon: Icons.architecture_outlined,
+      children: <Widget>[
+        const Text(
+          'Drag the four corners onto the building facade, '
+          'then drag the top handle up — the facade extends '
+          'in true perspective. Repeat tiles the floors; '
+          'Stretch pulls the whole facade taller.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            for (final ({String label, String mode}) option
+                in <({String label, String mode})>[
+              (label: 'Repeat floors', mode: 'repeat'),
+              (label: 'Stretch', mode: 'stretch'),
+            ])
+              _vanishChip(
+                option.label,
+                v.mode == option.mode,
+                () => apply(v.copyWith(mode: option.mode)),
+              ),
+          ],
+        ),
+        _photoSliderRow(
+          'Extension',
+          v.extension * 100,
+          0,
+          200,
+          '${(v.extension * 100).round()}%',
+          (double value) =>
+              apply(v.copyWith(extension: value / 100), commit: false),
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        _photoSliderRow(
+          'Edge feather',
+          v.feather * 100,
+          0,
+          100,
+          '${(v.feather * 100).round()}%',
+          (double value) =>
+              apply(v.copyWith(feather: value / 100), commit: false),
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        const SizedBox(height: 6),
+        // Chip actions, not GlassButtons: three pill buttons
+        // at 24dp padding cannot fit the ~312dp panel inner
+        // width at 360dp; chips (14dp padding, 12px font)
+        // measure ~70 + ~82 + ~66 + gaps = ~234dp.
+        Row(
+          children: <Widget>[
+            _vanishChip(
+              'Reset',
+              false,
+              () => apply(
+                v.copyWith(corners: const VanishSettings().corners),
+              ),
+            ),
+            _vanishChip('Remove', false, () {
+              final PhotoDoc? doc = _photoDoc;
+              if (doc == null) return;
+              setState(() {
+                final List<PhotoLayer> layers =
+                    List<PhotoLayer>.of(doc.layers)
+                      ..removeWhere(
+                          (PhotoLayer l) => l.id == layer.id);
+                _photoDoc = doc.copyWith(layers: layers);
+                if (_selectedLayerId == layer.id) {
+                  _selectedLayerId =
+                      layers.isEmpty ? null : layers.last.id;
+                }
+                _photoPanel = null;
+              });
+              _commitPhotoDoc();
+            }),
+            const Spacer(),
+            _vanishChip('Done', true, () {
+              setState(() {
+                _photoPanel = null;
+              });
+            }),
+          ],
+        ),
+      ],
+    );
   }
 
   void _photoAddAdjustmentLayer() {
@@ -33812,6 +34151,7 @@ class _EditorScreenState extends State<EditorScreen> {
       case 'solid':
         return 'Solid';
       case 'adjustment':
+        if (layer.vanish != null) return 'Perspective';
         return layer.recolour != null ? 'Recolour' : 'Adjustment';
       default:
         return layer.type;
@@ -33940,6 +34280,7 @@ class _EditorScreenState extends State<EditorScreen> {
           maskInverted: layer.maskInverted,
           clipBelow: layer.clipBelow,
       recolour: layer.recolour,
+      vanish: layer.vanish,
       blendIf: layer.blendIf,
         );
         final int index = _photoLayerIndex(layer.id);
@@ -42033,4 +42374,130 @@ class _CropOverlayPainter extends CustomPainter {
   @override
   bool shouldRepaint(_CropOverlayPainter oldDelegate) =>
       oldDelegate.crop != crop;
+}
+
+/// The Perspective Stretch stage overlay (+87): the pinned
+/// facade quad (solid), the extended quad it grows into
+/// (faint), four corner handles and the extended top edge's
+/// drag handle (a diamond). Handles are drawn at 11px radius
+/// with a 34px grab tolerance in the gesture handler, so
+/// they stay grabbable on a 360dp screen without a magnifier.
+class _VanishOverlayPainter extends CustomPainter {
+  const _VanishOverlayPainter({
+    required this.settings,
+    required this.activeHandle,
+  });
+
+  final VanishSettings settings;
+  final int? activeHandle;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final List<double> c = settings.corners;
+    Offset corner(int i) => Offset(
+          c[i * 2] * size.width,
+          c[i * 2 + 1] * size.height,
+        );
+    final List<Offset> quad = <Offset>[
+      corner(0),
+      corner(1),
+      corner(2),
+      corner(3),
+    ];
+    // Extended top corners through the homography.
+    Offset? extTl;
+    Offset? extTr;
+    Offset? topHandle;
+    final Homography? hom = vanishHomography(c);
+    if (hom != null) {
+      final double e = settings.extension;
+      final (double, double)? a = vanishMap(hom, 0.0, 1.0 + e);
+      final (double, double)? b = vanishMap(hom, 1.0, 1.0 + e);
+      final (double, double)? m = vanishMap(hom, 0.5, 1.0 + e);
+      if (a != null) {
+        extTl = Offset(a.$1 * size.width, a.$2 * size.height);
+      }
+      if (b != null) {
+        extTr = Offset(b.$1 * size.width, b.$2 * size.height);
+      }
+      if (m != null) {
+        topHandle = Offset(m.$1 * size.width, m.$2 * size.height);
+      }
+    }
+    topHandle ??= (quad[0] + quad[1]) / 2;
+
+    void strokeQuad(List<Offset> pts, Paint paint) {
+      final Path path = Path()..moveTo(pts[0].dx, pts[0].dy);
+      for (int i = 1; i < pts.length; i++) {
+        path.lineTo(pts[i].dx, pts[i].dy);
+      }
+      path.close();
+      canvas.drawPath(path, paint);
+    }
+
+    if (extTl != null && extTr != null && settings.extension > 0.001) {
+      strokeQuad(
+        <Offset>[extTl, extTr, quad[2], quad[3]],
+        Paint()
+          ..color = VydraColors.silver.withValues(alpha: 0.45)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2,
+      );
+    }
+    strokeQuad(
+      quad,
+      Paint()
+        ..color = VydraColors.silver
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6,
+    );
+    // Corner handles.
+    for (int i = 0; i < 4; i++) {
+      final bool active = activeHandle == i;
+      canvas.drawCircle(
+        quad[i],
+        active ? 13 : 11,
+        Paint()..color = const Color(0xFF0B0C0E),
+      );
+      canvas.drawCircle(
+        quad[i],
+        active ? 13 : 11,
+        Paint()
+          ..color = VydraColors.silver
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = active ? 3 : 2,
+      );
+      canvas.drawCircle(
+        quad[i],
+        3,
+        Paint()..color = VydraColors.silver,
+      );
+    }
+    // Top-edge handle: a diamond on the extended top edge.
+    final bool topActive = activeHandle == 4;
+    final double r = topActive ? 14 : 12;
+    final Path diamond = Path()
+      ..moveTo(topHandle.dx, topHandle.dy - r)
+      ..lineTo(topHandle.dx + r, topHandle.dy)
+      ..lineTo(topHandle.dx, topHandle.dy + r)
+      ..lineTo(topHandle.dx - r, topHandle.dy)
+      ..close();
+    canvas.drawPath(
+      diamond,
+      Paint()..color = VydraColors.silver,
+    );
+    canvas.drawPath(
+      diamond,
+      Paint()
+        ..color = const Color(0xFF0B0C0E)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = topActive ? 2.4 : 1.6,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_VanishOverlayPainter oldDelegate) =>
+      oldDelegate.settings != settings ||
+      oldDelegate.activeHandle != activeHandle;
 }

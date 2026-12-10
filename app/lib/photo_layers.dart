@@ -284,6 +284,88 @@ class BlendIfSettings {
   Map<String, Object?> toNativeMap() => toJson();
 }
 
+/// Perspective Stretch / Vanishing Point (+87): pin a facade
+/// plane's four corners and extend it along its own plane in
+/// true perspective (make a building taller). Carried by an
+/// adjustment layer; the native compositor warps the
+/// accumulated stack below through the plane homography
+/// (tools/warp_tools.py `perspective_stretch` maths, Dart
+/// twin in vanish_math.dart). Non-destructive: corners,
+/// extension, mode and feather stay editable, and null on a
+/// layer (every old project) renders bit-identically.
+class VanishSettings {
+  const VanishSettings({
+    this.corners = const <double>[
+      0.30, 0.35, // TL
+      0.70, 0.35, // TR
+      0.70, 0.75, // BR
+      0.30, 0.75, // BL
+    ],
+    this.extension = 0.5,
+    this.mode = 'repeat',
+    this.feather = 0.3,
+  });
+
+  factory VanishSettings.fromJson(Map<String, Object?> json) {
+    final raw = json['corners'];
+    final List<double> corners = raw is List
+        ? raw.whereType<num>().map((n) => n.toDouble()).toList()
+        : const <double>[];
+    double readD(String key, double fallback, double lo, double hi) =>
+        (((json[key] as num?)?.toDouble() ?? fallback).clamp(lo, hi))
+            .toDouble();
+    return VanishSettings(
+      corners: corners.length == 8
+          ? corners
+          : const VanishSettings().corners,
+      extension: readD('extension', 0.5, 0.0, 2.0),
+      mode: json['mode'] == 'stretch' ? 'stretch' : 'repeat',
+      feather: readD('feather', 0.3, 0.0, 1.0),
+    );
+  }
+
+  /// Flat canvas fractions [tlx, tly, trx, try, brx, bry,
+  /// blx, bly]. May sit slightly outside the canvas (a facade
+  /// edge at the frame edge).
+  final List<double> corners;
+
+  /// Plane heights added above the top edge, 0..2 (1 doubles
+  /// the facade height). 0 = no-op.
+  final double extension;
+
+  /// 'repeat' (floors tile, mirrored at each join) or
+  /// 'stretch' (the whole facade texture stretches).
+  final String mode;
+
+  /// Edge feather 0..1 (plane-space ramp, vanish_math.dart).
+  final double feather;
+
+  bool get isActive => extension > 0.001;
+
+  VanishSettings copyWith({
+    List<double>? corners,
+    double? extension,
+    String? mode,
+    double? feather,
+  }) {
+    return VanishSettings(
+      corners: corners ?? this.corners,
+      extension: extension ?? this.extension,
+      mode: mode ?? this.mode,
+      feather: feather ?? this.feather,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'corners': corners,
+        'extension': extension,
+        'mode': mode,
+        'feather': feather,
+      };
+
+  Map<String, Object?> toNativeMap() => toJson();
+}
+
 /// One layer of the photo stack.
 class PhotoLayer {
   const PhotoLayer({
@@ -323,6 +405,7 @@ class PhotoLayer {
     this.pathClosed = false,
     this.grade,
     this.recolour,
+    this.vanish,
     this.blendIf,
     this.maskStrokes = const <PhotoMaskStroke>[],
     this.maskInverted = false,
@@ -432,6 +515,11 @@ class PhotoLayer {
   /// everything below, inside this layer's mask. Null = off.
   final RecolourSettings? recolour;
 
+  /// Adjustment layers: Perspective Stretch (+87) warping
+  /// everything below along a pinned facade plane. Null =
+  /// off.
+  final VanishSettings? vanish;
+
   /// Any layer: Blend If luma-range gating (+86). Null (or
   /// default values) = shows everywhere, bit-exact.
   final BlendIfSettings? blendIf;
@@ -491,6 +579,8 @@ class PhotoLayer {
     bool clearGrade = false,
     RecolourSettings? recolour,
     bool clearRecolour = false,
+    VanishSettings? vanish,
+    bool clearVanish = false,
     BlendIfSettings? blendIf,
     bool clearBlendIf = false,
     List<PhotoMaskStroke>? maskStrokes,
@@ -535,6 +625,7 @@ class PhotoLayer {
       grade: clearGrade ? null : (grade ?? this.grade),
       recolour:
           clearRecolour ? null : (recolour ?? this.recolour),
+      vanish: clearVanish ? null : (vanish ?? this.vanish),
       blendIf: clearBlendIf ? null : (blendIf ?? this.blendIf),
       maskStrokes: maskStrokes ?? this.maskStrokes,
       maskInverted: maskInverted ?? this.maskInverted,
@@ -580,6 +671,7 @@ class PhotoLayer {
       if (pathClosed) 'pathClosed': true,
       if (grade != null) 'grade': grade!.toJson(),
       if (recolour != null) 'recolour': recolour!.toJson(),
+      if (vanish != null) 'vanish': vanish!.toJson(),
       if (blendIf != null && !blendIf!.isDefault)
         'blendIf': blendIf!.toJson(),
       if (maskStrokes.isNotEmpty)
@@ -593,6 +685,7 @@ class PhotoLayer {
     final rawMask = json['mask'];
     final rawGrade = json['grade'];
     final rawRecolour = json['recolour'];
+    final rawVanish = json['vanish'];
     final rawBlendIf = json['blendIf'];
     final rawPath = json['path'];
     final rawHandles = json['pathH'];
@@ -643,6 +736,10 @@ class PhotoLayer {
       recolour: rawRecolour is Map
           ? RecolourSettings.fromJson(
               rawRecolour.map((k, v) => MapEntry(k.toString(), v)))
+          : null,
+      vanish: rawVanish is Map
+          ? VanishSettings.fromJson(
+              rawVanish.map((k, v) => MapEntry(k.toString(), v)))
           : null,
       blendIf: rawBlendIf is Map
           ? BlendIfSettings.fromJson(

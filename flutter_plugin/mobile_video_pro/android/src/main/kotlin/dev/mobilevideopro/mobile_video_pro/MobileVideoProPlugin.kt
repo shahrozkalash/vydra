@@ -4248,9 +4248,13 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val qual = layer["qualifier"] as? Map<String, Any?>
         @Suppress("UNCHECKED_CAST")
         val recolour = layer["recolour"] as? Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val vanish = layer["vanish"] as? Map<String, Any?>
         val blendIf = parseBlendIf(layer)
         val maskPath = layer["maskPath"] as? String
-        if (cube == null && qual == null && recolour == null) return
+        if (cube == null && qual == null && recolour == null &&
+            vanish == null
+        ) return
         val matte = layer["qualifierMatte"] == true && qual != null
         val span = (size - 1).toDouble()
         // Base-graded pixels (or the input itself when the
@@ -4363,6 +4367,12 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             stage = applyRecolour(
                 stage, w, h, maskAlpha, recolour
             )
+        }
+        if (vanish != null) {
+            // Perspective Stretch (+87) warps the stage
+            // geometry last, so it carries the graded /
+            // recoloured facade up the plane with it.
+            stage = applyVanish(stage, w, h, vanish)
         }
         if (maskAlpha == null && blendIf == null) {
             stage.copyInto(acc)
@@ -4751,6 +4761,254 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
     }
 
     /** Clamped smoothstep — color_grade.py's _smoothstep01. */
+    /** Perspective Stretch / Vanishing Point (+87): warp
+     *  the stage along a pinned facade plane in true
+     *  perspective — tools/warp_tools.py
+     *  `perspective_stretch` maths, vanish_math.dart's twin.
+     *  Corners arrive as canvas fractions [tl, tr, br, bl];
+     *  plane u runs left->right, v bottom->top; the
+     *  homography H maps plane to pixels through BL=(0,0),
+     *  BR=(1,0), TR=(1,1), TL=(0,1). Extending by e plane
+     *  heights grows the quad to v in [0, 1+e]; each output
+     *  pixel inverse-maps to (u, v) and samples H(u, v_s),
+     *  v_s = v/(1+e) (stretch) or the mirrored tile
+     *  (repeat). Feather alpha ramps inside the extended
+     *  quad by plane distance to its side/top edges and is
+     *  exactly 0 outside it, so surrounding pixels return
+     *  byte-identical. Degenerate quad / zero extension
+     *  returns the stage untouched. */
+    private fun applyVanish(
+        stage: IntArray,
+        w: Int,
+        h: Int,
+        vanish: Map<String, Any?>
+    ): IntArray {
+        @Suppress("UNCHECKED_CAST")
+        val rawCorners = vanish["corners"] as? List<Number>
+            ?: return stage
+        if (rawCorners.size < 8) return stage
+        val extension = ((vanish["extension"] as? Number)
+            ?.toDouble() ?: 0.0).coerceIn(0.0, 2.0)
+        if (extension <= 0.001) return stage
+        val stretch = vanish["mode"] == "stretch"
+        val feather = ((vanish["feather"] as? Number)
+            ?.toDouble() ?: 0.3).coerceIn(0.0, 1.0)
+        // Corner pixels, TL TR BR BL.
+        val cx = DoubleArray(4) {
+            rawCorners[it * 2].toDouble() * w
+        }
+        val cy = DoubleArray(4) {
+            rawCorners[it * 2 + 1].toDouble() * h
+        }
+        // Plane points for BL, BR, TR, TL.
+        val planeU = doubleArrayOf(0.0, 1.0, 1.0, 0.0)
+        val planeV = doubleArrayOf(0.0, 0.0, 1.0, 1.0)
+        val imgX = doubleArrayOf(cx[3], cx[2], cx[1], cx[0])
+        val imgY = doubleArrayOf(cy[3], cy[2], cy[1], cy[0])
+        val hom = vanishHomography(planeU, planeV, imgX, imgY)
+            ?: return stage
+        val inv = vanishInvert(hom) ?: return stage
+        fun mapX(hm: DoubleArray, x: Double, y: Double): Double {
+            val ww = hm[6] * x + hm[7] * y + hm[8]
+            return if (ww == 0.0) Double.NaN
+            else (hm[0] * x + hm[1] * y + hm[2]) / ww
+        }
+        fun mapY(hm: DoubleArray, x: Double, y: Double): Double {
+            val ww = hm[6] * x + hm[7] * y + hm[8]
+            return if (ww == 0.0) Double.NaN
+            else (hm[3] * x + hm[4] * y + hm[5]) / ww
+        }
+        // Extended-quad bounding box, clamped to the canvas.
+        var minX = Double.MAX_VALUE
+        var minY = Double.MAX_VALUE
+        var maxX = -Double.MAX_VALUE
+        var maxY = -Double.MAX_VALUE
+        for ((pu, pv) in listOf(
+            0.0 to 0.0, 1.0 to 0.0,
+            1.0 to 1.0 + extension, 0.0 to 1.0 + extension
+        )) {
+            val qx = mapX(hom, pu, pv)
+            val qy = mapY(hom, pu, pv)
+            if (qx.isNaN() || qy.isNaN()) return stage
+            minX = min(minX, qx); maxX = max(maxX, qx)
+            minY = min(minY, qy); maxY = max(maxY, qy)
+        }
+        val x0 = max(0, minX.toInt() - 1)
+        val y0 = max(0, minY.toInt() - 1)
+        val x1 = min(w - 1, maxX.toInt() + 1)
+        val y1 = min(h - 1, maxY.toInt() + 1)
+        if (x1 < x0 || y1 < y0) return stage
+        val out = stage.copyOf()
+        val featherWidth = feather * 0.08
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                val u = mapX(inv, x.toDouble(), y.toDouble())
+                val v = mapY(inv, x.toDouble(), y.toDouble())
+                if (u.isNaN() || v.isNaN()) continue
+                if (u < 0.0 || u > 1.0 || v < 0.0 ||
+                    v > 1.0 + extension
+                ) continue
+                val alpha = if (featherWidth <= 0.0) {
+                    1.0
+                } else {
+                    val d = min(u, min(1.0 - u, 1.0 + extension - v))
+                    qualifierSmoothstep(d / featherWidth)
+                }
+                if (alpha <= 0.0) continue
+                val vs = if (stretch) {
+                    v / (1.0 + extension)
+                } else {
+                    val t = v % 2.0
+                    if (t <= 1.0) t else 2.0 - t
+                }
+                val sx = mapX(hom, u, vs)
+                val sy = mapY(hom, u, vs)
+                if (sx.isNaN() || sy.isNaN()) continue
+                val sampled = vanishSample(stage, w, h, sx, sy)
+                val i = y * w + x
+                val dst = stage[i]
+                if (alpha >= 1.0) {
+                    out[i] = sampled
+                } else {
+                    fun mix(shift: Int): Int {
+                        val dch = ((dst shr shift) and 0xFF).toDouble()
+                        val sch = ((sampled shr shift) and 0xFF).toDouble()
+                        return (dch + (sch - dch) * alpha)
+                            .roundToInt().coerceIn(0, 255)
+                    }
+                    val dstA = (dst ushr 24) and 0xFF
+                    val srcA = (sampled ushr 24) and 0xFF
+                    val outA = max(
+                        dstA, (alpha * srcA).roundToInt()
+                    ).coerceIn(0, 255)
+                    out[i] = (outA shl 24) or (mix(16) shl 16) or
+                        (mix(8) shl 8) or mix(0)
+                }
+            }
+        }
+        return out
+    }
+
+    /** Bilinear sample of packed ARGB pixels, edge-clamped. */
+    private fun vanishSample(
+        px: IntArray,
+        w: Int,
+        h: Int,
+        sx: Double,
+        sy: Double
+    ): Int {
+        val cxp = sx.coerceIn(0.0, (w - 1).toDouble())
+        val cyp = sy.coerceIn(0.0, (h - 1).toDouble())
+        val ix = cxp.toInt()
+        val iy = cyp.toInt()
+        val jx = min(ix + 1, w - 1)
+        val jy = min(iy + 1, h - 1)
+        val fx = cxp - ix
+        val fy = cyp - iy
+        fun channel(shift: Int): Int {
+            val c00 = ((px[iy * w + ix] shr shift) and 0xFF).toDouble()
+            val c10 = ((px[iy * w + jx] shr shift) and 0xFF).toDouble()
+            val c01 = ((px[jy * w + ix] shr shift) and 0xFF).toDouble()
+            val c11 = ((px[jy * w + jx] shr shift) and 0xFF).toDouble()
+            val top = c00 * (1 - fx) + c10 * fx
+            val bot = c01 * (1 - fx) + c11 * fx
+            return (top * (1 - fy) + bot * fy)
+                .roundToInt().coerceIn(0, 255)
+        }
+        return (channel(24) shl 24) or (channel(16) shl 16) or
+            (channel(8) shl 8) or channel(0)
+    }
+
+    /** DLT homography (h8 = 1) from 4 plane->image point
+     *  pairs; null when degenerate. vanish_math.dart twin. */
+    private fun vanishHomography(
+        planeU: DoubleArray,
+        planeV: DoubleArray,
+        imgX: DoubleArray,
+        imgY: DoubleArray
+    ): DoubleArray? {
+        val a = Array(8) { DoubleArray(8) }
+        val b = DoubleArray(8)
+        for (i in 0 until 4) {
+            val u = planeU[i]
+            val v = planeV[i]
+            val x = imgX[i]
+            val y = imgY[i]
+            a[i * 2] = doubleArrayOf(
+                u, v, 1.0, 0.0, 0.0, 0.0, -x * u, -x * v
+            )
+            b[i * 2] = x
+            a[i * 2 + 1] = doubleArrayOf(
+                0.0, 0.0, 0.0, u, v, 1.0, -y * u, -y * v
+            )
+            b[i * 2 + 1] = y
+        }
+        val solved = vanishSolveLinear(a, b) ?: return null
+        return doubleArrayOf(
+            solved[0], solved[1], solved[2], solved[3],
+            solved[4], solved[5], solved[6], solved[7], 1.0
+        )
+    }
+
+    /** Gaussian elimination with partial pivoting. */
+    private fun vanishSolveLinear(
+        aIn: Array<DoubleArray>,
+        bIn: DoubleArray
+    ): DoubleArray? {
+        val n = bIn.size
+        val a = Array(n) { aIn[it].copyOf() }
+        val b = bIn.copyOf()
+        for (col in 0 until n) {
+            var pivot = col
+            var best = kotlin.math.abs(a[col][col])
+            for (r in col + 1 until n) {
+                val v = kotlin.math.abs(a[r][col])
+                if (v > best) {
+                    best = v
+                    pivot = r
+                }
+            }
+            if (best < 1e-12) return null
+            if (pivot != col) {
+                val tmpRow = a[col]; a[col] = a[pivot]; a[pivot] = tmpRow
+                val tmpB = b[col]; b[col] = b[pivot]; b[pivot] = tmpB
+            }
+            for (r in col + 1 until n) {
+                val f = a[r][col] / a[col][col]
+                if (f == 0.0) continue
+                for (c in col until n) a[r][c] -= f * a[col][c]
+                b[r] -= f * b[col]
+            }
+        }
+        val x = DoubleArray(n)
+        for (r in n - 1 downTo 0) {
+            var sum = b[r]
+            for (c in r + 1 until n) sum -= a[r][c] * x[c]
+            x[r] = sum / a[r][r]
+        }
+        return x
+    }
+
+    /** Inverts a 3x3 homography; null when singular. */
+    private fun vanishInvert(hm: DoubleArray): DoubleArray? {
+        val a = hm[0]; val b = hm[1]; val c = hm[2]
+        val d = hm[3]; val e = hm[4]; val f = hm[5]
+        val g = hm[6]; val i2 = hm[7]; val k = hm[8]
+        val det = a * (e * k - f * i2) -
+            b * (d * k - f * g) +
+            c * (d * i2 - e * g)
+        if (kotlin.math.abs(det) < 1e-15) return null
+        val s = 1.0 / det
+        return doubleArrayOf(
+            (e * k - f * i2) * s, (c * i2 - b * k) * s,
+            (b * f - c * e) * s,
+            (f * g - d * k) * s, (a * k - c * g) * s,
+            (c * d - a * f) * s,
+            (d * i2 - e * g) * s, (b * g - a * i2) * s,
+            (a * e - b * d) * s
+        )
+    }
+
     private fun qualifierSmoothstep(t: Double): Double {
         val tc = t.coerceIn(0.0, 1.0)
         return tc * tc * (3.0 - 2.0 * tc)
