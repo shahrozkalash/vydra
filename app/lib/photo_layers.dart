@@ -527,6 +527,87 @@ class LiquifySettings {
   Map<String, Object?> toNativeMap() => toJson();
 }
 
+/// Background Eraser (+95): solid-colour background removal
+/// with partial-alpha recovery and colour decontamination
+/// (tools/bg_eraser_tools.py), carried by an adjustment
+/// layer like Liquify: the native compositor estimates the
+/// background colour (corner patches, or the tapped sample
+/// point), recovers per-pixel alpha along the colour ray
+/// from that background, un-blends the foreground colour,
+/// and writes the result with the recovered alpha — glass
+/// and translucent plastic survive the cutout. [contiguous]
+/// erases only the border-connected background (an enclosed
+/// background-coloured hole stays). Null = off, bit-exact.
+class BgEraseSettings {
+  const BgEraseSettings({
+    this.tolerance = 0.5,
+    this.contiguous = false,
+    this.sampleX,
+    this.sampleY,
+    this.feather = 0.0,
+  });
+
+  factory BgEraseSettings.fromJson(Map<String, Object?> json) {
+    double? frac(String key) {
+      final num? v = json[key] as num?;
+      return v == null ? null : v.toDouble().clamp(0.0, 1.0).toDouble();
+    }
+
+    return BgEraseSettings(
+      tolerance: (((json['tolerance'] as num?)?.toDouble() ?? 0.5)
+              .clamp(0.05, 1.0))
+          .toDouble(),
+      contiguous: json['contiguous'] == true,
+      sampleX: frac('sampleX'),
+      sampleY: frac('sampleY'),
+      feather: (((json['feather'] as num?)?.toDouble() ?? 0.0)
+              .clamp(0.0, 1.0))
+          .toDouble(),
+    );
+  }
+
+  /// 0.05..1 — widens the near-background fade band.
+  final double tolerance;
+
+  /// Border-connected background only.
+  final bool contiguous;
+
+  /// Sample point in canvas fractions; null = corners.
+  final double? sampleX;
+  final double? sampleY;
+
+  /// Edge softening 0..1 (sigma = feather * 1% short side).
+  final double feather;
+
+  bool get isActive => true;
+
+  BgEraseSettings copyWith({
+    double? tolerance,
+    bool? contiguous,
+    double? sampleX,
+    double? sampleY,
+    bool clearSample = false,
+    double? feather,
+  }) =>
+      BgEraseSettings(
+        tolerance: tolerance ?? this.tolerance,
+        contiguous: contiguous ?? this.contiguous,
+        sampleX: clearSample ? null : (sampleX ?? this.sampleX),
+        sampleY: clearSample ? null : (sampleY ?? this.sampleY),
+        feather: feather ?? this.feather,
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'tolerance': tolerance,
+        if (contiguous) 'contiguous': true,
+        if (sampleX != null) 'sampleX': sampleX,
+        if (sampleY != null) 'sampleY': sampleY,
+        if (feather > 0) 'feather': feather,
+      };
+
+  Map<String, Object?> toNativeMap() => toJson();
+}
+
 /// One layer of the photo stack.
 class PhotoLayer {
   const PhotoLayer({
@@ -570,6 +651,7 @@ class PhotoLayer {
     this.blendIf,
     this.autoBlend,
     this.liquify,
+    this.bgErase,
     this.maskStrokes = const <PhotoMaskStroke>[],
     this.maskInverted = false,
     this.maskShiftFrac = 0.0,
@@ -698,6 +780,11 @@ class PhotoLayer {
   /// layer's mask. Null = off, bit-exact.
   final LiquifySettings? liquify;
 
+  /// Adjustment layers: Background Eraser (+95) solid-colour
+  /// background removal over everything below. Null = off,
+  /// bit-exact.
+  final BgEraseSettings? bgErase;
+
   /// Selection modify (+88): contract/expand the painted
   /// mask boundary by this fraction of the canvas short side
   /// (negative contracts — the lips reel's contract-by-6px is
@@ -772,6 +859,8 @@ class PhotoLayer {
     bool clearAutoBlend = false,
     LiquifySettings? liquify,
     bool clearLiquify = false,
+    BgEraseSettings? bgErase,
+    bool clearBgErase = false,
     List<PhotoMaskStroke>? maskStrokes,
     bool? maskInverted,
     double? maskShiftFrac,
@@ -821,6 +910,7 @@ class PhotoLayer {
       autoBlend:
           clearAutoBlend ? null : (autoBlend ?? this.autoBlend),
       liquify: clearLiquify ? null : (liquify ?? this.liquify),
+      bgErase: clearBgErase ? null : (bgErase ?? this.bgErase),
       maskStrokes: maskStrokes ?? this.maskStrokes,
       maskInverted: maskInverted ?? this.maskInverted,
       maskShiftFrac: maskShiftFrac ?? this.maskShiftFrac,
@@ -873,6 +963,7 @@ class PhotoLayer {
       if (autoBlend != null) 'autoBlend': autoBlend!.toJson(),
       if (liquify != null && liquify!.strokes.isNotEmpty)
         'liquify': liquify!.toJson(),
+      if (bgErase != null) 'bgErase': bgErase!.toJson(),
       if (maskShiftFrac != 0.0) 'maskShift': maskShiftFrac,
       if (maskFeatherFrac != 0.0) 'maskFeather': maskFeatherFrac,
       if (maskStrokes.isNotEmpty)
@@ -890,6 +981,7 @@ class PhotoLayer {
     final rawBlendIf = json['blendIf'];
     final rawAutoBlend = json['autoBlend'];
     final rawLiquify = json['liquify'];
+    final rawBgErase = json['bgErase'];
     final rawPath = json['path'];
     final rawHandles = json['pathH'];
     return PhotoLayer(
@@ -955,6 +1047,10 @@ class PhotoLayer {
       liquify: rawLiquify is Map
           ? LiquifySettings.fromJson(
               rawLiquify.map((k, v) => MapEntry(k.toString(), v)))
+          : null,
+      bgErase: rawBgErase is Map
+          ? BgEraseSettings.fromJson(
+              rawBgErase.map((k, v) => MapEntry(k.toString(), v)))
           : null,
       maskShiftFrac: ((json['maskShift'] as num?)?.toDouble() ?? 0.0)
           .clamp(-0.05, 0.05)

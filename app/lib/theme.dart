@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 
 /// Vydra design tokens — Stage 5 design system (locked 2026-12-03;
 /// palette revised 2026-12-04 to the user's monochrome reference;
-/// RESKINNED 2026-12-10 to "Aurora" — Spark's own design, by
-/// Sheroz's free choice: ink blue-black surfaces, a mint primary
-/// accent, and a soft violet reserved for AI Studio / Vydra Pass
-/// elements only. The champagne-gold metal era ends here; every
-/// token below is Aurora's, so the whole app follows.
+/// RESKINNED 2026-12-10 to silver monochrome (Sheroz's
+/// direction): near-black surfaces, silver (#D8DCE2) as the
+/// single accent metal, and blue (#2E9BFF) for selection
+/// only. The gold and Aurora mint/violet eras end here;
+/// every token below is silver's, so the whole app follows.
 ///
 /// Apple-clean, dark-first and dark-only for v1: a near-true-black stage
 /// so the video is always the brightest element, frosted-glass panels
@@ -38,27 +38,27 @@ class VydraColors {
   /// Hairline borders/dividers — white at ~7%.
   static const Color border = Color(0xFF2B3037);
 
-  /// The primary accent — Aurora mint (#2FE6A8): active tool,
+  /// The primary accent — silver (#D8DCE2): active tool,
   /// selected states, playhead, primary buttons, slider tracks.
-  /// On dark surfaces it reads as a mint icon/label; as a fill
+  /// On dark surfaces it reads as a silver icon/label; as a fill
   /// (primary buttons, selection pill) it pairs with
   /// [onAccent] ink text.
   static const Color accent = Color(0xFFD8DCE2);
 
   /// Accent at ~18% alpha (selection indicators, chips) — a
-  /// subtle mint wash; also the selected tab's pill fill in
+  /// subtle silver wash; also the selected tab's pill fill in
   /// the floating bars.
   static const Color accentSoft = Color(0x2ED8DCE2);
 
-  /// Foreground on an accent fill — ink (mint button, ink text).
+  /// Foreground on an accent fill — ink (silver button, ink text).
   static const Color onAccent = Color(0xFF0B0C0E);
 
-  /// The secondary accent — soft violet (#8B7CFF), reserved
-  /// ONLY for AI Studio and Vydra Pass elements (the Pass
-  /// pill, premium surfaces, AI tiles). Never a general accent.
+  /// The Pass accent — the same silver metal, reserved for
+  /// AI Studio and Vydra Pass elements (the Pass pill,
+  /// premium surfaces, AI tiles).
   static const Color passAccent = Color(0xFFD8DCE2);
 
-  /// Violet at ~18% alpha — the Pass pill's tinted fill.
+  /// Silver at ~18% alpha — the Pass pill's tinted fill.
   static const Color passAccentSoft = Color(0x2ED8DCE2);
 
   /// Flat accent — the flat counterpart of the gradient token

@@ -651,7 +651,7 @@ const List<EditorTab> kPhotoTabs = <EditorTab>[
   EditorTab(
     label: 'Mask',
     icon: Icons.brush,
-    tagline: 'Paint where a layer shows and hides.',
+    tagline: 'Paint, erase backgrounds, warp where a layer shows.',
     tools: <EditorTool>[
       EditorTool('Mask Brush', Icons.brush),
       EditorTool('Perspective', Icons.architecture_outlined),
@@ -1082,7 +1082,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
 
   /// Create a project of [kind] ('video' or 'photo'): the name
   /// dialog first, then straight into the editor.
-  Future<void> _createProject(String kind) async {
+  Future<void> _createProject(String kind,
+      {String? aiPanel}) async {
     final String? name = await showDialog<String>(
       context: context,
       builder: (BuildContext context) => const _NameProjectDialog(),
@@ -1091,7 +1092,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     final Project project = await _store.create(name, kind: kind);
     await _reload();
     if (!mounted) return;
-    await _openProject(project);
+    await _openProject(project, aiPanel: aiPanel);
   }
 
   /// The big creation entries at the top of Home: "Video
@@ -1132,12 +1133,17 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     );
   }
 
-  Future<void> _openProject(Project project) async {
+  Future<void> _openProject(Project project,
+      {String? aiPanel}) async {
     final String? result = await Navigator.of(context).push<String?>(
       MaterialPageRoute<String?>(
         builder: (BuildContext context) => project.isAudio
             ? AudioStudioScreen(store: _store, project: project)
-            : EditorScreen(store: _store, project: project),
+            : EditorScreen(
+                store: _store,
+                project: project,
+                initialAiPanel: aiPanel,
+              ),
       ),
     );
     await _reload();
@@ -1792,16 +1798,26 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     );
   }
 
-  /// AI STUDIO landing (+90): the AI door lives inside video
-  /// projects (Connect AI / AI Edit Session / Match This
-  /// Edit), so this surface routes honestly — start a video
-  /// project, or open a recent one and land in its editor
-  /// where the AI tab lives. Pass + Profile stay reachable.
+  /// AI STUDIO landing (+90, deep-linked +95): each AI row
+  /// opens the most recent video project — or creates one
+  /// when none exists — and lands straight on the named AI
+  /// panel. Pass + Profile stay reachable.
   Widget _buildAiView() {
     final List<Project> videos = _projects
         .where((Project p) => !p.isPhoto && !p.isAudio)
         .take(4)
         .toList();
+    void openAi(String panel) {
+      if (videos.isNotEmpty) {
+        _openProject(videos.first, aiPanel: panel);
+      } else {
+        _createProject('video', aiPanel: panel);
+      }
+    }
+
+    final String where = videos.isNotEmpty
+        ? 'in “${videos.first.name}”'
+        : 'in a new video project';
     Widget row(IconData icon, String title, String sub,
         VoidCallback onTap) {
       return Container(
@@ -1848,8 +1864,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
             children: <Widget>[
               const Text(
                 'Connect your own AI and let it drive the edit — '
-                'or show it a reference and match the edit. '
-                'The AI door lives in the Video Editor.',
+                'or show it a reference and match the edit.',
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.45,
@@ -1860,20 +1875,20 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               row(
                 Icons.smart_toy_outlined,
                 'AI Edit Session',
-                'Start a video project and tell your AI the edit',
-                () => _createProject('video'),
+                'Tell your AI the edit, $where',
+                () => openAi('session'),
               ),
               row(
                 Icons.compare_arrows,
                 'Match This Edit',
-                'Start a video project and show a reference',
-                () => _createProject('video'),
+                'Show a reference and match it, $where',
+                () => openAi('match'),
               ),
               row(
                 Icons.key_outlined,
                 'Connect AI',
-                'Open a video project, then AI Studio tab',
-                () => _createProject('video'),
+                'Connect your AI provider, $where',
+                () => openAi('connect'),
               ),
               const SizedBox(height: 8),
               const Text(
@@ -3131,10 +3146,17 @@ class EditorScreen extends StatefulWidget {
     super.key,
     required this.store,
     required this.project,
+    this.initialAiPanel,
   });
 
   final ProjectStore store;
   final Project project;
+
+  /// AI landing deep-link (+95): 'session' | 'match' |
+  /// 'connect' — open straight onto that AI Studio panel
+  /// instead of the Edit tab. Video projects only; the
+  /// panel itself handles the no-media state honestly.
+  final String? initialAiPanel;
 
   @override
   State<EditorScreen> createState() => _EditorScreenState();
@@ -4021,6 +4043,12 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _exporting = false;
   double? _exportProgress;
   String? _exportedPath;
+
+  /// GIF Export (+95): conversion state for the GIF card.
+  bool _gifBusy = false;
+  String? _gifPath;
+  int _gifFps = 10;
+  int _gifWidth = 480;
   int? _exportedSizeBytes;
   String? _exportError;
 
@@ -4058,6 +4086,16 @@ class _EditorScreenState extends State<EditorScreen> {
     PremiumController.instance.load();
     _timelinePps = widget.project.timelineZoom;
     _photoDoc = widget.project.photoDoc;
+    // AI landing deep-link (+95): land on the named AI
+    // panel. Set before first build; nothing in the load
+    // path resets tab/panel state (only deleting the last
+    // clip tears panels down).
+    final String? deepLink = widget.initialAiPanel;
+    if (deepLink != null && !widget.project.isPhoto) {
+      _tab = 4;
+      _nxRail = 'ai';
+      _aiPanel = deepLink;
+    }
     _prepareAndLoad();
     _loadJobs();
     _loadAiConnection();
@@ -12982,6 +13020,7 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.crop_free, label: 'Selection Modify', selected: false, onTap: selected == null ? null : () => _togglePhotoPanel('mask')),
           (icon: Icons.architecture_outlined, label: 'Perspective', selected: _photoPanel == 'vanish', onTap: _photoOpenVanish),
           (icon: Icons.waves, label: 'Liquify', selected: _photoPanel == 'liquify', onTap: _photoOpenLiquify),
+          (icon: Icons.auto_fix_off_outlined, label: 'Background Eraser', selected: _photoPanel == 'bgerase', onTap: _photoOpenBgErase),
         ];
       case 3:
         return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
@@ -13136,11 +13175,11 @@ class _EditorScreenState extends State<EditorScreen> {
         return <Widget>[
           header('Where the tools live'),
           note('Exposure, Contrast, Brightness, Highlights '
-              'recovery, Shadow fill, Saturation, Vibrance, '
-              'Temperature, Tint, Whites, Blacks and Fade are '
-              'the sliders on an adjustment layer — Add '
-              'Adjustment, Colour Mixer, Qualifier, Blend If '
-              'and Curves all open that same panel.'),
+              'recovery, Shadow fill, Clarity, Saturation, '
+              'Vibrance, Temperature, Tint, Whites, Blacks and '
+              'Fade are the sliders on an adjustment layer — '
+              'Add Adjustment, Colour Mixer, Qualifier, Blend '
+              'If and Curves all open that same panel.'),
           const SizedBox(height: 8),
           note('Layer Blend sets the selected layer\'s opacity '
               'and blend mode. Auto Blend melts a pasted photo '
@@ -13336,7 +13375,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_photoMode &&
         const <String>{
           'layers', 'adjust', 'mask', 'text', 'canvas', 'double', 'pen',
-          'vanish', 'liquify',
+          'vanish', 'liquify', 'bgerase',
         }.contains(_photoPanel)) {
       return (id: 'photo-$_photoPanel', panel: _buildPhotoPanel());
     }
@@ -13745,6 +13784,8 @@ class _EditorScreenState extends State<EditorScreen> {
         const SizedBox(height: 12),
         _buildExportCard(),
         const SizedBox(height: 12),
+        _buildGifExportCard(),
+        const SizedBox(height: 12),
         _buildBackgroundExportCard(),
       ],
     );
@@ -13774,7 +13815,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 const Icon(
                   Icons.workspace_premium_outlined,
                   size: 22,
-                  // Vydra Pass violet — its signature colour.
+                  // Vydra Pass silver — its signature metal.
                   color: VydraColors.silver,
                 ),
                 const SizedBox(width: 12),
@@ -14200,6 +14241,9 @@ class _EditorScreenState extends State<EditorScreen> {
   /// restores the exact settings instead of defaults.
   bool _qualifierMatte = false;
   bool _qualifierPickArmed = false;
+
+  /// Background Eraser (+95): sample-point tap arm.
+  bool _bgErasePickArmed = false;
   final Map<String, QualifierSettings> _qualifierStash =
       <String, QualifierSettings>{};
 
@@ -16009,6 +16053,201 @@ class _EditorScreenState extends State<EditorScreen> {
         ],
       ],
     );
+  }
+
+  /// GIF Export (+95): converts the finished export to an
+  /// animated GIF natively (frames from the exported file,
+  /// so every edit is in it; median-cut palette per frame).
+  /// Export first — the card says so plainly until an
+  /// export exists.
+  Widget _buildGifExportCard() {
+    if (widget.project.isPhoto) {
+      return const SizedBox.shrink();
+    }
+    final bool ready = _exportedPath != null && !_gifBusy;
+    Widget chip(String label, bool selected, VoidCallback onTap) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 6,
+            ),
+            decoration: BoxDecoration(
+              color: selected
+                  ? VydraColors.glassSelected
+                  : VydraColors.surfaceFrosted,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: selected
+                    ? VydraColors.selection
+                    : VydraColors.border,
+              ),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: selected
+                    ? VydraColors.textPrimary
+                    : VydraColors.textSecondary,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
+        borderRadius: BorderRadius.circular(VydraRadii.card),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Row(
+            children: <Widget>[
+              Icon(Icons.gif_box_outlined,
+                  size: 16, color: VydraColors.silver),
+              SizedBox(width: 8),
+              Text(
+                'GIF Export',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.1,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _exportedPath == null
+                ? 'Export the video first, then turn that '
+                    'export into a looping GIF (first 15 '
+                    'seconds).'
+                : 'Turn the finished export into a looping '
+                    'GIF (first 15 seconds).',
+            style: const TextStyle(
+                fontSize: 12, color: VydraColors.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            children: <Widget>[
+              chip('8 fps', _gifFps == 8,
+                  () => setState(() => _gifFps = 8)),
+              chip('10 fps', _gifFps == 10,
+                  () => setState(() => _gifFps = 10)),
+              chip('15 fps', _gifFps == 15,
+                  () => setState(() => _gifFps = 15)),
+              chip('320px', _gifWidth == 320,
+                  () => setState(() => _gifWidth = 320)),
+              chip('480px', _gifWidth == 480,
+                  () => setState(() => _gifWidth = 480)),
+              chip('640px', _gifWidth == 640,
+                  () => setState(() => _gifWidth = 640)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: ready ? _convertExportToGif : null,
+                  icon: _gifBusy
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2),
+                        )
+                      : const Icon(Icons.gif_box_outlined,
+                          size: 16),
+                  label: Text(
+                      _gifBusy ? 'Making GIF…' : 'Make GIF'),
+                ),
+              ),
+              if (_gifPath != null) ...<Widget>[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      try {
+                        await MobileVideoPublisher()
+                            .shareFile(_gifPath!);
+                      } catch (e) {
+                        if (mounted) {
+                          _showSnack(context, 'Share failed: $e');
+                        }
+                      }
+                    },
+                    icon: const Icon(Icons.share_outlined,
+                        size: 16),
+                    label: const Text('Share GIF'),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _convertExportToGif() async {
+    final String? source = _exportedPath;
+    if (source == null || _gifBusy) return;
+    setState(() {
+      _gifBusy = true;
+    });
+    try {
+      final Directory tmp = await getTemporaryDirectory();
+      final String out =
+          '${tmp.path}/vydra_${DateTime.now().millisecondsSinceEpoch}.gif';
+      final Object? raw = await MobileVideoNative.invokeRaw(
+        'videoToGif',
+        <String, Object?>{
+          'sourcePath': source,
+          'outputPath': out,
+          'fps': _gifFps,
+          'widthPx': _gifWidth,
+          'maxSeconds': 15,
+        },
+      );
+      if (!mounted) return;
+      if (raw is Map && raw['path'] is String) {
+        final int bytes = (raw['bytes'] as num?)?.toInt() ?? 0;
+        setState(() {
+          _gifPath = raw['path'] as String;
+        });
+        _showSnack(
+          context,
+          'GIF ready — ${(bytes / 1048576).toStringAsFixed(1)} MB, '
+          '${raw['frames']} frames',
+        );
+      } else {
+        _showSnack(context, 'GIF conversion failed');
+      }
+    } catch (e) {
+      if (mounted) {
+        _showSnack(context, 'GIF conversion failed: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _gifBusy = false;
+        });
+      }
+    }
   }
 
   /// The Export tab's background-export card, under the main
@@ -31740,7 +31979,16 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     return <Widget>[
       for (final EditorTool tool in kEditorTabs[_tab].tools)
-        _toolTile(tool),
+        if (tool.name == 'GIF Export')
+          _DockTile(
+            icon: tool.icon,
+            label: tool.name,
+            onTap: () => setState(() {
+              _tab = 5;
+            }),
+          )
+        else
+          _toolTile(tool),
     ];
   }
 
@@ -32071,11 +32319,14 @@ class _EditorScreenState extends State<EditorScreen> {
               (layer.liquify?.isActive ?? false)
                   ? layer.liquify
                   : null;
+          // Background Eraser (+95) rides the same pass.
+          final BgEraseSettings? bgErase = layer.bgErase;
           if (grade.isNeutral &&
               !qualLive &&
               recolour == null &&
               vanish == null &&
-              liquify == null) {
+              liquify == null &&
+              bgErase == null) {
             continue;
           }
           // The native qualifier pass applies the mini-grade
@@ -32097,6 +32348,10 @@ class _EditorScreenState extends State<EditorScreen> {
             recolour: recolour?.toNativeMap(),
             vanish: vanish?.toNativeMap(),
             liquify: liquify?.toNativeMap(),
+            bgErase: bgErase?.toNativeMap(),
+            // Clarity (+95) rides the same pass as a plain
+            // amount; 0 omits the key (bit-exact off).
+            clarity: grade.clarity / 100.0,
             blendIf: layer.blendIf?.toNativeMap(),
             maskPath: maskPath,
             maskInverted: layer.maskInverted,
@@ -32210,6 +32465,8 @@ class _EditorScreenState extends State<EditorScreen> {
       blendIf: spec.blendIf,
       autoBlend: spec.autoBlend,
       liquify: spec.liquify,
+      clarity: spec.clarity,
+      bgErase: spec.bgErase,
     );
   }
 
@@ -32950,6 +33207,12 @@ class _EditorScreenState extends State<EditorScreen> {
         _photoPanel == 'adjust' &&
         selected != null &&
         selected.type == 'adjustment';
+    // Background Eraser sample tap (+95): while armed, a
+    // tap sets the background sample point.
+    final bool bgPickMode = _bgErasePickArmed &&
+        _photoPanel == 'bgerase' &&
+        selected != null &&
+        selected.bgErase != null;
     final bool transformable = selected != null &&
         !selected.locked &&
         selected.visible &&
@@ -33087,6 +33350,15 @@ class _EditorScreenState extends State<EditorScreen> {
                               behavior: HitTestBehavior.opaque,
                               onTapUp: (TapUpDetails details) =>
                                   _qualifierPickTap(
+                                      details, rect.size),
+                            ),
+                          )
+                        else if (bgPickMode)
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTapUp: (TapUpDetails details) =>
+                                  _bgErasePickTap(
                                       details, rect.size),
                             ),
                           )
@@ -33237,6 +33509,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   if (bottomImagePath != null &&
                       !maskMode &&
                       !pickMode &&
+                      !bgPickMode &&
                       !vanishMode &&
                       !liquifyMode &&
                       !_photoCropArmed)
@@ -34582,6 +34855,13 @@ class _EditorScreenState extends State<EditorScreen> {
             selected: _photoPanel == 'liquify',
             onTap: _photoOpenLiquify,
           ),
+          _DockTile(
+            alwaysLabel: true,
+            icon: Icons.auto_fix_off_outlined,
+            label: 'Background Eraser',
+            selected: _photoPanel == 'bgerase',
+            onTap: _photoOpenBgErase,
+          ),
         ];
       case 3:
         return <Widget>[
@@ -34669,6 +34949,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildVanishPanel();
       case 'liquify':
         return _buildLiquifyPanel();
+      case 'bgerase':
+        return _buildBgErasePanel();
       default:
         return const SizedBox.shrink();
     }
@@ -34931,6 +35213,7 @@ class _EditorScreenState extends State<EditorScreen> {
       blendIf: layer.blendIf,
       autoBlend: layer.autoBlend,
       liquify: layer.liquify,
+      bgErase: layer.bgErase,
       maskShiftFrac: layer.maskShiftFrac,
       maskFeatherFrac: layer.maskFeatherFrac,
     );
@@ -35007,6 +35290,7 @@ class _EditorScreenState extends State<EditorScreen> {
       blendIf: base.blendIf,
       autoBlend: base.autoBlend,
       liquify: base.liquify,
+      bgErase: base.bgErase,
       maskShiftFrac: base.maskShiftFrac,
       maskFeatherFrac: base.maskFeatherFrac,
     );
@@ -35778,6 +36062,185 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// Background Eraser (+95): open the panel on the selected
+  /// layer when it already carries one, else add a fresh
+  /// Background Eraser adjustment layer above the stack. It
+  /// erases the plain-colour background of everything below
+  /// it, recovering partial alpha so glass survives.
+  void _photoOpenBgErase() {
+    if (_photoPanel == 'bgerase') {
+      setState(() {
+        _photoPanel = null;
+        _bgErasePickArmed = false;
+      });
+      return;
+    }
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    if (selected?.bgErase != null) {
+      setState(() {
+        _photoPanel = 'bgerase';
+      });
+      return;
+    }
+    _insertPhotoLayer(PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: 'Background Eraser',
+      type: 'adjustment',
+      grade: const GradeSettings(),
+      bgErase: const BgEraseSettings(),
+    ));
+    setState(() {
+      _photoPanel = 'bgerase';
+    });
+  }
+
+  void _bgErasePickTap(TapUpDetails details, Size stage) {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (layer?.bgErase == null || stage.width <= 0) return;
+    setState(() {
+      _bgErasePickArmed = false;
+      _setPhotoLayer(layer!.copyWith(
+        bgErase: layer.bgErase!.copyWith(
+          sampleX: (details.localPosition.dx / stage.width)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+          sampleY: (details.localPosition.dy / stage.height)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+        ),
+      ));
+    });
+    _commitPhotoDoc();
+  }
+
+  Widget _buildBgErasePanel() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final BgEraseSettings? settings = layer?.bgErase;
+    if (layer == null || settings == null) {
+      return _aiCardShell(
+        studio: true,
+        title: 'Background Eraser',
+        icon: Icons.auto_fix_off_outlined,
+        children: const <Widget>[
+          Text(
+            'Select a Background Eraser layer, or tap '
+            'Background Eraser in the Mask tab to remove a '
+            'plain-colour background.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+    void apply(BgEraseSettings next, {bool commit = true}) {
+      setState(() {
+        _setPhotoLayer(layer.copyWith(bgErase: next));
+      });
+      if (commit) {
+        _commitPhotoDoc();
+      } else {
+        _schedulePhotoPreview();
+      }
+    }
+
+    return _aiCardShell(
+      studio: true,
+      title: 'Background Eraser — ${layer.name}',
+      icon: Icons.auto_fix_off_outlined,
+      children: <Widget>[
+        const Text(
+          'Erases a plain-colour background (a wall, a sky, '
+          'a studio backdrop) and keeps see-through things '
+          'see-through — glass and plastic survive. Put a '
+          'new background on a layer below.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        _photoSliderRow(
+          'Tolerance',
+          settings.tolerance * 100,
+          5,
+          100,
+          '${(settings.tolerance * 100).round()}',
+          (double value) => apply(
+            settings.copyWith(tolerance: value / 100),
+            commit: false,
+          ),
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        _photoSliderRow(
+          'Edge feather',
+          settings.feather * 100,
+          0,
+          100,
+          '${(settings.feather * 100).round()}',
+          (double value) => apply(
+            settings.copyWith(feather: value / 100),
+            commit: false,
+          ),
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          children: <Widget>[
+            _vanishChip('All background colour',
+                !settings.contiguous, () {
+              apply(settings.copyWith(contiguous: false));
+            }),
+            _vanishChip('Connected only', settings.contiguous,
+                () {
+              apply(settings.copyWith(contiguous: true));
+            }),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          children: <Widget>[
+            _vanishChip(
+              _bgErasePickArmed
+                  ? 'Tap the background…'
+                  : 'Sample background',
+              _bgErasePickArmed,
+              () {
+                setState(() {
+                  _bgErasePickArmed = !_bgErasePickArmed;
+                });
+              },
+            ),
+            if (settings.sampleX != null)
+              _vanishChip('Auto sample', false, () {
+                apply(settings.copyWith(clearSample: true));
+              }),
+            _vanishChip('Remove', false, () {
+              setState(() {
+                _bgErasePickArmed = false;
+                _setPhotoLayer(layer.copyWith(clearBgErase: true));
+                _photoPanel = null;
+              });
+              _commitPhotoDoc();
+            }),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            const Spacer(),
+            _vanishChip('Done', true, () {
+              setState(() {
+                _bgErasePickArmed = false;
+                _photoPanel = null;
+              });
+            }),
+          ],
+        ),
+      ],
+    );
+  }
+
   void _photoAddAdjustmentLayer() {
     _insertPhotoLayer(PhotoLayer(
       id: _newPhotoLayerId(),
@@ -36245,6 +36708,7 @@ class _EditorScreenState extends State<EditorScreen> {
       blendIf: layer.blendIf,
       autoBlend: layer.autoBlend,
       liquify: layer.liquify,
+      bgErase: layer.bgErase,
       maskShiftFrac: layer.maskShiftFrac,
       maskFeatherFrac: layer.maskFeatherFrac,
         );
@@ -37509,10 +37973,10 @@ class _EditorScreenState extends State<EditorScreen> {
     }
 
     // One Colour Mixer channel chip (+81): the band's own
-    // colour as a dot, its name, a mint ring when selected,
-    // and a small mint dot when the band carries any non-zero
+    // colour as a dot, its name, a silver ring when selected,
+    // and a small silver dot when the band carries any non-zero
     // value — the Lightroom mixer's "this colour is edited"
-    // tell, in Aurora tokens.
+    // tell, in silver tokens.
     Widget mixerChip(int band) {
       final Color c = kHslBandColors[band];
       final bool selected = _hslBand == band;
@@ -37572,9 +38036,33 @@ class _EditorScreenState extends State<EditorScreen> {
 
     // Mockup order (+90): Exposure, Contrast, Brightness
     // (the engine's brilliance), Highlights recovery,
-    // Shadow fill — then the rest of the real grade. No
-    // HDR/RAW/Clarity/Texture fakes: photo clarity is not
-    // rendered by the photo compositor, so it is not shown.
+    // Shadow fill, Clarity (+95, real now — the photo
+    // compositor renders it) — then the rest of the real
+    // grade. No HDR/RAW/Texture fakes: texture has no
+    // signed grade field or scale-relative engine yet, so
+    // it is not shown.
+    Widget amountSlider(
+      String label,
+      int value,
+      GradeSettings Function(GradeSettings g, int v) apply,
+    ) {
+      return _photoSliderRow(
+        label,
+        value.toDouble(),
+        0,
+        100,
+        '$value',
+        (double v) {
+          setState(() {
+            _setPhotoLayer(
+              layer.copyWith(grade: apply(grade, v.round())),
+            );
+          });
+          _schedulePhotoPreview();
+        },
+        onChangeEnd: (_) => _commitPhotoDoc(),
+      );
+    }
     Widget curveDot(int channel, Color color, String label) {
       final bool selected = _curveChannel == channel;
       return GestureDetector(
@@ -37614,6 +38102,8 @@ class _EditorScreenState extends State<EditorScreen> {
           (GradeSettings g, int v) => g.copyWith(highlights: v)),
       slider('Shadow fill', grade.shadows,
           (GradeSettings g, int v) => g.copyWith(shadows: v)),
+      amountSlider('Clarity', grade.clarity,
+          (GradeSettings g, int v) => g.copyWith(clarity: v)),
       slider('Saturation', grade.saturation,
           (GradeSettings g, int v) => g.copyWith(saturation: v)),
       slider('Vibrance', grade.vibrance,

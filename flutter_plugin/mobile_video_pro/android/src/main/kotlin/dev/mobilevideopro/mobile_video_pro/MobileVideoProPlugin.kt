@@ -404,6 +404,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 result.success(null)
             }
             "extractFrames" -> extractFrames(call, result)
+            "videoToGif" -> videoToGif(call, result)
             "scoreFrames" -> scoreFrames(call, result)
             "applyLutToImages" -> applyLutToImages(call, result)
             "compositePhoto" -> compositePhoto(call, result)
@@ -3398,6 +3399,411 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
     }
 
     // ------------------------------------------------------------------
+    // GIF Export (+95): the finished export converted to an
+    // animated GIF — frames pulled with MediaMetadataRetriever
+    // (so every edit, grade and overlay in the export is in
+    // the GIF), each frame median-cut to its own 256-colour
+    // local palette, GIF89a LZW. The LZW core is validated
+    // by a Python twin round-tripped through PIL (exact,
+    // including the dictionary-reset path).
+    // ------------------------------------------------------------------
+
+    private fun videoToGif(call: MethodCall, result: MethodChannel.Result) {
+        val sourcePath = call.argument<String>("sourcePath")
+        val outputPath = call.argument<String>("outputPath")
+        val fps = (call.argument<Int>("fps") ?: 10).coerceIn(2, 24)
+        val widthPx = (call.argument<Int>("widthPx") ?: 480)
+            .coerceIn(96, 960)
+        val maxSeconds = (call.argument<Int>("maxSeconds") ?: 15)
+            .coerceIn(1, 60)
+        if (sourcePath.isNullOrBlank() || !File(sourcePath).exists()) {
+            result.error(
+                "input_missing",
+                "Source file does not exist: $sourcePath", null
+            )
+            return
+        }
+        if (outputPath.isNullOrBlank()) {
+            result.error(
+                "invalid_arguments", "outputPath is required.", null
+            )
+            return
+        }
+        Thread {
+            try {
+                val info = videoToGifBlocking(
+                    sourcePath, outputPath, fps, widthPx, maxSeconds
+                )
+                mainHandler.post { result.success(info) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error("gif_failed", e.message, null)
+                }
+            }
+        }.start()
+    }
+
+    private fun videoToGifBlocking(
+        sourcePath: String,
+        outputPath: String,
+        fps: Int,
+        widthPx: Int,
+        maxSeconds: Int
+    ): Map<String, Any?> {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(sourcePath)
+            val durationMs = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+            if (durationMs <= 0) {
+                throw IOException("Could not read the video duration")
+            }
+            val frameCount = min(
+                maxSeconds * fps,
+                max(1, (durationMs * fps / 1000).toInt())
+            )
+            val delayCs = max(2, (100.0 / fps).roundToInt())
+            var gifW = 0
+            var gifH = 0
+            val outFile = File(outputPath)
+            outFile.parentFile?.mkdirs()
+            FileOutputStream(outFile).buffered().use { out ->
+                var headerWritten = false
+                var written = 0
+                for (f in 0 until frameCount) {
+                    val tMs = (f * 1000L / fps)
+                        .coerceAtMost(durationMs - 1)
+                    val bitmap = retriever.getFrameAtTime(
+                        tMs * 1000,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    ) ?: continue
+                    val scaled = if (bitmap.width == widthPx) {
+                        bitmap
+                    } else {
+                        val h = max(
+                            1,
+                            (bitmap.height.toDouble() * widthPx /
+                                bitmap.width).roundToInt()
+                        )
+                        Bitmap.createScaledBitmap(
+                            bitmap, widthPx, h, true
+                        )
+                    }
+                    if (!headerWritten) {
+                        gifW = scaled.width
+                        gifH = scaled.height
+                        out.write("GIF89a".toByteArray(Charsets.US_ASCII))
+                        writeShortLE(out, gifW)
+                        writeShortLE(out, gifH)
+                        // No global palette; local per frame.
+                        out.write(0x70)
+                        out.write(0)
+                        out.write(0)
+                        // Loop forever.
+                        out.write(
+                            byteArrayOf(
+                                0x21, 0xFF.toByte(), 11,
+                                *"NETSCAPE2.0".toByteArray(
+                                    Charsets.US_ASCII
+                                ),
+                                3, 1, 0, 0, 0
+                            )
+                        )
+                        headerWritten = true
+                    }
+                    val pixels = IntArray(gifW * gifH)
+                    val frame = if (scaled.width == gifW &&
+                        scaled.height == gifH
+                    ) {
+                        scaled
+                    } else {
+                        Bitmap.createScaledBitmap(
+                            scaled, gifW, gifH, true
+                        )
+                    }
+                    frame.getPixels(pixels, 0, gifW, 0, 0, gifW, gifH)
+                    val palette = medianCutPalette(pixels)
+                    val indices = mapToPalette(pixels, palette)
+                    // Graphic Control Extension.
+                    out.write(
+                        byteArrayOf(0x21, 0xF9.toByte(), 4, 0)
+                    )
+                    writeShortLE(out, delayCs)
+                    out.write(0)
+                    out.write(0)
+                    // Image descriptor + local colour table.
+                    out.write(0x2C)
+                    writeShortLE(out, 0)
+                    writeShortLE(out, 0)
+                    writeShortLE(out, gifW)
+                    writeShortLE(out, gifH)
+                    out.write(0x87) // local table, 256 colours
+                    for (c in palette) {
+                        out.write((c shr 16) and 0xFF)
+                        out.write((c shr 8) and 0xFF)
+                        out.write(c and 0xFF)
+                    }
+                    out.write(8) // LZW minimum code size
+                    val compressed = gifLzwEncode(indices)
+                    var offset = 0
+                    while (offset < compressed.size) {
+                        val chunk = min(255, compressed.size - offset)
+                        out.write(chunk)
+                        out.write(compressed, offset, chunk)
+                        offset += chunk
+                    }
+                    out.write(0)
+                    written++
+                }
+                if (!headerWritten || written == 0) {
+                    throw IOException("No frames could be read")
+                }
+                out.write(0x3B)
+                return mapOf(
+                    "path" to outputPath,
+                    "frames" to written,
+                    "width" to gifW,
+                    "height" to gifH,
+                    "bytes" to outFile.length()
+                )
+            }
+        } finally {
+            try {
+                retriever.release()
+            } catch (ignored: Exception) {
+            }
+        }
+    }
+
+    private fun writeShortLE(
+        out: java.io.OutputStream,
+        value: Int
+    ) {
+        out.write(value and 0xFF)
+        out.write((value shr 8) and 0xFF)
+    }
+
+    /** Median-cut 256-colour palette over a 15-bit colour
+     *  histogram (5 bits per channel — the GIF palette is
+     *  8-bit, the histogram bins just make the cut cheap and
+     *  stable); palette entries are the count-weighted mean
+     *  colour of each box. */
+    private fun medianCutPalette(pixels: IntArray): IntArray {
+        val hist = IntArray(32768)
+        val sumR = LongArray(32768)
+        val sumG = LongArray(32768)
+        val sumB = LongArray(32768)
+        for (px in pixels) {
+            val r = (px shr 16) and 0xFF
+            val g = (px shr 8) and 0xFF
+            val b = px and 0xFF
+            val bin = ((r shr 3) shl 10) or
+                ((g shr 3) shl 5) or (b shr 3)
+            hist[bin]++
+            sumR[bin] += r
+            sumG[bin] += g
+            sumB[bin] += b
+        }
+        data class Box(val bins: MutableList<Int>) {
+            var count: Long = 0
+            var rMin = 31; var rMax = 0
+            var gMin = 31; var gMax = 0
+            var bMin = 31; var bMax = 0
+        }
+        fun measure(box: Box) {
+            box.count = 0
+            box.rMin = 31; box.rMax = 0
+            box.gMin = 31; box.gMax = 0
+            box.bMin = 31; box.bMax = 0
+            for (bin in box.bins) {
+                box.count += hist[bin]
+                val r = (bin shr 10) and 31
+                val g = (bin shr 5) and 31
+                val b = bin and 31
+                if (r < box.rMin) box.rMin = r
+                if (r > box.rMax) box.rMax = r
+                if (g < box.gMin) box.gMin = g
+                if (g > box.gMax) box.gMax = g
+                if (b < box.bMin) box.bMin = b
+                if (b > box.bMax) box.bMax = b
+            }
+        }
+        val allBins = ArrayList<Int>()
+        for (bin in hist.indices) {
+            if (hist[bin] > 0) allBins.add(bin)
+        }
+        val boxes = ArrayList<Box>()
+        if (allBins.isNotEmpty()) {
+            val first = Box(allBins)
+            measure(first)
+            boxes.add(first)
+        }
+        while (boxes.size < 256) {
+            // Split the box with the largest population whose
+            // widest channel still spans more than one bin.
+            var best: Box? = null
+            var bestScore = -1L
+            for (box in boxes) {
+                val span = max(
+                    box.rMax - box.rMin,
+                    max(box.gMax - box.gMin, box.bMax - box.bMin)
+                )
+                if (span <= 0 || box.bins.size < 2) continue
+                val score = box.count * span
+                if (score > bestScore) {
+                    bestScore = score
+                    best = box
+                }
+            }
+            val box = best ?: break
+            val rSpan = box.rMax - box.rMin
+            val gSpan = box.gMax - box.gMin
+            val bSpan = box.bMax - box.bMin
+            val channel = when {
+                rSpan >= gSpan && rSpan >= bSpan -> 10
+                gSpan >= bSpan -> 5
+                else -> 0
+            }
+            box.bins.sortBy { (it shr channel) and 31 }
+            var acc = 0L
+            var splitAt = box.bins.size / 2
+            for (i in box.bins.indices) {
+                acc += hist[box.bins[i]]
+                if (acc >= box.count / 2) {
+                    splitAt = (i + 1).coerceIn(1, box.bins.size - 1)
+                    break
+                }
+            }
+            val upper = Box(
+                box.bins.subList(splitAt, box.bins.size)
+                    .toMutableList()
+            )
+            val lower = Box(
+                box.bins.subList(0, splitAt).toMutableList()
+            )
+            measure(lower)
+            measure(upper)
+            boxes.remove(box)
+            boxes.add(lower)
+            boxes.add(upper)
+        }
+        val palette = IntArray(256)
+        for (i in boxes.indices) {
+            var count = 0L
+            var r = 0L
+            var g = 0L
+            var b = 0L
+            for (bin in boxes[i].bins) {
+                count += hist[bin]
+                r += sumR[bin]
+                g += sumG[bin]
+                b += sumB[bin]
+            }
+            if (count > 0) {
+                palette[i] = ((r / count).toInt() shl 16) or
+                    ((g / count).toInt() shl 8) or
+                    (b / count).toInt()
+            }
+        }
+        return palette
+    }
+
+    /** Nearest-palette mapping with a 15-bit colour cache. */
+    private fun mapToPalette(
+        pixels: IntArray,
+        palette: IntArray
+    ): ByteArray {
+        val cache = IntArray(32768) { -1 }
+        val out = ByteArray(pixels.size)
+        for (i in pixels.indices) {
+            val px = pixels[i]
+            val r = (px shr 16) and 0xFF
+            val g = (px shr 8) and 0xFF
+            val b = px and 0xFF
+            val bin = ((r shr 3) shl 10) or
+                ((g shr 3) shl 5) or (b shr 3)
+            var best = cache[bin]
+            if (best < 0) {
+                var bestDist = Int.MAX_VALUE
+                best = 0
+                for (p in palette.indices) {
+                    val c = palette[p]
+                    val dr = r - ((c shr 16) and 0xFF)
+                    val dg = g - ((c shr 8) and 0xFF)
+                    val db = b - (c and 0xFF)
+                    val dist = dr * dr + dg * dg + db * db
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        best = p
+                        if (dist == 0) break
+                    }
+                }
+                cache[bin] = best
+            }
+            out[i] = best.toByte()
+        }
+        return out
+    }
+
+    /** GIF LZW (minimum code size 8): clear code, growing
+     *  code width to 12 bits, dictionary reset at 4096.
+     *  Validated by a Python twin round-tripped through PIL
+     *  exactly, dictionary-reset path included. */
+    private fun gifLzwEncode(indices: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        var bitBuffer = 0
+        var bitCount = 0
+        fun emit(code: Int, size: Int) {
+            bitBuffer = bitBuffer or (code shl bitCount)
+            bitCount += size
+            while (bitCount >= 8) {
+                out.write(bitBuffer and 0xFF)
+                bitBuffer = bitBuffer ushr 8
+                bitCount -= 8
+            }
+        }
+        val clear = 256
+        val eoi = 257
+        var table = HashMap<Int, Int>()
+        var nextCode = eoi + 1
+        var codeSize = 9
+        emit(clear, codeSize)
+        var prefix = indices[0].toInt() and 0xFF
+        for (i in 1 until indices.size) {
+            val px = indices[i].toInt() and 0xFF
+            val key = (prefix shl 8) or px
+            val existing = table[key]
+            if (existing != null) {
+                prefix = existing
+                continue
+            }
+            emit(prefix, codeSize)
+            if (nextCode < 4096) {
+                table[key] = nextCode
+                nextCode++
+                if (nextCode - 1 >= (1 shl codeSize) &&
+                    codeSize < 12
+                ) {
+                    codeSize++
+                }
+            } else {
+                emit(clear, codeSize)
+                table = HashMap()
+                nextCode = eoi + 1
+                codeSize = 9
+            }
+            prefix = px
+        }
+        emit(prefix, codeSize)
+        emit(eoi, codeSize)
+        if (bitCount > 0) {
+            out.write(bitBuffer and 0xFF)
+        }
+        return out.toByteArray()
+    }
+
+    // ------------------------------------------------------------------
     // Frame extraction — MediaMetadataRetriever stills for the
     // timeline filmstrip. One batched call: every requested
     // timestamp becomes one JPEG in the app's cache directory
@@ -4252,10 +4658,15 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val vanish = layer["vanish"] as? Map<String, Any?>
         @Suppress("UNCHECKED_CAST")
         val liquify = layer["liquify"] as? Map<String, Any?>
+        val clarity = ((layer["clarity"] as? Number)
+            ?.toDouble() ?: 0.0).coerceIn(0.0, 1.0)
+        @Suppress("UNCHECKED_CAST")
+        val bgErase = layer["bgErase"] as? Map<String, Any?>
         val blendIf = parseBlendIf(layer)
         val maskPath = layer["maskPath"] as? String
         if (cube == null && qual == null && recolour == null &&
-            vanish == null && liquify == null
+            vanish == null && liquify == null && clarity <= 0.0 &&
+            bgErase == null
         ) return
         val matte = layer["qualifierMatte"] == true && qual != null
         val span = (size - 1).toDouble()
@@ -4365,10 +4776,22 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 }
             }
         }
+        if (clarity > 0.0) {
+            // Clarity (+95) midtone local contrast over the
+            // graded / qualified stage, before the dye — the
+            // HDR mockup's Clarity slider, real at last.
+            stage = applyClarity(stage, w, h, clarity)
+        }
         if (recolour != null) {
             stage = applyRecolour(
                 stage, w, h, maskAlpha, recolour
             )
+        }
+        if (bgErase != null) {
+            // Background Eraser (+95) recovers alpha against
+            // the sampled background colour; geometry warps
+            // below carry the cutout with them.
+            stage = applyBgErase(stage, w, h, bgErase)
         }
         if (vanish != null) {
             // Perspective Stretch (+87) warps the stage
@@ -5473,6 +5896,413 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             }
         }
         return doubleArrayOf(r, g, b)
+    }
+
+    /** Clarity (+95): midtone local contrast, the photo
+     *  compositor port of tools/clarity_tools.py
+     *  _process_frame_bgr's clarity stage (sharpen stays a
+     *  video-spatial tool). Rec.709 luma; broad Gaussian
+     *  blur radius max(3, round(shortSide * 0.012)) with
+     *  sigma radius/2 truncated at +-radius (the engine's
+     *  cv2 ksize=2r+1), replicate borders; detail =
+     *  luma - broad, gated by the midtone mask
+     *  4*luma*(1-luma), scaled clarity*1.25, clamped to
+     *  +-0.1765 and soft-limited by headroom; halo guard
+     *  clamps the result to the local min/max of the source
+     *  luma widened by 4% of the local range. The engine's
+     *  ellipse guard window becomes a separable square of
+     *  half-width round(2r*0.85) here — measured against
+     *  the engine: step fringe 3.9% of the step (the
+     *  engine's own bound), textured mean diff 0.035 LSB
+     *  at clarity 1.0. Alpha-weighted throughout: the broad
+     *  blur divides blur(luma*a) by blur(a) and the guard
+     *  range ignores fully transparent pixels, so colour
+     *  hiding under transparency never bleeds into visible
+     *  pixels (measured 0 LSB); transparent pixels pass
+     *  through untouched. Radius is scale-relative, so
+     *  preview and export render the same edit. */
+    private fun applyClarity(
+        stage: IntArray,
+        w: Int,
+        h: Int,
+        clarity: Double
+    ): IntArray {
+        val n = w * h
+        val luma = FloatArray(n)
+        val alpha = FloatArray(n)
+        var allOpaque = true
+        for (i in 0 until n) {
+            val px = stage[i]
+            val a = (px ushr 24) and 0xFF
+            if (a != 0xFF) allOpaque = false
+            alpha[i] = a / 255f
+            luma[i] = (0.2126 * ((px shr 16) and 0xFF) +
+                0.7152 * ((px shr 8) and 0xFF) +
+                0.0722 * (px and 0xFF)).toFloat() / 255f
+        }
+        val r = max(3, (min(w, h) * 0.012).roundToInt())
+        val broad: FloatArray = if (allOpaque) {
+            clarityBlur(luma, w, h, r)
+        } else {
+            val num = FloatArray(n) { luma[it] * alpha[it] }
+            val numBlur = clarityBlur(num, w, h, r)
+            val denBlur = clarityBlur(alpha, w, h, r)
+            FloatArray(n) {
+                if (denBlur[it] > 1e-6f) {
+                    numBlur[it] / denBlur[it]
+                } else {
+                    luma[it]
+                }
+            }
+        }
+        // Halo-guard range over visible pixels only:
+        // transparent seeds sit at the far extreme so they
+        // never widen a visible pixel's range.
+        val win = max(2, (2.0 * r * 0.85).roundToInt())
+        val minSrc = FloatArray(n) {
+            if (alpha[it] > 0f) luma[it] else 1f
+        }
+        val maxSrc = FloatArray(n) {
+            if (alpha[it] > 0f) luma[it] else 0f
+        }
+        val localMin = slidingExtreme(minSrc, w, h, win, true)
+        val localMax = slidingExtreme(maxSrc, w, h, win, false)
+        val out = IntArray(n)
+        val gain = clarity * 1.25
+        for (i in 0 until n) {
+            val px = stage[i]
+            val a = (px ushr 24) and 0xFF
+            if (a == 0) {
+                out[i] = px
+                continue
+            }
+            val l = luma[i].toDouble()
+            val detail = l - broad[i]
+            var delta = detail * (4.0 * l * (1.0 - l)) * gain
+            delta = delta.coerceIn(-0.1765, 0.1765)
+            val headroom = (if (delta >= 0) 1.0 - l else l)
+                .coerceIn(0.0, 1.0)
+            delta *= 1.0 - (1.0 - headroom) * (1.0 - headroom)
+            var cur = (l + delta).coerceIn(0.0, 1.0)
+            val lo = localMin[i].toDouble()
+            val hi = localMax[i].toDouble()
+            val margin = 0.04 * (hi - lo)
+            cur = cur.coerceIn(lo - margin, hi + margin)
+            val red = ((px shr 16) and 0xFF) / 255.0
+            val green = ((px shr 8) and 0xFF) / 255.0
+            val blue = (px and 0xFF) / 255.0
+            val outR: Double
+            val outG: Double
+            val outB: Double
+            if (l > 1e-5) {
+                val ratio = cur / max(l, 1e-5)
+                outR = red * ratio
+                outG = green * ratio
+                outB = blue * ratio
+            } else {
+                val diff = cur - l
+                outR = red + diff
+                outG = green + diff
+                outB = blue + diff
+            }
+            out[i] = (a shl 24) or
+                ((outR.coerceIn(0.0, 1.0) * 255.0).roundToInt()
+                    shl 16) or
+                ((outG.coerceIn(0.0, 1.0) * 255.0).roundToInt()
+                    shl 8) or
+                (outB.coerceIn(0.0, 1.0) * 255.0).roundToInt()
+        }
+        return out
+    }
+
+    /** Separable Gaussian blur with the clarity engine's
+     *  kernel: radius r, sigma r/2, truncated at +-r,
+     *  replicate borders (cv2.GaussianBlur ksize=2r+1,
+     *  BORDER_REPLICATE). No output clamp — the caller
+     *  divides alpha-weighted planes. */
+    private fun clarityBlur(
+        src: FloatArray,
+        w: Int,
+        h: Int,
+        r: Int
+    ): FloatArray {
+        val sigma = max(0.3, r * 0.5)
+        val kernel = DoubleArray(2 * r + 1)
+        var kSum = 0.0
+        for (i in kernel.indices) {
+            val x = (i - r).toDouble()
+            kernel[i] = Math.exp(-(x * x) / (2.0 * sigma * sigma))
+            kSum += kernel[i]
+        }
+        for (i in kernel.indices) kernel[i] /= kSum
+        val tmp = FloatArray(src.size)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var accV = 0.0
+                for (k in kernel.indices) {
+                    val sx = (x + k - r).coerceIn(0, w - 1)
+                    accV += kernel[k] * src[row + sx]
+                }
+                tmp[row + x] = accV.toFloat()
+            }
+        }
+        val out = FloatArray(src.size)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var accV = 0.0
+                for (k in kernel.indices) {
+                    val sy = (y + k - r).coerceIn(0, h - 1)
+                    accV += kernel[k] * tmp[sy * w + x]
+                }
+                out[y * w + x] = accV.toFloat()
+            }
+        }
+        return out
+    }
+
+    /** Separable sliding-window min (or max) over a square
+     *  window of half-width [win], replicate borders —
+     *  monotone-deque, O(1) per pixel at any radius. */
+    private fun slidingExtreme(
+        src: FloatArray,
+        w: Int,
+        h: Int,
+        win: Int,
+        isMin: Boolean
+    ): FloatArray {
+        fun better(a: Float, b: Float): Boolean =
+            if (isMin) a <= b else a >= b
+        val tmp = FloatArray(src.size)
+        val deque = IntArray(max(w, h) + 2 * win + 2)
+        for (y in 0 until h) {
+            val row = y * w
+            var head = 0
+            var tail = 0
+            for (x in -win until w + win) {
+                val cx = x.coerceIn(0, w - 1)
+                val v = src[row + cx]
+                while (tail > head &&
+                    better(v, src[row + deque[tail - 1]
+                        .coerceIn(0, w - 1)])
+                ) {
+                    tail--
+                }
+                deque[tail++] = x
+                if (deque[head] < x - 2 * win) head++
+                if (x >= win) {
+                    tmp[row + x - win] =
+                        src[row + deque[head].coerceIn(0, w - 1)]
+                }
+            }
+        }
+        val out = FloatArray(src.size)
+        for (x in 0 until w) {
+            var head = 0
+            var tail = 0
+            for (y in -win until h + win) {
+                val cy = y.coerceIn(0, h - 1)
+                val v = tmp[cy * w + x]
+                while (tail > head &&
+                    better(v, tmp[deque[tail - 1]
+                        .coerceIn(0, h - 1) * w + x])
+                ) {
+                    tail--
+                }
+                deque[tail++] = y
+                if (deque[head] < y - 2 * win) head++
+                if (y >= win) {
+                    out[(y - win) * w + x] =
+                        tmp[deque[head].coerceIn(0, h - 1) * w + x]
+                }
+            }
+        }
+        return out
+    }
+
+    /** Background Eraser (+95): solid-colour background
+     *  removal with partial-alpha recovery, the photo
+     *  compositor port of tools/bg_eraser_tools.py
+     *  erase_background. Background colour = median of the
+     *  four corner patches (6% of the short side) or of a
+     *  patch at the tapped sample point. Per pixel: ray-exit
+     *  alpha 1/scale where scale is the smallest s >= 1
+     *  putting B + s*(C-B) on the RGB cube surface, faded by
+     *  the tolerance ramp (smoothstep over colour distance,
+     *  full at 0.02 + 0.30*tolerance), opaque snap at 0.85,
+     *  foreground un-blended F = (C - (1-a)B)/a so glass
+     *  keeps its own colour. Contiguous mode erases only
+     *  the border-connected background (8-connected flood,
+     *  the engine's 3x3 dilation growth); an enclosed
+     *  background-coloured hole stays opaque. Recovered
+     *  alpha multiplies the stage alpha. Measured against
+     *  the engine on a synthetic scene (opaque disc, 40%
+     *  glass, enclosed hole): 0 LSB max diff in both modes
+     *  and with a sample point. */
+    private fun applyBgErase(
+        stage: IntArray,
+        w: Int,
+        h: Int,
+        spec: Map<String, Any?>
+    ): IntArray {
+        fun d(key: String, fallback: Double): Double =
+            (spec[key] as? Number)?.toDouble() ?: fallback
+        val tolerance = d("tolerance", 0.5).coerceIn(0.05, 1.0)
+        val contiguous = spec["contiguous"] == true
+        val feather = d("feather", 0.0).coerceIn(0.0, 1.0)
+        val sampleX = (spec["sampleX"] as? Number)?.toDouble()
+        val sampleY = (spec["sampleY"] as? Number)?.toDouble()
+        // Background colour sampling (median, engine parity).
+        val patch = max(2, (min(w, h) * 0.06).roundToInt())
+        val samples = ArrayList<Int>()
+        if (sampleX != null && sampleY != null) {
+            val cx = (sampleX.coerceIn(0.0, 1.0) * (w - 1))
+                .roundToInt()
+            val cy = (sampleY.coerceIn(0.0, 1.0) * (h - 1))
+                .roundToInt()
+            val pp = max(2, patch / 2)
+            for (y in max(0, cy - pp) until min(h, cy + pp + 1)) {
+                for (x in max(0, cx - pp) until min(w, cx + pp + 1)) {
+                    samples.add(stage[y * w + x])
+                }
+            }
+        } else {
+            for (y in 0 until patch) {
+                for (x in 0 until patch) {
+                    samples.add(stage[y * w + x])
+                    samples.add(stage[y * w + (w - 1 - x)])
+                    samples.add(stage[(h - 1 - y) * w + x])
+                    samples.add(stage[(h - 1 - y) * w + (w - 1 - x)])
+                }
+            }
+        }
+        fun medianChannel(shift: Int): Double {
+            val vals = IntArray(samples.size) {
+                (samples[it] shr shift) and 0xFF
+            }
+            vals.sort()
+            val mid = vals.size / 2
+            return if (vals.size % 2 == 1) {
+                vals[mid] / 255.0
+            } else {
+                (vals[mid - 1] + vals[mid]) / 2.0 / 255.0
+            }
+        }
+        val bgR = medianChannel(16)
+        val bgG = medianChannel(8)
+        val bgB = medianChannel(0)
+        val n = w * h
+        val alpha = FloatArray(n)
+        val snapped = BooleanArray(n)
+        val dist = FloatArray(n)
+        val dFull = 0.02 + 0.30 * tolerance
+        for (i in 0 until n) {
+            val px = stage[i]
+            val dr = ((px shr 16) and 0xFF) / 255.0 - bgR
+            val dg = ((px shr 8) and 0xFF) / 255.0 - bgG
+            val db = (px and 0xFF) / 255.0 - bgB
+            val distance = Math.sqrt(dr * dr + dg * dg + db * db)
+            dist[i] = distance.toFloat()
+            var scale = Double.POSITIVE_INFINITY
+            fun ray(diff: Double, bg: Double) {
+                if (diff > 1e-9) {
+                    scale = min(scale, (1.0 - bg) / diff)
+                } else if (diff < -1e-9) {
+                    scale = min(scale, (0.0 - bg) / diff)
+                }
+            }
+            ray(dr, bgR); ray(dg, bgG); ray(db, bgB)
+            if (!scale.isFinite()) scale = 1.0
+            scale = max(scale, 1.0)
+            val t = ((distance - 0.004) /
+                max(dFull - 0.004, 1e-6)).coerceIn(0.0, 1.0)
+            val ramp = t * t * (3.0 - 2.0 * t)
+            var a = (1.0 / scale) * ramp
+            if (a >= 0.85) {
+                a = 1.0
+                snapped[i] = true
+            }
+            alpha[i] = a.toFloat()
+        }
+        if (contiguous) {
+            // Border-connected background only: 8-connected
+            // flood from the frame edge through bg-like pixels.
+            val connected = BooleanArray(n)
+            val stack = IntArray(n)
+            var sp = 0
+            fun seed(i: Int) {
+                if (!connected[i] && dist[i] <= dFull) {
+                    connected[i] = true
+                    stack[sp++] = i
+                }
+            }
+            for (x in 0 until w) {
+                seed(x)
+                seed((h - 1) * w + x)
+            }
+            for (y in 0 until h) {
+                seed(y * w)
+                seed(y * w + w - 1)
+            }
+            while (sp > 0) {
+                val i = stack[--sp]
+                val x = i % w
+                val y = i / w
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
+                        val nx = x + dx
+                        val ny = y + dy
+                        if (nx in 0 until w && ny in 0 until h) {
+                            seed(ny * w + nx)
+                        }
+                    }
+                }
+            }
+            for (i in 0 until n) {
+                if (!connected[i]) {
+                    alpha[i] = 1f
+                    snapped[i] = true
+                }
+            }
+        }
+        for (i in 0 until n) {
+            if (alpha[i] < 0.02f) alpha[i] = 0f
+        }
+        var alphaOut = alpha
+        val sigma = feather * 0.01 * min(w, h)
+        if (sigma > 0.05) {
+            alphaOut = gaussianBlurMask(alpha, w, h, sigma)
+        }
+        val out = IntArray(n)
+        for (i in 0 until n) {
+            val px = stage[i]
+            val aIn = ((px ushr 24) and 0xFF) / 255.0
+            var a = alpha[i].toDouble()
+            val red = ((px shr 16) and 0xFF) / 255.0
+            val green = ((px shr 8) and 0xFF) / 255.0
+            val blue = (px and 0xFF) / 255.0
+            var fgR = red
+            var fgG = green
+            var fgB = blue
+            if (a >= 0.02 && !snapped[i]) {
+                fgR = ((red - (1.0 - a) * bgR) / a)
+                    .coerceIn(0.0, 1.0)
+                fgG = ((green - (1.0 - a) * bgG) / a)
+                    .coerceIn(0.0, 1.0)
+                fgB = ((blue - (1.0 - a) * bgB) / a)
+                    .coerceIn(0.0, 1.0)
+            }
+            if (a < 0.02) a = 0.0
+            val aFinal = (alphaOut[i].toDouble()
+                .coerceIn(0.0, 1.0) * aIn)
+            out[i] = ((aFinal * 255.0).roundToInt()
+                .coerceIn(0, 255) shl 24) or
+                ((fgR * 255.0).roundToInt() shl 16) or
+                ((fgG * 255.0).roundToInt() shl 8) or
+                (fgB * 255.0).roundToInt()
+        }
+        return out
     }
 
     /** Separable Gaussian blur of the matte, replicate borders

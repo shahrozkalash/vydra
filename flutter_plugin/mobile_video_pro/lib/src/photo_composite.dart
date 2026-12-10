@@ -29,6 +29,8 @@ class PhotoCompositeLayer {
     this.blendIf,
     this.autoBlend,
     this.liquify,
+    this.clarity = 0.0,
+    this.bgErase,
   });
 
   /// 'image' | 'solid' | 'adjustment'. Text and shape layers
@@ -130,6 +132,25 @@ class PhotoCompositeLayer {
   /// bit-exact.
   final Map<String, Object?>? liquify;
 
+  /// Adjustment layers: Clarity (+95), 0..1 — midtone local
+  /// contrast (tools/clarity_tools.py maths: broad-radius
+  /// luma detail, midtone mask, halo guard). The native pass
+  /// applies it after the grade LUT and qualifier, before
+  /// Recolour — per-pixel with a scale-relative radius
+  /// (1.2% of the short side), so preview and export agree.
+  /// 0 = off, bit-exact; the key is omitted then.
+  final double clarity;
+
+  /// Adjustment layers: Background Eraser (+95) as the flat
+  /// map BgEraseSettings.toNativeMap builds (tolerance,
+  /// contiguous, sampleX/sampleY canvas fractions, feather).
+  /// The native pass recovers per-pixel alpha against the
+  /// sampled background colour (bg_eraser_tools.py maths)
+  /// and un-blends the foreground — after grade, qualifier,
+  /// clarity and recolour, before vanish/liquify geometry.
+  /// Absent = off, bit-exact.
+  final Map<String, Object?>? bgErase;
+
   Map<String, Object?> toMap() {
     return <String, Object?>{
       'kind': kind,
@@ -154,6 +175,8 @@ class PhotoCompositeLayer {
       if (blendIf != null) 'blendIf': blendIf,
       if (autoBlend != null) 'autoBlend': autoBlend,
       if (liquify != null) 'liquify': liquify,
+      if (clarity > 0) 'clarity': clarity,
+      if (bgErase != null) 'bgErase': bgErase,
     };
   }
 }
