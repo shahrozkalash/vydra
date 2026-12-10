@@ -9787,9 +9787,17 @@ class _EditorScreenState extends State<EditorScreen> {
                                     CrossAxisAlignment.stretch,
                                 children: <Widget>[
                                   SizedBox(
+                                    // +93 proportions (Sheroz's
+                                    // screenshot): media 172->150,
+                                    // inspector 224->200, panel
+                                    // 320->284, export 340->304 so
+                                    // the preview is the widest
+                                    // element, mockup-like. At
+                                    // 800dp: rail 60 + media 150 +
+                                    // preview 360 + inspector 200.
                                     width: exportOpen
-                                        ? 340
-                                        : (panelOpen ? 320 : 172),
+                                        ? 304
+                                        : (panelOpen ? 284 : 150),
                                     child: exportOpen
                                         ? _buildNxPanelShell(
                                             'Export & License',
@@ -9805,7 +9813,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                   if (!panelOpen && !exportOpen) ...<Widget>[
                                     const SizedBox(width: 6),
                                     SizedBox(
-                                      width: 224,
+                                      width: 200,
                                       child: _buildNxInspector(),
                                     ),
                                   ],
@@ -9815,14 +9823,19 @@ class _EditorScreenState extends State<EditorScreen> {
                           ),
                           if (_nxShowTimeline)
                             SizedBox(
-                              // +12: the timeline panel's own
-                              // vertical margins inside the stack.
+                              // +14: the timeline panel's own
+                              // vertical margins (6+6) inside
+                              // the stack PLUS its 1px border
+                              // top+bottom, which insets the
+                              // child — budgeting only the
+                              // margins clipped the A1 lane
+                              // by exactly 2.0px (+93).
                               height: _timelineEstimate(
                                     slim: true,
                                     mini: true,
                                     nexora: true,
                                   ) +
-                                  12,
+                                  14,
                               child: Stack(
                                 children: <Widget>[
                                   Positioned.fill(
@@ -10148,7 +10161,11 @@ class _EditorScreenState extends State<EditorScreen> {
       (id: 'stickers', icon: Icons.emoji_emotions_outlined, label: 'Stickers'),
     ];
     return Container(
-      width: 56,
+      // +93: 56->60 so 'Transitions' fits its label slot;
+      // item content compacted below so 8 items fit the
+      // ~290dp rail height at 360dp landscape (the 3.3px
+      // overflow stripes in Sheroz's screenshot).
+      width: 60,
       decoration: const BoxDecoration(
         color: _nxBg,
         border: Border(right: BorderSide(color: _nxLine)),
@@ -10172,7 +10189,7 @@ class _EditorScreenState extends State<EditorScreen> {
         behavior: HitTestBehavior.opaque,
         onTap: () => _nxSelectRail(id),
         child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+          margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
           decoration: BoxDecoration(
             color: selected
                 ? _nxBlue.withValues(alpha: 0.16)
@@ -10188,8 +10205,8 @@ class _EditorScreenState extends State<EditorScreen> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
               Icon(icon,
-                  size: 19, color: selected ? _nxBlue : _nxMuted),
-              const SizedBox(height: 2),
+                  size: 17, color: selected ? _nxBlue : _nxMuted),
+              const SizedBox(height: 1),
               Text(
                 label,
                 maxLines: 1,
@@ -10879,7 +10896,7 @@ class _EditorScreenState extends State<EditorScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+            padding: const EdgeInsets.fromLTRB(7, 8, 7, 0),
             child: Row(
               children: <Widget>[
                 for (final ({String id, String label}) t in tabs)
@@ -10899,19 +10916,24 @@ class _EditorScreenState extends State<EditorScreen> {
                             ),
                           ),
                         ),
-                        child: Text(
+                        // +93: scale-down fit so Videos /
+                        // Photos never overlap or truncate
+                        // in the narrower 150dp panel.
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
                           t.label,
                           textAlign: TextAlign.center,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 10.5,
                             fontWeight: _nxMediaTab == t.id
                                 ? FontWeight.w700
                                 : FontWeight.w500,
                             color: _nxMediaTab == t.id
                                 ? _nxSilver
                                 : _nxMuted,
+                          ),
                           ),
                         ),
                       ),
@@ -11180,7 +11202,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool ready = controller != null && _videoReady;
     Widget row(int positionMs, int totalMs, bool playing) {
       return Container(
-        height: 34,
+        height: 32,
         margin: const EdgeInsets.only(top: 4),
         padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
@@ -11196,7 +11218,7 @@ class _EditorScreenState extends State<EditorScreen> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                fontSize: 11,
+                fontSize: 10.5,
                 fontWeight: FontWeight.w600,
                 color: _nxSilver,
                 fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
@@ -11474,7 +11496,7 @@ class _EditorScreenState extends State<EditorScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
             child: Row(
               children: <Widget>[
                 for (final ({String id, String label}) t in tabs)
@@ -11498,19 +11520,24 @@ class _EditorScreenState extends State<EditorScreen> {
                             ),
                           ),
                         ),
-                        child: Text(
+                        // +93: scale-down fit — 'Animation'
+                        // truncated to 'Animati..' in the
+                        // 200dp inspector otherwise.
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
                           t.label,
                           textAlign: TextAlign.center,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 10.5,
                             fontWeight: _nxInspectorTab == t.id
                                 ? FontWeight.w700
                                 : FontWeight.w500,
                             color: _nxInspectorTab == t.id
                                 ? _nxSilver
                                 : _nxMuted,
+                          ),
                           ),
                         ),
                       ),
@@ -11520,7 +11547,7 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 2),
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 2),
             child: Row(
               children: <Widget>[
                 for (final ({String id, String label}) s in subs) ...<Widget>[
@@ -11541,17 +11568,19 @@ class _EditorScreenState extends State<EditorScreen> {
                                 : _nxLine,
                           ),
                         ),
-                        child: Text(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
                           s.label,
                           textAlign: TextAlign.center,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
                             color: _nxInspectorSub == s.id
                                 ? _nxSilver
                                 : _nxMuted,
+                          ),
                           ),
                         ),
                       ),
@@ -12440,7 +12469,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
 
     return SizedBox(
-      height: 30,
+      height: 28,
       child: Row(
         children: <Widget>[
           btn(
@@ -12538,7 +12567,7 @@ class _EditorScreenState extends State<EditorScreen> {
         onTap: onTap,
         child: SizedBox(
           width: 64,
-          height: 32,
+          height: 29,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
@@ -12627,8 +12656,9 @@ class _EditorScreenState extends State<EditorScreen> {
     // the RIGHT (the open panel, or the tab's tool dock, or
     // Export), far-right vertical icon rail. Photo tools
     // only — kPhotoTabs carries nothing video-shaped.
-    // Widths: rail 54 + column clamp(280..340) leaves the
-    // stage the rest (at 800dp landscape: 800-54-304=442).
+    // Widths: rail 54 + column clamp(264..312) leaves the
+    // stage the rest (at 800dp landscape: 800-54-288=458;
+    // +93 narrowed from 304 so the stage dominates).
     return Scaffold(
       body: Container(
         color: VydraColors.background,
@@ -12642,7 +12672,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   builder:
                       (BuildContext context, BoxConstraints c) {
                     final double colW =
-                        (c.maxWidth * 0.38).clamp(280.0, 340.0);
+                        (c.maxWidth * 0.36).clamp(264.0, 312.0);
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
@@ -12986,12 +13016,12 @@ class _EditorScreenState extends State<EditorScreen> {
   }) {
     final double gapH = (mini || slim || nexora) ? 3 : 4;
     double v1 = nexora
-        ? 28
+        ? 26
         : ((_filmstripOpen && !_previewingExport)
             ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
             : (mini ? 32 : 34));
-    double text = nexora ? 18 : (mini ? 24 : (slim ? 27 : 30));
-    double lane = nexora ? 22 : (mini ? 30 : (slim ? 32 : 34));
+    double text = nexora ? 16 : (mini ? 24 : (slim ? 27 : 30));
+    double lane = nexora ? 20 : (mini ? 30 : (slim ? 32 : 34));
     final int extras =
         _previewingExport ? 0 : _vTracks.length + _aTracks.length;
     double heightsSum = v1 + lane * (1 + extras);
@@ -13000,7 +13030,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final double natural = heightsSum + gapH * (laneCount - 1);
     double lanes = natural;
     final double allowance = nexora
-        ? 76
+        ? 60
         : MediaQuery.sizeOf(context).longestSide * 0.40;
     if (natural > allowance && natural > 0) {
       final double s = allowance / natural;
@@ -13013,21 +13043,23 @@ class _EditorScreenState extends State<EditorScreen> {
       lanes = scaled + gapH * (laneCount - 1);
     }
     // Chrome, top to bottom: top padding, the transport
-    // header, the 2px gap, the ruler row (15px + one lane
+    // header, the 2px gap, the ruler row (13px + one lane
     // gap, design round +70), the lanes, the 4px gap, the
     // bottom control row, the bottom padding.
     if (nexora) {
-      // Nexora landscape: 4 top pad + 30 toolbar + 2 gap +
-      // 15 ruler + lane gap + lanes + 4 bottom pad. No
+      // Nexora landscape: 4 top pad + 28 toolbar + 2 gap +
+      // 13 ruler + lane gap + lanes + 4 bottom pad (+93
+      // slimming: lanes allowance 76->60 hands ~16dp of
+      // height back to the preview). No
       // transport header (it lives under the preview) and
       // no bottom control row (zoom / add-track moved into
       // the toolbar).
-      return 4 + 30 + 2 + 15 + gapH + lanes + 4;
+      return 4 + 28 + 2 + 13 + gapH + lanes + 4;
     }
     return (mini ? 5 : 7) +
         46 +
         2 +
-        15 +
+        13 +
         gapH +
         lanes +
         4 +
@@ -28780,12 +28812,12 @@ class _EditorScreenState extends State<EditorScreen> {
     // a little instead of eating the preview.
     final double gapH = (mini || slim || nexora) ? 3 : 4;
     double v1Height = nexora
-        ? 28
+        ? 26
         : ((_filmstripOpen && !_previewingExport)
             ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
             : (mini ? 32 : 34));
-    double textHeight = nexora ? 18 : (mini ? 24 : (slim ? 27 : 30));
-    double laneHeight = nexora ? 22 : (mini ? 30 : (slim ? 32 : 34));
+    double textHeight = nexora ? 16 : (mini ? 24 : (slim ? 27 : 30));
+    double laneHeight = nexora ? 20 : (mini ? 30 : (slim ? 32 : 34));
     {
       double heightsSum = v1Height +
           laneHeight *
@@ -28800,7 +28832,7 @@ class _EditorScreenState extends State<EditorScreen> {
               : 1 + _vTracks.length + _aTracks.length);
       final double natural = heightsSum + gapH * (laneCount - 1);
       final double allowance = nexora
-          ? 76
+          ? 60
           : MediaQuery.sizeOf(context).longestSide * 0.40;
       if (natural > allowance && natural > 0) {
         final double s = allowance / natural;
@@ -29006,7 +29038,7 @@ class _EditorScreenState extends State<EditorScreen> {
                           // Spacer matching the ruler row inside
                           // the scrolled content, so the chips stay
                           // aligned with their lanes (+70).
-                          SizedBox(height: 15 + gapH),
+                          SizedBox(height: 13 + gapH),
                           for (int i = 0; i < lanes.length; i++)
                             ...<Widget>[
                               if (i > 0) SizedBox(height: gapH),
@@ -29060,9 +29092,9 @@ class _EditorScreenState extends State<EditorScreen> {
                                       // the mockup's 0:00-0:14
                                       // scale over the lanes.
                                       SizedBox(
-                                        height: 15,
+                                        height: 13,
                                         child: CustomPaint(
-                                          size: Size(contentWidth, 15),
+                                          size: Size(contentWidth, 13),
                                           painter: _TimelineRulerPainter(
                                             pps: pps,
                                             totalSec: totalSec,
@@ -29150,7 +29182,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                   Positioned(
                                     left: 0,
                                     right: 0,
-                                    top: 15 + gapH,
+                                    top: 13 + gapH,
                                     bottom: 0,
                                     child: IgnorePointer(
                                       child: ValueListenableBuilder<
@@ -29342,7 +29374,7 @@ class _EditorScreenState extends State<EditorScreen> {
               // (or an export preview) dismisses it.
               if (showBar && !nexora)
                 Positioned(
-                  top: 15 + gapH,
+                  top: 13 + gapH,
                   left: headerWidth + headerGap,
                   right: 0,
                   child: Align(

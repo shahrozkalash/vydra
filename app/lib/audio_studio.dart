@@ -642,7 +642,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           );
     if (MediaQuery.orientationOf(context) == Orientation.landscape) {
       final double inspectorWidth =
-          (MediaQuery.sizeOf(context).width * 0.42).clamp(320.0, 380.0);
+          (MediaQuery.sizeOf(context).width * 0.36).clamp(280.0, 340.0); // +93: lanes dominate (800dp: inspector 336->288, lanes 464->512)
       return Scaffold(
         body: Container(
           color: VydraColors.background,
