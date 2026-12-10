@@ -24,6 +24,8 @@ class PhotoCompositeLayer {
     this.lutSize,
     this.qualifier,
     this.qualifierMatte = false,
+    this.recolour,
+    this.blendIf,
   });
 
   /// 'image' | 'solid' | 'adjustment'. Text and shape layers
@@ -78,6 +80,22 @@ class PhotoCompositeLayer {
   /// export spec never sets this).
   final bool qualifierMatte;
 
+  /// Adjustment layers: the Recolour dye (+86) as the flat map
+  /// RecolourSettings.toNativeMap builds. When present, the
+  /// native pass recolours the accumulated stack below toward
+  /// the target colour (recolor_tools.py v3 maths), blended by
+  /// this layer's mask and the dye's strength — after the base
+  /// grade LUT and qualifier, so a layer can grade, qualify
+  /// and recolour in one stack position.
+  final Map<String, Object?>? recolour;
+
+  /// Any layer: Blend If luma-range gating (+86) as the flat
+  /// map BlendIfSettings.toNativeMap builds. The native pass
+  /// multiplies the layer's effective alpha (bitmap/solid) or
+  /// effect weight (adjustment) by the This/Underlying gates.
+  /// Absent = off, bit-exact.
+  final Map<String, Object?>? blendIf;
+
   Map<String, Object?> toMap() {
     return <String, Object?>{
       'kind': kind,
@@ -97,6 +115,8 @@ class PhotoCompositeLayer {
       if (lutSize != null) 'lutSize': lutSize,
       if (qualifier != null) 'qualifier': qualifier,
       if (qualifierMatte) 'qualifierMatte': true,
+      if (recolour != null) 'recolour': recolour,
+      if (blendIf != null) 'blendIf': blendIf,
     };
   }
 }

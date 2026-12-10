@@ -12986,6 +12986,14 @@ class _EditorScreenState extends State<EditorScreen> {
   final Map<String, QualifierSettings> _qualifierStash =
       <String, QualifierSettings>{};
 
+  /// Recolour / Blend If (+86) per-layer stashes, same
+  /// toggle-off-and-back-restores-exactly pattern as the
+  /// qualifier's.
+  final Map<String, RecolourSettings> _recolourStash =
+      <String, RecolourSettings>{};
+  final Map<String, BlendIfSettings> _blendIfStash =
+      <String, BlendIfSettings>{};
+
   /// Double Exposure (Phase 6c): the layer the guided flow is
   /// blending in.
   String? _doubleExposureLayerId;
@@ -30687,6 +30695,7 @@ class _EditorScreenState extends State<EditorScreen> {
             rotationDeg: layer.rotationDeg,
             flipH: layer.flipH,
             flipV: layer.flipV,
+            blendIf: layer.blendIf?.toNativeMap(),
           ));
           specDocIndex.add(di);
         case 'solid':
@@ -30697,6 +30706,7 @@ class _EditorScreenState extends State<EditorScreen> {
             blendMode: layer.blendMode,
             maskPath: maskPath,
             maskInverted: layer.maskInverted,
+            blendIf: layer.blendIf?.toNativeMap(),
           ));
           specDocIndex.add(di);
         case 'adjustment':
@@ -30710,19 +30720,35 @@ class _EditorScreenState extends State<EditorScreen> {
           // always rides, even over a neutral base grade.
           final bool qualLive =
               qual != null && (qual.hasMiniEffect || isMatte);
-          if (grade.isNeutral && !qualLive) continue;
+          // Recolour (+86) rides the same adjustment pass; a
+          // strength-0 dye is a no-op and does not ride.
+          final RecolourSettings? recolour =
+              (layer.recolour?.isActive ?? false)
+                  ? layer.recolour
+                  : null;
+          if (grade.isNeutral && !qualLive && recolour == null) {
+            continue;
+          }
+          // The native qualifier pass applies the mini-grade
+          // itself, per-pixel with matte blur, so the LUT
+          // carries the BASE grade only (qualifier stripped)
+          // or it would apply twice — once baked, once live.
+          // A base grade with no LUT-expressible effect sends
+          // no cube at all (identity LUT would only round).
+          final GradeSettings baseGrade =
+              qualLive ? grade.copyWith(clearQualifier: true) : grade;
           spec.add(PhotoCompositeLayer(
             kind: 'adjustment',
-            // The native qualifier pass applies the mini-grade
-            // itself, per-pixel with matte blur, so the LUT
-            // carries the BASE grade only (qualifier stripped)
-            // or it would apply twice — once baked, once live.
-            lutCube: buildGradeLut(
-              qualLive ? grade.copyWith(clearQualifier: true) : grade,
-            ),
+            lutCube: baseGrade.hasLutEffect
+                ? buildGradeLut(baseGrade)
+                : null,
             lutSize: kGradeLutSize,
             qualifier: qualLive ? qual.toNativeMap() : null,
             qualifierMatte: isMatte,
+            recolour: recolour?.toNativeMap(),
+            blendIf: layer.blendIf?.toNativeMap(),
+            maskPath: maskPath,
+            maskInverted: layer.maskInverted,
           ));
           specDocIndex.add(di);
           if (isMatte) {
@@ -30742,6 +30768,7 @@ class _EditorScreenState extends State<EditorScreen> {
             blendMode: layer.blendMode,
             maskPath: maskPath,
             maskInverted: layer.maskInverted,
+            blendIf: layer.blendIf?.toNativeMap(),
           ));
           specDocIndex.add(di);
       }
@@ -30825,6 +30852,10 @@ class _EditorScreenState extends State<EditorScreen> {
       flipV: spec.flipV,
       lutCube: spec.lutCube,
       lutSize: spec.lutSize,
+      qualifier: spec.qualifier,
+      qualifierMatte: spec.qualifierMatte,
+      recolour: spec.recolour,
+      blendIf: spec.blendIf,
     );
   }
 
@@ -31485,8 +31516,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool comparing = _photoComparing && bottomImagePath != null;
     final bool maskMode = _tab == 2 &&
         _photoPanel == 'mask' &&
-        selected != null &&
-        selected.type != 'adjustment';
+        selected != null;
     // Pen tool: the panel owns the stage while a path layer
     // is selected — taps place anchors, drags move anchors
     // and curve handles. Checked before mask/transform, so
@@ -31845,10 +31875,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
   bool get _photoViewMaskMode {
     final PhotoLayer? s = _selectedPhotoLayer;
-    return _tab == 2 &&
-        _photoPanel == 'mask' &&
-        s != null &&
-        s.type != 'adjustment';
+    return _tab == 2 && _photoPanel == 'mask' && s != null;
   }
 
   bool get _photoViewTransformable {
@@ -32558,15 +32585,14 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Widget _buildPhotoMaskPanel() {
     final PhotoLayer? layer = _selectedPhotoLayer;
-    if (layer == null || layer.type == 'adjustment') {
+    if (layer == null) {
       return _aiCardShell(
         studio: true,
         title: 'Mask brush',
         icon: Icons.brush,
         children: const <Widget>[
           Text(
-            'Select a layer to paint its mask. Adjustment layers '
-            'have no mask — they grade what is below them.',
+            'Select a layer to paint its mask.',
             style: TextStyle(
               fontSize: 12,
               color: VydraColors.textSecondary,
@@ -32582,12 +32608,12 @@ class _EditorScreenState extends State<EditorScreen> {
       children: <Widget>[
         Text(
           layer.hasMask
-              ? 'Painted areas are where this layer SHOWS; '
-                  'everything else is hidden. Erase cuts back. '
+              ? 'Painted areas are where this layer APPLIES; '
+                  'everything else is untouched. Erase cuts back. '
                   'The strokes are saved in the project.'
-              : 'This layer has no mask yet — it shows in full. '
-                  'Paint on the photo to reveal only the painted '
-                  'areas; everything unpainted becomes hidden.',
+              : 'This layer has no mask yet — it applies to the '
+                  'whole photo. Paint on the photo to apply it '
+                  'only where you paint (lips, a dress, a wall).',
           style: const TextStyle(
             fontSize: 12,
             color: VydraColors.textSecondary,
@@ -32917,6 +32943,11 @@ class _EditorScreenState extends State<EditorScreen> {
             onTap: _photoAddAdjustmentLayer,
           ),
           _DockTile(
+            icon: Icons.palette_outlined,
+            label: 'Recolour',
+            onTap: _photoAddRecolourLayer,
+          ),
+          _DockTile(
             icon: Icons.opacity,
             label: 'Layer Blend',
             selected: _photoPanel == 'adjust',
@@ -32931,7 +32962,7 @@ class _EditorScreenState extends State<EditorScreen> {
             icon: Icons.brush,
             label: 'Mask Brush',
             selected: _photoPanel == 'mask',
-            onTap: selected == null || selected.type == 'adjustment'
+            onTap: selected == null
                 ? null
                 : () => _togglePhotoPanel('mask'),
           ),
@@ -33239,6 +33270,8 @@ class _EditorScreenState extends State<EditorScreen> {
       maskStrokes: layer.maskStrokes,
       maskInverted: layer.maskInverted,
       clipBelow: layer.clipBelow,
+      recolour: layer.recolour,
+      blendIf: layer.blendIf,
     );
   }
 
@@ -33308,6 +33341,8 @@ class _EditorScreenState extends State<EditorScreen> {
       maskStrokes: base.maskStrokes,
       maskInverted: base.maskInverted,
       clipBelow: base.clipBelow,
+      recolour: base.recolour,
+      blendIf: base.blendIf,
     );
   }
 
@@ -33424,6 +33459,24 @@ class _EditorScreenState extends State<EditorScreen> {
       type: 'solid',
       colorArgb: color,
     ));
+  }
+
+  /// Recolour (+86): a fresh adjustment layer carrying the
+  /// dye, opened on the Adjust panel where its controls live.
+  /// Paint its mask with Mask Brush to scope it (lips, a
+  /// dress); unmasked it recolours the whole frame.
+  void _photoAddRecolourLayer() {
+    _insertPhotoLayer(PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: 'Recolour',
+      type: 'adjustment',
+      grade: const GradeSettings(),
+      recolour: const RecolourSettings(),
+    ));
+    setState(() {
+      _tab = 1;
+      _photoPanel = 'adjust';
+    });
   }
 
   void _photoAddAdjustmentLayer() {
@@ -33759,7 +33812,7 @@ class _EditorScreenState extends State<EditorScreen> {
       case 'solid':
         return 'Solid';
       case 'adjustment':
-        return 'Adjustment';
+        return layer.recolour != null ? 'Recolour' : 'Adjustment';
       default:
         return layer.type;
     }
@@ -33886,6 +33939,8 @@ class _EditorScreenState extends State<EditorScreen> {
           maskStrokes: layer.maskStrokes,
           maskInverted: layer.maskInverted,
           clipBelow: layer.clipBelow,
+      recolour: layer.recolour,
+      blendIf: layer.blendIf,
         );
         final int index = _photoLayerIndex(layer.id);
         setState(() {
@@ -34000,6 +34055,8 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
           const SizedBox(height: 6),
           ..._adjustmentSliders(layer),
+          ..._recolourControls(layer),
+          ..._blendIfControls(layer),
         ] else ...<Widget>[
           _photoSliderRow(
             'Opacity',
@@ -34076,6 +34133,7 @@ class _EditorScreenState extends State<EditorScreen> {
               color: VydraColors.textTertiary,
             ),
           ),
+          ..._blendIfControls(layer),
           if (layer.type == 'text' ||
               layer.type == 'shape' ||
               layer.type == 'path')
@@ -34085,6 +34143,495 @@ class _EditorScreenState extends State<EditorScreen> {
         ],
       ],
     );
+  }
+
+
+  /// The Recolour section of the Adjust panel (+86, the
+  /// lipstick round): dye everything below this adjustment
+  /// layer toward a target colour, keeping the photo's own
+  /// shading and texture (recolor_tools.py v3, rendered by
+  /// the native compositor). The painted mask scopes it —
+  /// paint the lips, pick the red, gloss survives via
+  /// Preserve gloss and/or Blend If below. Off is a true
+  /// null; toggling back on restores the stash.
+  List<Widget> _recolourControls(PhotoLayer layer) {
+    final RecolourSettings? rec = layer.recolour;
+
+    void apply(RecolourSettings? next, {bool commit = true}) {
+      setState(() {
+        _setPhotoLayer(
+          next == null
+              ? layer.copyWith(clearRecolour: true)
+              : layer.copyWith(recolour: next),
+        );
+      });
+      if (commit) {
+        _commitPhotoDoc();
+      } else {
+        _schedulePhotoPreview();
+      }
+    }
+
+    final List<Widget> out = <Widget>[
+      const SizedBox(height: 10),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Recolour',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          Switch(
+            value: rec != null,
+            onChanged: (bool v) {
+              if (v) {
+                apply(_recolourStash[layer.id] ??
+                    const RecolourSettings());
+              } else {
+                if (rec != null) _recolourStash[layer.id] = rec;
+                apply(null);
+              }
+            },
+          ),
+        ],
+      ),
+      const Text(
+        'Dye what is below toward a colour — shading, folds '
+        'and shine stay. Paint the area first with Mask '
+        'Brush (lips, a dress); no mask recolours everything.',
+        style: TextStyle(
+          fontSize: 12,
+          color: VydraColors.textTertiary,
+        ),
+      ),
+    ];
+    if (rec == null) return out;
+    final RecolourSettings r = rec;
+
+    Widget rSlider(
+      String label,
+      double value,
+      double min,
+      double max,
+      String valueText,
+      RecolourSettings Function(RecolourSettings r, double v) set,
+    ) {
+      return _photoSliderRow(
+        label,
+        value,
+        min,
+        max,
+        valueText,
+        (double v) => apply(set(r, v), commit: false),
+        onChangeEnd: (_) => _commitPhotoDoc(),
+      );
+    }
+
+    String pct(double v) => '${(v * 100).round()}%';
+    const List<int> swatches = <int>[
+      0xFFD81F3E, 0xFFFF2828, 0xFFFF6B9D, 0xFFFF7F50,
+      0xFF8E2A5C, 0xFFB5654D, 0xFFFF8C00, 0xFF8C3CC8,
+      0xFF285AFF, 0xFF009696, 0xFF28B43C, 0xFFD4AF37,
+    ];
+    out.addAll(<Widget>[
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: <Widget>[
+          for (final int color in swatches)
+            GestureDetector(
+              onTap: () => apply(r.copyWith(colorArgb: color)),
+              child: Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: Color(color),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: r.colorArgb == color
+                        ? VydraColors.silver
+                        : VydraColors.border,
+                    width: r.colorArgb == color ? 2 : 1,
+                  ),
+                ),
+              ),
+            ),
+          GestureDetector(
+            onTap: () async {
+              final int? color =
+                  await _recolourCustomColorDialog(r.colorArgb);
+              if (color != null && mounted) {
+                apply(r.copyWith(colorArgb: color));
+              }
+            },
+            child: Container(
+              height: 34,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: VydraColors.surfaceFrosted,
+                borderRadius: BorderRadius.circular(17),
+                border: Border.all(color: VydraColors.border),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.colorize,
+                      size: 15, color: VydraColors.textSecondary),
+                  SizedBox(width: 5),
+                  Text(
+                    'Custom…',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      rSlider(
+        'Strength',
+        r.strength * 100,
+        0,
+        100,
+        pct(r.strength),
+        (RecolourSettings r, double v) =>
+            r.copyWith(strength: v / 100),
+      ),
+      rSlider(
+        'Saturation',
+        r.saturationScale * 100,
+        0,
+        200,
+        pct(r.saturationScale),
+        (RecolourSettings r, double v) =>
+            r.copyWith(saturationScale: v / 100),
+      ),
+      rSlider(
+        'Preserve gloss',
+        r.preserveHighlights * 100,
+        0,
+        100,
+        pct(r.preserveHighlights),
+        (RecolourSettings r, double v) =>
+            r.copyWith(preserveHighlights: v / 100),
+      ),
+      rSlider(
+        'Edge feather',
+        r.feather * 100,
+        0,
+        100,
+        pct(r.feather),
+        (RecolourSettings r, double v) =>
+            r.copyWith(feather: v / 100),
+      ),
+      rSlider(
+        'Gamma',
+        r.gamma * 100,
+        50,
+        200,
+        r.gamma.toStringAsFixed(2),
+        (RecolourSettings r, double v) =>
+            r.copyWith(gamma: v / 100),
+      ),
+      const SizedBox(height: 6),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: GlassButton.icon(
+              onPressed: () {
+                setState(() {
+                  _tab = 2;
+                  _photoPanel = 'mask';
+                });
+              },
+              icon: const Icon(Icons.brush, size: 16),
+              label: Text(
+                layer.hasMask
+                    ? 'Edit painted selection'
+                    : 'Paint selection',
+              ),
+            ),
+          ),
+        ],
+      ),
+    ]);
+    return out;
+  }
+
+  /// Custom Recolour colour: RGB sliders with a live preview
+  /// swatch. Returns the ARGB int or null.
+  Future<int?> _recolourCustomColorDialog(int initial) {
+    double red = ((initial >> 16) & 0xFF).toDouble();
+    double green = ((initial >> 8) & 0xFF).toDouble();
+    double blue = (initial & 0xFF).toDouble();
+    return showDialog<int>(
+      context: context,
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setDialog) {
+            final int color = 0xFF000000 |
+                (red.round() << 16) |
+                (green.round() << 8) |
+                blue.round();
+            Widget channel(
+              String label,
+              double value,
+              ValueChanged<double> onChanged,
+            ) {
+              return Row(
+                children: <Widget>[
+                  SizedBox(
+                    width: 52,
+                    child: Text(
+                      label,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  Expanded(
+                    child: Slider(
+                      value: value,
+                      min: 0,
+                      max: 255,
+                      onChanged: (double v) =>
+                          setDialog(() => onChanged(v)),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 32,
+                    child: Text(
+                      '${value.round()}',
+                      textAlign: TextAlign.right,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            return AlertDialog(
+              title: const Text('Custom colour'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Container(
+                    width: 56,
+                    height: 56,
+                    decoration: BoxDecoration(
+                      color: Color(color),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                          color: VydraColors.border),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  channel('Red', red, (double v) => red = v),
+                  channel('Green', green, (double v) => green = v),
+                  channel('Blue', blue, (double v) => blue = v),
+                ],
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: () =>
+                      Navigator.of(context).pop(color),
+                  child: const Text('Use colour'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// The Blend If section (+86): Photoshop's luma-range
+  /// layer blending on the selected layer. Touch pattern:
+  /// each Photoshop slider is a point + feather pair — the
+  /// point is where the gate sits, the feather is the split
+  /// width the weight ramps across (alt-drag on desktop).
+  /// Splitting the Underlying white point (point ~85%,
+  /// feather ~30%) hides this layer over bright areas, so
+  /// lip gloss and teeth shine through a red fill/recolour.
+  /// Off/default is a bit-exact no-op.
+  List<Widget> _blendIfControls(PhotoLayer layer) {
+    final BlendIfSettings? blendIf = layer.blendIf;
+
+    void apply(BlendIfSettings? next, {bool commit = true}) {
+      setState(() {
+        _setPhotoLayer(
+          next == null
+              ? layer.copyWith(clearBlendIf: true)
+              : layer.copyWith(blendIf: next),
+        );
+      });
+      if (commit) {
+        _commitPhotoDoc();
+      } else {
+        _schedulePhotoPreview();
+      }
+    }
+
+    final List<Widget> out = <Widget>[
+      const SizedBox(height: 10),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Blend If',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          Switch(
+            value: blendIf != null,
+            onChanged: (bool v) {
+              if (v) {
+                apply(_blendIfStash[layer.id] ??
+                    const BlendIfSettings());
+              } else {
+                if (blendIf != null) {
+                  _blendIfStash[layer.id] = blendIf;
+                }
+                apply(null);
+              }
+            },
+          ),
+        ],
+      ),
+      const Text(
+        'Show this layer only where brightness falls in '
+        'range. Feather is the split — how gradually it '
+        'fades at the point.',
+        style: TextStyle(
+          fontSize: 12,
+          color: VydraColors.textTertiary,
+        ),
+      ),
+    ];
+    if (blendIf == null) return out;
+    final BlendIfSettings b = blendIf;
+
+    Widget bSlider(
+      String label,
+      double value,
+      BlendIfSettings Function(BlendIfSettings b, double v) set,
+    ) {
+      return _photoSliderRow(
+        label,
+        value * 100,
+        0,
+        100,
+        '${(value * 100).round()}%',
+        (double v) => apply(set(b, v / 100), commit: false),
+        onChangeEnd: (_) => _commitPhotoDoc(),
+      );
+    }
+
+    Widget gateTitle(String text) => Padding(
+          padding: const EdgeInsets.only(top: 6, bottom: 2),
+          child: Text(
+            text,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        );
+
+    out.addAll(<Widget>[
+      gateTitle('This layer'),
+      bSlider(
+        'Black point',
+        b.thisBlack,
+        (BlendIfSettings b, double v) =>
+            b.copyWith(thisBlack: math.min(v, b.thisWhite)),
+      ),
+      bSlider(
+        'Black feather',
+        b.thisBlackFeather,
+        (BlendIfSettings b, double v) =>
+            b.copyWith(thisBlackFeather: v),
+      ),
+      bSlider(
+        'White point',
+        b.thisWhite,
+        (BlendIfSettings b, double v) =>
+            b.copyWith(thisWhite: math.max(v, b.thisBlack)),
+      ),
+      bSlider(
+        'White feather',
+        b.thisWhiteFeather,
+        (BlendIfSettings b, double v) =>
+            b.copyWith(thisWhiteFeather: v),
+      ),
+      gateTitle('Underlying layer'),
+      bSlider(
+        'Black point',
+        b.underBlack,
+        (BlendIfSettings b, double v) =>
+            b.copyWith(underBlack: math.min(v, b.underWhite)),
+      ),
+      bSlider(
+        'Black feather',
+        b.underBlackFeather,
+        (BlendIfSettings b, double v) =>
+            b.copyWith(underBlackFeather: v),
+      ),
+      bSlider(
+        'White point',
+        b.underWhite,
+        (BlendIfSettings b, double v) =>
+            b.copyWith(underWhite: math.max(v, b.underBlack)),
+      ),
+      bSlider(
+        'White feather',
+        b.underWhiteFeather,
+        (BlendIfSettings b, double v) =>
+            b.copyWith(underWhiteFeather: v),
+      ),
+      const Text(
+        'Lip gloss trick: Underlying white point ~85% with '
+        '~30% feather lets bright shine show through.',
+        style: TextStyle(
+          fontSize: 12,
+          color: VydraColors.textTertiary,
+        ),
+      ),
+      const SizedBox(height: 6),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: GlassButton.icon(
+              onPressed: () {
+                _blendIfStash.remove(layer.id);
+                apply(const BlendIfSettings());
+              },
+              icon: const Icon(Icons.restart_alt, size: 16),
+              label: const Text('Reset Blend If'),
+            ),
+          ),
+        ],
+      ),
+    ]);
+    return out;
   }
 
   /// Clipping-mask toggle for a text/shape/path layer

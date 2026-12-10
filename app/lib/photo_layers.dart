@@ -92,6 +92,198 @@ class PhotoMaskStroke {
   }
 }
 
+/// Recolour (+86, the lipstick round): the shading-preserving
+/// dye from tools/recolor_tools.py v3, carried by an adjustment
+/// layer. The native compositor recolours the accumulated stack
+/// BELOW the layer toward [colorArgb], keeping each pixel's own
+/// luminance deviation/texture and tracking its saturation, then
+/// blends by the layer mask (painted with Mask Brush; no mask =
+/// whole frame) and [strength]. Null on a layer = off, and old
+/// projects therefore render bit-identically.
+class RecolourSettings {
+  const RecolourSettings({
+    this.colorArgb = 0xFFD81F3E,
+    this.strength = 1.0,
+    this.gamma = 1.0,
+    this.feather = 0.15,
+    this.preserveHighlights = 0.5,
+    this.saturationScale = 1.0,
+    this.saturationMatch = 0.5,
+  });
+
+  factory RecolourSettings.fromJson(Map<String, Object?> json) {
+    double readD(String key, double fallback, double lo, double hi) =>
+        (((json[key] as num?)?.toDouble() ?? fallback).clamp(lo, hi))
+            .toDouble();
+    return RecolourSettings(
+      colorArgb: (json['color'] as num?)?.toInt() ?? 0xFFD81F3E,
+      strength: readD('strength', 1.0, 0.0, 1.0),
+      gamma: readD('gamma', 1.0, 0.2, 3.0),
+      feather: readD('feather', 0.15, 0.0, 1.0),
+      preserveHighlights: readD('preserveHighlights', 0.5, 0.0, 1.0),
+      saturationScale: readD('saturationScale', 1.0, 0.0, 2.0),
+      saturationMatch: readD('saturationMatch', 0.5, 0.0, 1.0),
+    );
+  }
+
+  /// Target colour (ARGB; alpha ignored by the dye).
+  final int colorArgb;
+
+  /// 0..1 blend of the dye over the original.
+  final double strength;
+
+  /// Shading mid-tone rebalance (recolor_tools.py `gamma`).
+  final double gamma;
+
+  /// Mask-edge softening 0..1 (native matte blur, sigma =
+  /// feather * 0.01 * short side — the qualifier blur's scale,
+  /// so the edge looks the same at preview and export size).
+  final double feather;
+
+  /// 0..1 how much near-white, low-saturation pixels (gloss,
+  /// teeth, speculars) resist the dye.
+  final double preserveHighlights;
+
+  /// 0..2 scales the target colour's saturation.
+  final double saturationScale;
+
+  /// 0..1 saturation-tracking strength beyond proportional.
+  final double saturationMatch;
+
+  bool get isActive => strength > 0.0;
+
+  RecolourSettings copyWith({
+    int? colorArgb,
+    double? strength,
+    double? gamma,
+    double? feather,
+    double? preserveHighlights,
+    double? saturationScale,
+    double? saturationMatch,
+  }) {
+    return RecolourSettings(
+      colorArgb: colorArgb ?? this.colorArgb,
+      strength: strength ?? this.strength,
+      gamma: gamma ?? this.gamma,
+      feather: feather ?? this.feather,
+      preserveHighlights:
+          preserveHighlights ?? this.preserveHighlights,
+      saturationScale: saturationScale ?? this.saturationScale,
+      saturationMatch: saturationMatch ?? this.saturationMatch,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'color': colorArgb,
+        'strength': strength,
+        'gamma': gamma,
+        'feather': feather,
+        'preserveHighlights': preserveHighlights,
+        'saturationScale': saturationScale,
+        'saturationMatch': saturationMatch,
+      };
+
+  Map<String, Object?> toNativeMap() => toJson();
+}
+
+/// Blend If (+86): Photoshop-style luma-range layer blending.
+/// The layer shows only where BOTH gates pass: "This Layer"
+/// gates on the layer's own pixel luma (for an adjustment /
+/// recolour layer, the luma of its RESULT), "Underlying Layer"
+/// on the accumulated stack below it. Each gate has a black
+/// point and a white point; Photoshop's alt-drag split is a
+/// point + feather pair here (the touch pattern): the weight
+/// ramps with a smoothstep across [point - feather/2,
+/// point + feather/2], so splitting the white slider to
+/// restore lip gloss is "white point ~85%, feather ~30%".
+/// Defaults (black 0, white 1, feathers 0) pass every pixel —
+/// a bit-exact no-op — and null on a layer is off entirely.
+class BlendIfSettings {
+  const BlendIfSettings({
+    this.thisBlack = 0.0,
+    this.thisBlackFeather = 0.0,
+    this.thisWhite = 1.0,
+    this.thisWhiteFeather = 0.0,
+    this.underBlack = 0.0,
+    this.underBlackFeather = 0.0,
+    this.underWhite = 1.0,
+    this.underWhiteFeather = 0.0,
+  });
+
+  factory BlendIfSettings.fromJson(Map<String, Object?> json) {
+    double readD(String key, double fallback) =>
+        (((json[key] as num?)?.toDouble() ?? fallback)
+                .clamp(0.0, 1.0))
+            .toDouble();
+    return BlendIfSettings(
+      thisBlack: readD('thisBlack', 0.0),
+      thisBlackFeather: readD('thisBlackFeather', 0.0),
+      thisWhite: readD('thisWhite', 1.0),
+      thisWhiteFeather: readD('thisWhiteFeather', 0.0),
+      underBlack: readD('underBlack', 0.0),
+      underBlackFeather: readD('underBlackFeather', 0.0),
+      underWhite: readD('underWhite', 1.0),
+      underWhiteFeather: readD('underWhiteFeather', 0.0),
+    );
+  }
+
+  final double thisBlack;
+  final double thisBlackFeather;
+  final double thisWhite;
+  final double thisWhiteFeather;
+  final double underBlack;
+  final double underBlackFeather;
+  final double underWhite;
+  final double underWhiteFeather;
+
+  bool get isDefault =>
+      thisBlack == 0.0 &&
+      thisBlackFeather == 0.0 &&
+      thisWhite == 1.0 &&
+      thisWhiteFeather == 0.0 &&
+      underBlack == 0.0 &&
+      underBlackFeather == 0.0 &&
+      underWhite == 1.0 &&
+      underWhiteFeather == 0.0;
+
+  BlendIfSettings copyWith({
+    double? thisBlack,
+    double? thisBlackFeather,
+    double? thisWhite,
+    double? thisWhiteFeather,
+    double? underBlack,
+    double? underBlackFeather,
+    double? underWhite,
+    double? underWhiteFeather,
+  }) {
+    return BlendIfSettings(
+      thisBlack: thisBlack ?? this.thisBlack,
+      thisBlackFeather: thisBlackFeather ?? this.thisBlackFeather,
+      thisWhite: thisWhite ?? this.thisWhite,
+      thisWhiteFeather: thisWhiteFeather ?? this.thisWhiteFeather,
+      underBlack: underBlack ?? this.underBlack,
+      underBlackFeather:
+          underBlackFeather ?? this.underBlackFeather,
+      underWhite: underWhite ?? this.underWhite,
+      underWhiteFeather:
+          underWhiteFeather ?? this.underWhiteFeather,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'thisBlack': thisBlack,
+        'thisBlackFeather': thisBlackFeather,
+        'thisWhite': thisWhite,
+        'thisWhiteFeather': thisWhiteFeather,
+        'underBlack': underBlack,
+        'underBlackFeather': underBlackFeather,
+        'underWhite': underWhite,
+        'underWhiteFeather': underWhiteFeather,
+      };
+
+  Map<String, Object?> toNativeMap() => toJson();
+}
+
 /// One layer of the photo stack.
 class PhotoLayer {
   const PhotoLayer({
@@ -130,6 +322,8 @@ class PhotoLayer {
     this.pathHandles = const <double>[],
     this.pathClosed = false,
     this.grade,
+    this.recolour,
+    this.blendIf,
     this.maskStrokes = const <PhotoMaskStroke>[],
     this.maskInverted = false,
     this.clipBelow = false,
@@ -234,6 +428,14 @@ class PhotoLayer {
   /// Adjustment layers: the grade applied to everything below.
   final GradeSettings? grade;
 
+  /// Adjustment layers: the Recolour dye (+86) applied to
+  /// everything below, inside this layer's mask. Null = off.
+  final RecolourSettings? recolour;
+
+  /// Any layer: Blend If luma-range gating (+86). Null (or
+  /// default values) = shows everywhere, bit-exact.
+  final BlendIfSettings? blendIf;
+
   final List<PhotoMaskStroke> maskStrokes;
   final bool maskInverted;
 
@@ -287,6 +489,10 @@ class PhotoLayer {
     bool? pathClosed,
     GradeSettings? grade,
     bool clearGrade = false,
+    RecolourSettings? recolour,
+    bool clearRecolour = false,
+    BlendIfSettings? blendIf,
+    bool clearBlendIf = false,
     List<PhotoMaskStroke>? maskStrokes,
     bool? maskInverted,
     bool? clipBelow,
@@ -327,6 +533,9 @@ class PhotoLayer {
       pathHandles: pathHandles ?? this.pathHandles,
       pathClosed: pathClosed ?? this.pathClosed,
       grade: clearGrade ? null : (grade ?? this.grade),
+      recolour:
+          clearRecolour ? null : (recolour ?? this.recolour),
+      blendIf: clearBlendIf ? null : (blendIf ?? this.blendIf),
       maskStrokes: maskStrokes ?? this.maskStrokes,
       maskInverted: maskInverted ?? this.maskInverted,
       clipBelow: clipBelow ?? this.clipBelow,
@@ -370,6 +579,9 @@ class PhotoLayer {
       if (pathHandles.isNotEmpty) 'pathH': pathHandles,
       if (pathClosed) 'pathClosed': true,
       if (grade != null) 'grade': grade!.toJson(),
+      if (recolour != null) 'recolour': recolour!.toJson(),
+      if (blendIf != null && !blendIf!.isDefault)
+        'blendIf': blendIf!.toJson(),
       if (maskStrokes.isNotEmpty)
         'mask': maskStrokes.map((s) => s.toJson()).toList(),
       if (maskInverted) 'maskInv': true,
@@ -380,6 +592,8 @@ class PhotoLayer {
   factory PhotoLayer.fromJson(Map<String, Object?> json) {
     final rawMask = json['mask'];
     final rawGrade = json['grade'];
+    final rawRecolour = json['recolour'];
+    final rawBlendIf = json['blendIf'];
     final rawPath = json['path'];
     final rawHandles = json['pathH'];
     return PhotoLayer(
@@ -425,6 +639,14 @@ class PhotoLayer {
           ? GradeSettings.fromJson(
               Map<String, dynamic>.from(
                   rawGrade.map((k, v) => MapEntry(k.toString(), v))))
+          : null,
+      recolour: rawRecolour is Map
+          ? RecolourSettings.fromJson(
+              rawRecolour.map((k, v) => MapEntry(k.toString(), v)))
+          : null,
+      blendIf: rawBlendIf is Map
+          ? BlendIfSettings.fromJson(
+              rawBlendIf.map((k, v) => MapEntry(k.toString(), v)))
           : null,
       maskStrokes: rawMask is List
           ? rawMask

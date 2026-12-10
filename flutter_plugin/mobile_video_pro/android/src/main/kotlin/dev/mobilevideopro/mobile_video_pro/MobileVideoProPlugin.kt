@@ -4217,7 +4217,16 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
      *  cv2.GaussianBlur's BORDER_REPLICATE in the toolbox),
      *  and out = mask*mini(base) + (1-mask)*base. With
      *  qualifierMatte the selection itself is written as a
-     *  black-and-white matte (preview only). */
+     *  black-and-white matte (preview only).
+     *
+     *  Recolour (+86) then dyes the result toward its target
+     *  colour with recolor_tools.py v3's maths (see
+     *  applyRecolour), and the layer's painted mask plus Blend
+     *  If (+86) gate the WHOLE adjustment — grade, qualifier
+     *  and dye — as one effect weight per pixel:
+     *  out = acc*(1-w) + stage*w. With no mask and no Blend If
+     *  w is exactly 1 and the stage is copied through, so
+     *  pre-+86 adjustment layers render bit-identically. */
     private fun applyAdjustmentLayer(
         acc: IntArray,
         w: Int,
@@ -4237,17 +4246,22 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             }
         @Suppress("UNCHECKED_CAST")
         val qual = layer["qualifier"] as? Map<String, Any?>
-        if (cube == null && qual == null) return
+        @Suppress("UNCHECKED_CAST")
+        val recolour = layer["recolour"] as? Map<String, Any?>
+        val blendIf = parseBlendIf(layer)
+        val maskPath = layer["maskPath"] as? String
+        if (cube == null && qual == null && recolour == null) return
         val matte = layer["qualifierMatte"] == true && qual != null
         val span = (size - 1).toDouble()
         // Base-graded pixels (or the input itself when the
-        // layer carries only a qualifier over a neutral base).
-        val base = IntArray(acc.size)
+        // layer carries only a qualifier / recolour over a
+        // neutral base).
+        var stage = IntArray(acc.size)
         for (i in acc.indices) {
             val px = acc[i]
             val a = (px ushr 24) and 0xFF
             if (a == 0 || cube == null) {
-                base[i] = px
+                stage[i] = px
                 continue
             }
             val graded = lutSample(
@@ -4256,74 +4270,484 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 ((px shr 8) and 0xFF) / 255.0 * span,
                 (px and 0xFF) / 255.0 * span
             )
-            base[i] = (a shl 24) or (graded and 0x00FFFFFF)
+            stage[i] = (a shl 24) or (graded and 0x00FFFFFF)
         }
-        if (qual == null) {
-            base.copyInto(acc)
+        if (qual != null) {
+            fun qd(key: String, fallback: Double): Double =
+                (qual[key] as? Number)?.toDouble() ?: fallback
+            val hueCenter = qd("hueCenter", -1.0)
+            val hueWidth = qd("hueWidth", 60.0)
+            val satMin = qd("satMin", 0.0)
+            val satMax = qd("satMax", 1.0)
+            val lumaMin = qd("lumaMin", 0.0)
+            val lumaMax = qd("lumaMax", 1.0)
+            val feather = qd("feather", 0.2)
+            val blur = qd("blur", 0.0)
+            val miniExposure = qd("exposure", 0.0)
+            val miniSaturation = qd("saturation", 0.0)
+            val miniHueShift = qd("hueShift", 0.0)
+            // The matte, from the INPUT pixels (acc, pre-grade).
+            var mask = FloatArray(acc.size)
+            for (i in acc.indices) {
+                val px = acc[i]
+                if (((px ushr 24) and 0xFF) == 0) continue
+                mask[i] = qualifierMaskWeight(
+                    ((px shr 16) and 0xFF) / 255.0,
+                    ((px shr 8) and 0xFF) / 255.0,
+                    (px and 0xFF) / 255.0,
+                    hueCenter, hueWidth, satMin, satMax,
+                    lumaMin, lumaMax, feather
+                ).toFloat()
+            }
+            val sigma = blur * 0.01 * min(w, h)
+            if (sigma > 0.05) {
+                mask = gaussianBlurMask(mask, w, h, sigma)
+            }
+            val out = IntArray(acc.size)
+            for (i in acc.indices) {
+                val px = stage[i]
+                val a = (px ushr 24) and 0xFF
+                if (a == 0) {
+                    out[i] = px
+                    continue
+                }
+                val m = mask[i].toDouble().coerceIn(0.0, 1.0)
+                if (matte) {
+                    val grey = (m * 255.0).roundToInt()
+                        .coerceIn(0, 255)
+                    out[i] = (a shl 24) or (grey shl 16) or
+                        (grey shl 8) or grey
+                    continue
+                }
+                if (m <= 0.0) {
+                    out[i] = px
+                    continue
+                }
+                val br = ((px shr 16) and 0xFF) / 255.0
+                val bg = ((px shr 8) and 0xFF) / 255.0
+                val bb = (px and 0xFF) / 255.0
+                val mini = qualifierMini(
+                    br, bg, bb,
+                    miniExposure, miniSaturation, miniHueShift
+                )
+                val outR = ((m * mini[0] + (1.0 - m) * br) * 255.0)
+                    .roundToInt().coerceIn(0, 255)
+                val outG = ((m * mini[1] + (1.0 - m) * bg) * 255.0)
+                    .roundToInt().coerceIn(0, 255)
+                val outB = ((m * mini[2] + (1.0 - m) * bb) * 255.0)
+                    .roundToInt().coerceIn(0, 255)
+                out[i] = (a shl 24) or (outR shl 16) or
+                    (outG shl 8) or outB
+            }
+            stage = out
+            if (matte) {
+                stage.copyInto(acc)
+                return
+            }
+        }
+        // The layer's painted mask (alpha = reveal), shared by
+        // the recolour statistics (hard selection) and the
+        // final effect weight (feathered when recolouring).
+        var maskAlpha: FloatArray? = null
+        if (maskPath != null) {
+            maskAlpha = loadMask(maskPath, w, h)
+            if (maskAlpha != null &&
+                layer["maskInverted"] == true
+            ) {
+                for (i in maskAlpha.indices) {
+                    maskAlpha[i] = 1f - maskAlpha[i]
+                }
+            }
+        }
+        if (recolour != null) {
+            stage = applyRecolour(
+                stage, w, h, maskAlpha, recolour
+            )
+        }
+        if (maskAlpha == null && blendIf == null) {
+            stage.copyInto(acc)
             return
         }
-        fun qd(key: String, fallback: Double): Double =
-            (qual[key] as? Number)?.toDouble() ?: fallback
-        val hueCenter = qd("hueCenter", -1.0)
-        val hueWidth = qd("hueWidth", 60.0)
-        val satMin = qd("satMin", 0.0)
-        val satMax = qd("satMax", 1.0)
-        val lumaMin = qd("lumaMin", 0.0)
-        val lumaMax = qd("lumaMax", 1.0)
-        val feather = qd("feather", 0.2)
-        val blur = qd("blur", 0.0)
-        val miniExposure = qd("exposure", 0.0)
-        val miniSaturation = qd("saturation", 0.0)
-        val miniHueShift = qd("hueShift", 0.0)
-        // The matte, from the INPUT pixels (acc, pre-grade).
-        var mask = FloatArray(acc.size)
+        var weightMask = maskAlpha
+        if (recolour != null && weightMask != null) {
+            val feather = ((recolour["feather"] as? Number)
+                ?.toDouble() ?: 0.15).coerceIn(0.0, 1.0)
+            val sigma = feather * 0.01 * min(w, h)
+            if (sigma > 0.05) {
+                weightMask = gaussianBlurMask(weightMask, w, h, sigma)
+            }
+        }
         for (i in acc.indices) {
-            val px = acc[i]
+            val dst = acc[i]
+            val a = (dst ushr 24) and 0xFF
+            if (a == 0) continue
+            var weight = weightMask?.get(i)?.toDouble() ?: 1.0
+            if (blendIf != null) {
+                val src = stage[i]
+                weight *= blendIfWeight(
+                    blendIf,
+                    lumaOf(src),
+                    lumaOf(dst)
+                )
+            }
+            weight = weight.coerceIn(0.0, 1.0)
+            if (weight >= 1.0) {
+                acc[i] = stage[i]
+            } else if (weight > 0.0) {
+                val src = stage[i]
+                fun mix(shift: Int): Int {
+                    val d = ((dst shr shift) and 0xFF).toDouble()
+                    val s = ((src shr shift) and 0xFF).toDouble()
+                    return (d + (s - d) * weight).roundToInt()
+                        .coerceIn(0, 255)
+                }
+                acc[i] = (a shl 24) or (mix(16) shl 16) or
+                    (mix(8) shl 8) or mix(0)
+            }
+        }
+    }
+
+    /** Rec.709 luma of a packed ARGB pixel, 0..1. */
+    private fun lumaOf(px: Int): Double =
+        (0.2126 * ((px shr 16) and 0xFF) +
+            0.7152 * ((px shr 8) and 0xFF) +
+            0.0722 * (px and 0xFF)) / 255.0
+
+    /** Parses a layer's Blend If map (+86) into
+     *  [thisBlack, thisBlackFeather, thisWhite,
+     *  thisWhiteFeather, underBlack, underBlackFeather,
+     *  underWhite, underWhiteFeather], or null when absent or
+     *  exactly default — the default gate passes every pixel,
+     *  so null keeps untouched layers bit-exact and fast. */
+    private fun parseBlendIf(
+        layer: Map<String, Any?>
+    ): DoubleArray? {
+        @Suppress("UNCHECKED_CAST")
+        val map = layer["blendIf"] as? Map<String, Any?>
+            ?: return null
+        fun d(key: String, fallback: Double): Double =
+            ((map[key] as? Number)?.toDouble() ?: fallback)
+                .coerceIn(0.0, 1.0)
+        val values = doubleArrayOf(
+            d("thisBlack", 0.0), d("thisBlackFeather", 0.0),
+            d("thisWhite", 1.0), d("thisWhiteFeather", 0.0),
+            d("underBlack", 0.0), d("underBlackFeather", 0.0),
+            d("underWhite", 1.0), d("underWhiteFeather", 0.0)
+        )
+        val isDefault = values[0] == 0.0 && values[1] == 0.0 &&
+            values[2] == 1.0 && values[3] == 0.0 &&
+            values[4] == 0.0 && values[5] == 0.0 &&
+            values[6] == 1.0 && values[7] == 0.0
+        return if (isDefault) null else values
+    }
+
+    /** One Blend If gate: weight 1 between the black and
+     *  white points, smoothstep-ramping across each point's
+     *  split feather ([point - feather/2, point + feather/2]
+     *  — Photoshop's alt-drag split as point + feather, the
+     *  touch pattern). Feather 0 is a hard step. */
+    private fun blendIfGate(
+        luma: Double,
+        black: Double,
+        blackFeather: Double,
+        white: Double,
+        whiteFeather: Double
+    ): Double {
+        val up = if (blackFeather <= 1e-9) {
+            if (luma >= black) 1.0 else 0.0
+        } else {
+            qualifierSmoothstep(
+                (luma - (black - blackFeather / 2)) / blackFeather
+            )
+        }
+        val down = if (whiteFeather <= 1e-9) {
+            if (luma <= white) 1.0 else 0.0
+        } else {
+            1.0 - qualifierSmoothstep(
+                (luma - (white - whiteFeather / 2)) / whiteFeather
+            )
+        }
+        return up * down
+    }
+
+    /** This Layer gate on [thisLuma] times Underlying Layer
+     *  gate on [underLuma] — recolor_math.dart's twin. */
+    private fun blendIfWeight(
+        blendIf: DoubleArray,
+        thisLuma: Double,
+        underLuma: Double
+    ): Double =
+        blendIfGate(
+            thisLuma,
+            blendIf[0], blendIf[1], blendIf[2], blendIf[3]
+        ) * blendIfGate(
+            underLuma,
+            blendIf[4], blendIf[5], blendIf[6], blendIf[7]
+        )
+
+    /** RGB (0..1) to HSV (hue degrees, saturation, value) —
+     *  recolor_tools.py's rgb_to_hsv. */
+    private fun recolourRgbToHsv(
+        r: Double,
+        g: Double,
+        b: Double
+    ): DoubleArray {
+        val mx = max(r, max(g, b))
+        val mn = min(r, min(g, b))
+        val d = mx - mn
+        var h = 0.0
+        if (d > 1e-12) {
+            h = when (mx) {
+                r -> (60.0 * ((g - b) / d) + 360.0) % 360.0
+                g -> 60.0 * ((b - r) / d) + 120.0
+                else -> 60.0 * ((r - g) / d) + 240.0
+            }
+        }
+        val s = if (mx > 1e-12) d / max(mx, 1e-12) else 0.0
+        return doubleArrayOf(h, s, mx)
+    }
+
+    /** HSV (hue degrees, saturation, value) to RGB (0..1) —
+     *  recolor_tools.py's hsv_to_rgb. */
+    private fun recolourHsvToRgb(
+        hDeg: Double,
+        s: Double,
+        v: Double
+    ): DoubleArray {
+        val h = (hDeg % 360.0) / 60.0
+        val i = kotlin.math.floor(h).toInt() % 6
+        val f = h - kotlin.math.floor(h)
+        val p = v * (1.0 - s)
+        val q = v * (1.0 - s * f)
+        val t = v * (1.0 - s * (1.0 - f))
+        return when (i) {
+            0 -> doubleArrayOf(v, t, p)
+            1 -> doubleArrayOf(q, v, p)
+            2 -> doubleArrayOf(p, v, t)
+            3 -> doubleArrayOf(p, q, v)
+            4 -> doubleArrayOf(t, p, v)
+            else -> doubleArrayOf(v, p, q)
+        }
+    }
+
+    /** Soft-walls a luminance deviation around [base] —
+     *  recolor_tools.py's _squash_deviation. */
+    private fun recolourSquash(
+        dev: Double,
+        base: Double,
+        cap: Double
+    ): Double {
+        val hi = max(cap - base, 0.01)
+        val lo = max(base, 0.01)
+        val kneeHi = 0.8 * hi
+        val kneeLo = 0.8 * lo
+        return when {
+            dev > kneeHi -> kneeHi + (hi - kneeHi) *
+                Math.tanh((dev - kneeHi) / (hi - kneeHi))
+            dev < -kneeLo -> -(kneeLo + (lo - kneeLo) *
+                Math.tanh((-dev - kneeLo) / (lo - kneeLo)))
+            else -> dev
+        }
+    }
+
+    /** Median of a 4096-bin histogram over 0..1 (bin centre;
+     *  error <= 1/8192 — the statistics feed a dye reference,
+     *  not a measurement, and a full-res export must not
+     *  materialise per-pixel double arrays to sort). */
+    private fun histogramMedian(
+        hist: IntArray,
+        total: Long
+    ): Double {
+        if (total <= 0) return 0.0
+        val half = (total + 1) / 2
+        var cumulative = 0L
+        for (bin in hist.indices) {
+            cumulative += hist[bin]
+            if (cumulative >= half) {
+                return (bin + 0.5) / hist.size
+            }
+        }
+        return 1.0
+    }
+
+    /** The Recolour dye (+86): recolor_tools.py v3 over the
+     *  accumulated stack, as an adjustment stage. Reference
+     *  statistics (median luminance; median saturation of
+     *  clearly-coloured pixels) are measured over the hard
+     *  mask selection (maskAlpha > 0.5; no mask = whole
+     *  frame), exactly as recolor_object measures them. The
+     *  dye blends by strength * highlight-preservation here;
+     *  the mask itself is applied by the caller's final
+     *  effect weight, so the painted selection scopes the
+     *  whole adjustment layer, grade included. */
+    private fun applyRecolour(
+        stage: IntArray,
+        w: Int,
+        h: Int,
+        maskAlpha: FloatArray?,
+        recolour: Map<String, Any?>
+    ): IntArray {
+        fun d(key: String, fallback: Double): Double =
+            (recolour[key] as? Number)?.toDouble() ?: fallback
+        val strength = d("strength", 1.0).coerceIn(0.0, 1.0)
+        if (strength <= 0.0) return stage
+        val gamma = d("gamma", 1.0).coerceIn(0.2, 3.0)
+        val preserveHighlights =
+            d("preserveHighlights", 0.5).coerceIn(0.0, 1.0)
+        val saturationScale =
+            d("saturationScale", 1.0).coerceIn(0.0, 2.0)
+        val saturationMatch =
+            d("saturationMatch", 0.5).coerceIn(0.0, 1.0)
+        val colorArgb = (recolour["color"] as? Number)
+            ?.toLong()?.toInt() ?: 0xFFD81F3E.toInt()
+        var tr = ((colorArgb shr 16) and 0xFF) / 255.0
+        var tg = ((colorArgb shr 8) and 0xFF) / 255.0
+        var tb = (colorArgb and 0xFF) / 255.0
+        if (kotlin.math.abs(saturationScale - 1.0) > 1e-9) {
+            val hsv = recolourRgbToHsv(tr, tg, tb)
+            val rgb = recolourHsvToRgb(
+                hsv[0],
+                (hsv[1] * saturationScale).coerceIn(0.0, 1.0),
+                hsv[2]
+            )
+            tr = rgb[0]
+            tg = rgb[1]
+            tb = rgb[2]
+        }
+        // Reference statistics over the hard selection.
+        val lumHist = IntArray(4096)
+        val satHist = IntArray(4096)
+        val colouredSatHist = IntArray(4096)
+        var hardCount = 0L
+        var colouredCount = 0L
+        var lumSum = 0.0
+        for (i in stage.indices) {
+            val px = stage[i]
             if (((px ushr 24) and 0xFF) == 0) continue
-            mask[i] = qualifierMaskWeight(
-                ((px shr 16) and 0xFF) / 255.0,
-                ((px shr 8) and 0xFF) / 255.0,
-                (px and 0xFF) / 255.0,
-                hueCenter, hueWidth, satMin, satMax,
-                lumaMin, lumaMax, feather
-            ).toFloat()
+            if (maskAlpha != null && maskAlpha[i] <= 0.5f) continue
+            val r = ((px shr 16) and 0xFF) / 255.0
+            val g = ((px shr 8) and 0xFF) / 255.0
+            val b = (px and 0xFF) / 255.0
+            val lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            val sat = recolourRgbToHsv(r, g, b)[1]
+            lumHist[(lum * 4095).toInt().coerceIn(0, 4095)]++
+            satHist[(sat * 4095).toInt().coerceIn(0, 4095)]++
+            if (sat >= 0.25) {
+                colouredSatHist[
+                    (sat * 4095).toInt().coerceIn(0, 4095)]++
+                colouredCount++
+            }
+            hardCount++
+            lumSum += lum
         }
-        val sigma = blur * 0.01 * min(w, h)
-        if (sigma > 0.05) {
-            mask = gaussianBlurMask(mask, w, h, sigma)
+        if (hardCount == 0L) return stage
+        var refLum = histogramMedian(lumHist, hardCount)
+        if (refLum < 1e-4) {
+            refLum = lumSum / hardCount
+            if (refLum < 1e-4) refLum = 1e-4
         }
-        for (i in acc.indices) {
-            val px = base[i]
+        val refSat = if (colouredCount >= 16) {
+            histogramMedian(colouredSatHist, colouredCount)
+        } else {
+            histogramMedian(satHist, hardCount)
+        }
+        val cap = 0.99 // soft_clip_cap
+        val kneeParam = 0.90 // soft_clip_knee
+        val targetLum = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb
+        val sTarget = recolourRgbToHsv(tr, tg, tb)[1]
+        val chR = tr - targetLum
+        val chG = tg - targetLum
+        val chB = tb - targetLum
+        val chMax = max(chR, max(chG, chB))
+        val chMin = min(chR, min(chG, chB))
+        val chRange = chMax - chMin
+        val tmax = max(tr, max(tg, tb))
+        val knee = if (tmax > 1e-6) min(kneeParam, tmax)
+            else kneeParam
+        val out = IntArray(stage.size)
+        for (i in stage.indices) {
+            val px = stage[i]
             val a = (px ushr 24) and 0xFF
             if (a == 0) {
-                acc[i] = px
+                out[i] = px
                 continue
             }
-            val m = mask[i].toDouble().coerceIn(0.0, 1.0)
-            if (matte) {
-                val grey = (m * 255.0).roundToInt().coerceIn(0, 255)
-                acc[i] = (a shl 24) or (grey shl 16) or
-                    (grey shl 8) or grey
-                continue
+            val r = ((px shr 16) and 0xFF) / 255.0
+            val g = ((px shr 8) and 0xFF) / 255.0
+            val b = (px and 0xFF) / 255.0
+            val lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            val dev = if (kotlin.math.abs(gamma - 1.0) > 1e-9) {
+                refLum * (Math.pow(
+                    max(lum, 0.0) / refLum, 1.0 / gamma
+                ) - 1.0)
+            } else {
+                lum - refLum
             }
-            if (m <= 0.0) {
-                acc[i] = px
-                continue
+            val lumOut = targetLum +
+                recolourSquash(dev, targetLum, cap)
+            val satOrig = recolourRgbToHsv(r, g, b)[1]
+            var chromaR = 0.0
+            var chromaG = 0.0
+            var chromaB = 0.0
+            if (sTarget >= 1e-6 && chRange >= 1e-9) {
+                val sDes = if (refSat < 0.05) {
+                    sTarget
+                } else {
+                    val ratio = (satOrig / refSat)
+                        .coerceIn(0.0, 1.6)
+                    (sTarget * Math.pow(
+                        ratio, 1.0 + saturationMatch
+                    )).coerceIn(0.0, 0.98)
+                }
+                val denom = chRange - sDes * chMax
+                val k = if (denom > 1e-9) {
+                    sDes * max(lumOut, 0.0) / max(denom, 1e-9)
+                } else {
+                    0.0
+                }
+                chromaR = chR * k
+                chromaG = chG * k
+                chromaB = chB * k
             }
-            val br = ((px shr 16) and 0xFF) / 255.0
-            val bg = ((px shr 8) and 0xFF) / 255.0
-            val bb = (px and 0xFF) / 255.0
-            val mini = qualifierMini(
-                br, bg, bb, miniExposure, miniSaturation, miniHueShift
-            )
-            val outR = ((m * mini[0] + (1.0 - m) * br) * 255.0)
-                .roundToInt().coerceIn(0, 255)
-            val outG = ((m * mini[1] + (1.0 - m) * bg) * 255.0)
-                .roundToInt().coerceIn(0, 255)
-            val outB = ((m * mini[2] + (1.0 - m) * bb) * 255.0)
-                .roundToInt().coerceIn(0, 255)
-            acc[i] = (a shl 24) or (outR shl 16) or (outG shl 8) or outB
+            val chromaTop = max(chromaR, max(chromaG, chromaB))
+            val chromaBot = min(chromaR, min(chromaG, chromaB))
+            var scale = 1.0
+            val top = lumOut + chromaTop
+            if (top > knee) {
+                val shaped = knee + (cap - knee) *
+                    Math.tanh((top - knee) / (cap - knee))
+                val denom = max(top - lumOut, 1e-9)
+                scale = ((shaped - lumOut) / denom)
+                    .coerceIn(0.0, 1.0)
+            }
+            val bot = lumOut + chromaBot
+            if (bot < 0.0) {
+                val denom = max(lumOut - bot, 1e-9)
+                scale = min(
+                    scale,
+                    (lumOut / denom).coerceIn(0.0, 1.0)
+                )
+            }
+            var weightFactor = 1.0
+            if (preserveHighlights > 0.0) {
+                val bright = ((lum - refLum) /
+                    max(1.0 - refLum, 1e-6)).coerceIn(0.0, 1.0)
+                val colourless = ((0.18 - satOrig) / 0.18)
+                    .coerceIn(0.0, 1.0)
+                weightFactor = 1.0 -
+                    preserveHighlights * bright * colourless
+            }
+            val blend = (strength * weightFactor)
+                .coerceIn(0.0, 1.0)
+            fun mix(orig: Double, dyed: Double): Int =
+                ((orig * (1.0 - blend) + dyed * blend) * 255.0)
+                    .roundToInt().coerceIn(0, 255)
+            out[i] = (a shl 24) or
+                (mix(r, lumOut + chromaR * scale) shl 16) or
+                (mix(g, lumOut + chromaG * scale) shl 8) or
+                mix(b, lumOut + chromaB * scale)
         }
+        return out
     }
 
     /** Clamped smoothstep — color_grade.py's _smoothstep01. */
@@ -4596,13 +5020,15 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             mask = loadMask(maskPath, w, h)
         }
         val maskInverted = layer["maskInverted"] as? Boolean ?: false
+        val blendIf = parseBlendIf(layer)
         if (isSolid) {
             compositeRect(
                 acc, w, h, src, srcW, srcH,
                 0, 0, w - 1, h - 1,
                 identity = true,
                 opacity = opacity, blend = blend,
-                mask = mask, maskInverted = maskInverted
+                mask = mask, maskInverted = maskInverted,
+                blendIf = blendIf
             )
             return
         }
@@ -4653,7 +5079,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             drawW = drawW, drawH = drawH,
             flipH = flipH, flipV = flipV,
             opacity = opacity, blend = blend,
-            mask = mask, maskInverted = maskInverted
+            mask = mask, maskInverted = maskInverted,
+            blendIf = blendIf
         )
     }
 
@@ -4708,7 +5135,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         opacity: Double,
         blend: String,
         mask: FloatArray?,
-        maskInverted: Boolean
+        maskInverted: Boolean,
+        blendIf: DoubleArray? = null
     ) {
         for (y in y0..y1) {
             val rowAcc = y * w
@@ -4741,6 +5169,15 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     if (srcA <= 0.0) continue
                 }
                 val idx = rowAcc + x
+                if (blendIf != null) {
+                    // Blend If (+86): This Layer gates on the
+                    // source pixel's luma, Underlying on the
+                    // accumulated backdrop's.
+                    srcA *= blendIfWeight(
+                        blendIf, lumaOf(sample), lumaOf(acc[idx])
+                    )
+                    if (srcA <= 0.0) continue
+                }
                 acc[idx] = blendOver(acc[idx], sample, srcA, blend)
             }
         }
