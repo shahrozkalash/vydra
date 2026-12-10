@@ -743,29 +743,14 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             constraints:
                 const BoxConstraints(minWidth: 34, minHeight: 34),
           ),
-          const SizedBox(
-            width: 56,
-            child: Text(
-              'AUDIO\nEDITOR',
-              style: TextStyle(
-                fontSize: 8.5,
-                height: 1.3,
-                letterSpacing: 1.5,
-                fontWeight: FontWeight.w600,
-                color: VydraColors.textSecondary,
-              ),
-            ),
-          ),
           const Expanded(
             child: Text(
-              'VYDRA STUDIO',
+              'Audio Studio',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
               style: TextStyle(
-                fontSize: 18,
+                fontSize: 16,
                 fontWeight: FontWeight.w700,
-                letterSpacing: 2.2,
                 color: VydraColors.textPrimary,
               ),
             ),
@@ -1208,7 +1193,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                 top: 0,
                 bottom: 0,
                 child: Container(
-                  color: const Color(0x1F2FE6A8),
+                  color: const Color(0x1FD8DCE2),
                 ),
               ),
           ],
@@ -1691,8 +1676,8 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             // green block, darker still when the track is
             // muted; the waveform inside stays mint.
             color: track.muted
-                ? const Color(0xFF14231B)
-                : const Color(0xFF1E3329),
+                ? const Color(0xFF1D2025)
+                : const Color(0xFF262A31),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: selected ? VydraColors.silver : VydraColors.border,
@@ -1738,14 +1723,14 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                   top: 0,
                   bottom: 0,
                   width: 5,
-                  child: Container(color: const Color(0x662FE6A8)),
+                  child: Container(color: const Color(0x66D8DCE2)),
                 ),
                 Positioned(
                   right: 0,
                   top: 0,
                   bottom: 0,
                   width: 5,
-                  child: Container(color: const Color(0x662FE6A8)),
+                  child: Container(color: const Color(0x66D8DCE2)),
                 ),
               ],
             ),
