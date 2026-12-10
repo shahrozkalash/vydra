@@ -1523,16 +1523,53 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
 
   /// A big screen header in the serif display face (Home
   /// reference typography): used for the shell's view titles.
-  Widget _viewHeader(String title) {
+  Widget _viewHeader(String title, {String? subtitle}) {
+    // +91: Nexora section header — blue index bar, title,
+    // and a plain-words subtitle naming what the surface
+    // holds. Width at 360dp: padding 32 + bar 4 + gap 10,
+    // title/subtitle flex and ellipsize in the rest.
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
-      child: Text(
-        title,
-        style: const TextStyle(
-          fontSize: 26,
-          fontWeight: FontWeight.w700,
-          color: VydraColors.textPrimary,
-        ),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Container(
+            width: 4,
+            height: subtitle == null ? 28 : 42,
+            decoration: BoxDecoration(
+              color: VydraColors.selection,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w800,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                if (subtitle != null)
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1793,7 +1830,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _viewHeader('AI Studio'),
+        _viewHeader('AI Studio',
+            subtitle: 'Your AI drives the edit'),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
@@ -1900,7 +1938,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                 const Icon(
                   Icons.workspace_premium,
                   size: 13,
-                  color: VydraColors.passAccent,
+                  color: VydraColors.silver,
                 ),
                 const SizedBox(width: 5),
                 Text(
@@ -2070,12 +2108,17 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _viewHeader(switch (kind) {
-          'video' => 'Video Studio',
-          'photo' => 'Photo Studio',
-          'audio' => 'Audio Studio',
-          _ => 'Projects',
-        }),
+        _viewHeader(
+          switch (kind) {
+            'video' => 'Video Studio',
+            'photo' => 'Photo Studio',
+            'audio' => 'Audio Studio',
+            _ => 'Projects',
+          },
+          subtitle: shown.isEmpty
+              ? 'Nothing here yet'
+              : '${shown.length} project${shown.length == 1 ? '' : 's'} on this device',
+        ),
         if (kind == null && filter != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -2136,7 +2179,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _viewHeader('Premium'),
+        _viewHeader('Premium',
+            subtitle: 'Vydra Pass — trial, unlocks and plans'),
         const Expanded(
           child: SingleChildScrollView(
             padding: EdgeInsets.fromLTRB(16, 4, 16, 16),
@@ -2162,7 +2206,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _viewHeader('Profile'),
+        _viewHeader('Profile',
+            subtitle: 'Version, projects and settings'),
         Expanded(
           child: landscape
               ? Row(
@@ -2201,30 +2246,81 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         _projects.where((Project p) => !p.isPhoto && !p.isAudio).length;
     final int photos = _projects.where((Project p) => p.isPhoto).length;
     final int audios = _projects.where((Project p) => p.isAudio).length;
+    Widget stat(String label, int count, IconData icon) {
+      return Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: BoxDecoration(
+            color: VydraColors.surfaceRaised,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: VydraColors.border),
+          ),
+          child: Column(
+            children: <Widget>[
+              Icon(icon, size: 16, color: VydraColors.selection),
+              const SizedBox(height: 4),
+              Text(
+                '$count',
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return <Widget>[
       Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          gradient: VydraColors.glassSheen,
-          color: VydraColors.glassSurface,
-          borderRadius: BorderRadius.circular(16),
+          color: VydraColors.surface,
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(color: VydraColors.border),
         ),
-        child: const Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            VydraIconArt(size: 46),
-            SizedBox(width: 12),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            const Row(
               children: <Widget>[
-                VydraWordmark(fontSize: 22),
-                Text(
-                  'Version $kVydraVersionLabel',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: VydraColors.textSecondary,
-                  ),
+                VydraIconArt(size: 46),
+                SizedBox(width: 12),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    VydraWordmark(fontSize: 22),
+                    Text(
+                      'Version $kVydraVersionLabel',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: VydraColors.textSecondary,
+                      ),
+                    ),
+                  ],
                 ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            // Project counts by studio. Width at 360dp: card
+            // inner 328-32=296; three stats + two 8dp gaps
+            // = 93dp each.
+            Row(
+              children: <Widget>[
+                stat('Video', videos, Icons.movie_outlined),
+                const SizedBox(width: 8),
+                stat('Photo', photos, Icons.image_outlined),
+                const SizedBox(width: 8),
+                stat('Audio', audios, Icons.audiotrack),
               ],
             ),
           ],
@@ -2253,9 +2349,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           return Container(
             margin: const EdgeInsets.only(bottom: 10),
             decoration: BoxDecoration(
-              gradient: VydraColors.glassSheen,
-              color: VydraColors.glassSurface,
-              borderRadius: BorderRadius.circular(14),
+              color: VydraColors.surface,
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(color: VydraColors.border),
             ),
             child: SwitchListTile(
@@ -2311,9 +2406,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        gradient: VydraColors.glassSheen,
-        color: VydraColors.glassSurface,
-        borderRadius: BorderRadius.circular(14),
+        color: VydraColors.surface,
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: VydraColors.border),
       ),
       child: Row(
@@ -2603,16 +2697,15 @@ class _CreateOptionCard extends StatelessWidget {
       aspectRatio: 1,
       child: Container(
         decoration: BoxDecoration(
-          gradient: VydraColors.glassSheen,
-          color: VydraColors.glassSurface,
-          borderRadius: VydraRadii.cardRadius,
+          color: VydraColors.surface,
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(color: VydraColors.border),
         ),
         child: Material(
           color: Colors.transparent,
-          borderRadius: VydraRadii.cardRadius,
+          borderRadius: BorderRadius.circular(12),
           child: InkWell(
-            borderRadius: VydraRadii.cardRadius,
+            borderRadius: BorderRadius.circular(12),
             onTap: onTap,
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -2797,16 +2890,15 @@ class _ProjectCard extends StatelessWidget {
       child: Container(
         margin: const EdgeInsets.only(bottom: 12),
         decoration: BoxDecoration(
-          gradient: VydraColors.glassSheen,
-          color: VydraColors.glassSurface,
-          borderRadius: BorderRadius.circular(20),
+          color: VydraColors.surface,
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(color: VydraColors.border),
         ),
         child: Material(
           color: Colors.transparent,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(12),
           child: InkWell(
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(12),
             onTap: onTap,
             onLongPress: onDelete,
             child: Padding(
@@ -2814,7 +2906,7 @@ class _ProjectCard extends StatelessWidget {
               child: Row(
                 children: <Widget>[
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(8),
                     child: SizedBox(width: 124, height: 70, child: thumb),
                   ),
                   const SizedBox(width: 12),
@@ -3399,6 +3491,12 @@ class _EditorScreenState extends State<EditorScreen> {
   String _nxInspectorTab = 'video';
   String _nxInspectorSub = 'basic';
   double? _nxSpeedDraft;
+
+  /// Portrait Nexora (+91): whether the inspector sheet
+  /// (Video / Audio / Speed / Animation) is open under the
+  /// preview. A tool panel replaces it, exactly as a panel
+  /// replaces the tools strip.
+  bool _nxPortraitInspectorOpen = false;
 
   /// Whether the trim sliders are expanded above the Edit tools dock.
   bool _trimOpen = false;
@@ -9491,6 +9589,23 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _buildPortraitScaffold() {
+    if (!widget.project.isPhoto) {
+      // VIDEO PORTRAIT (+91): the Nexora anatomy adapted to
+      // portrait — top bar, framed preview, inspector strip,
+      // media/tool sheet, timeline panel, and the family
+      // strip as the bottom navigation. Photo portrait keeps
+      // the +90 mockup layout below, untouched.
+      return Scaffold(
+        body: Container(
+          color: _nxBg,
+          child: SafeArea(
+            bottom: false,
+            child: _buildCenterSection(),
+          ),
+        ),
+        bottomNavigationBar: _buildNxFamilyBar(),
+      );
+    }
     return Scaffold(
       extendBody: true,
       body: Container(
@@ -9621,6 +9736,7 @@ class _EditorScreenState extends State<EditorScreen> {
     HapticFeedback.selectionClick();
     setState(() {
       _nxRail = id;
+      _nxPortraitInspectorOpen = false;
       _nxClosePanels();
       _tab = switch (id) {
         'audio' => 3,
@@ -10094,6 +10210,522 @@ class _EditorScreenState extends State<EditorScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+
+  // ---- Portrait Nexora (+91) -----------------------------------
+  // The landscape workstation's anatomy, recomposed for a
+  // 360dp portrait phone: the rail becomes the bottom family
+  // strip, the left panel becomes a media/tool sheet under
+  // the preview, the right inspector becomes a sheet opened
+  // from its strip, and the timeline keeps its full lane
+  // stack in a panel. Every control routes to the same real
+  // tab/panel/action the landscape rail and inspector use.
+
+  /// Portrait top bar. Width at 360dp: padding 12 + back 30
+  /// + V mark 20 + gap 6 + brand/project flex + resolution
+  /// pill ~68 + gap 6 + Export pill ~78 + gap 2 + settings
+  /// 30 = 252 fixed, leaving ~108 for the brand/project
+  /// column, which ellipsizes. Undo/redo live in the
+  /// inspector strip and the timeline transport.
+  Widget _buildNxPortraitTopBar() {
+    return Container(
+      height: 50,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: const BoxDecoration(
+        color: _nxBg,
+        border: Border(bottom: BorderSide(color: _nxLine)),
+      ),
+      child: Row(
+        children: <Widget>[
+          _nxIconBtn(
+            Icons.arrow_back_ios_new,
+            'Back to projects',
+            () => Navigator.of(context).pop(),
+            size: 16,
+            box: 30,
+          ),
+          const Text(
+            'V',
+            style: TextStyle(
+              fontSize: 21,
+              fontWeight: FontWeight.w900,
+              fontStyle: FontStyle.italic,
+              color: _nxSilver,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text(
+                  'VYDRA STUDIO',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8,
+                    color: _nxSilver,
+                  ),
+                ),
+                Text(
+                  widget.project.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    color: _nxMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          GestureDetector(
+            onTap: _nxResolutionMenu,
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: _nxPanel2,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: _nxLine),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    _nxResolutionLabel,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: _nxSilver,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  const Icon(Icons.keyboard_arrow_down,
+                      size: 14, color: _nxMuted),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() {
+                _tab = 5;
+                _nxPortraitInspectorOpen = false;
+                _nxClosePanels();
+              });
+            },
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[
+                    Color(0xFFF2F4F7),
+                    Color(0xFFC9CED6),
+                    Color(0xFF9EA7B3),
+                  ],
+                ),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.file_upload_outlined,
+                      size: 14, color: Color(0xFF15171B)),
+                  SizedBox(width: 4),
+                  Text(
+                    'Export',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF15171B),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 2),
+          _nxIconBtn(Icons.settings_outlined, 'Settings', _openSettings,
+              box: 30),
+        ],
+      ),
+    );
+  }
+
+  /// The bottom family strip: the landscape rail turned
+  /// horizontal. Ten families at 58dp = 580dp of scrollable
+  /// strip at 360dp; the selected family carries the blue
+  /// selection treatment, every label always visible.
+  Widget _buildNxFamilyBar() {
+    const List<({String id, IconData icon, String label})> items =
+        <({String id, IconData icon, String label})>[
+      (id: 'media', icon: Icons.movie_creation_outlined, label: 'Media'),
+      (id: 'audio', icon: Icons.music_note_outlined, label: 'Audio'),
+      (id: 'text', icon: Icons.text_fields, label: 'Text'),
+      (id: 'effects', icon: Icons.star_outline, label: 'Effects'),
+      (
+        id: 'transitions',
+        icon: Icons.swap_horiz,
+        label: 'Transitions'
+      ),
+      (id: 'filters', icon: Icons.filter_vintage_outlined, label: 'Filters'),
+      (id: 'adjust', icon: Icons.tune, label: 'Adjust'),
+      (id: 'stickers', icon: Icons.emoji_emotions_outlined, label: 'Stickers'),
+      (id: 'ai', icon: Icons.auto_awesome, label: 'AI Studio'),
+      (id: 'export', icon: Icons.ios_share, label: 'Export'),
+    ];
+    return Container(
+      decoration: const BoxDecoration(
+        color: _nxPanel,
+        border: Border(top: BorderSide(color: _nxLine)),
+      ),
+      padding: const EdgeInsets.fromLTRB(4, 5, 4, 7),
+      child: SizedBox(
+        height: 50,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          children: <Widget>[
+            for (final ({String id, IconData icon, String label}) item
+                in items)
+              _nxFamilyItem(item.id, item.icon, item.label),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _nxFamilyItem(String id, IconData icon, String label) {
+    final bool selected =
+        id == 'export' ? _tab == 5 : (_nxRail == id && _tab != 5);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          if (id == 'export') {
+            HapticFeedback.selectionClick();
+            setState(() {
+              _tab = 5;
+              _nxPortraitInspectorOpen = false;
+              _nxClosePanels();
+            });
+          } else {
+            _nxSelectRail(id);
+          }
+        },
+        child: Container(
+          width: 58,
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          decoration: BoxDecoration(
+            color: selected
+                ? _nxBlue.withValues(alpha: 0.16)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected
+                  ? _nxBlue.withValues(alpha: 0.55)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(icon,
+                  size: 19, color: selected ? _nxBlue : _nxMuted),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 8.5,
+                  fontWeight:
+                      selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? _nxSilver : _nxMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The inspector strip under the preview: the landscape
+  /// inspector's four tabs plus undo/redo. Width at 360dp:
+  /// padding 16 + four tabs flexing over ~284 (71 each,
+  /// "Animation" fits at 11px) + undo/redo 30+30.
+  /// Tapping a tab opens the inspector sheet; tapping the
+  /// open tab closes it back to the family sheet/strip.
+  Widget _buildNxInspectorStrip() {
+    const List<({String id, String label})> tabs =
+        <({String id, String label})>[
+      (id: 'video', label: 'Video'),
+      (id: 'audio', label: 'Audio'),
+      (id: 'speed', label: 'Speed'),
+      (id: 'animation', label: 'Animation'),
+    ];
+    return Container(
+      margin: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+      padding: const EdgeInsets.fromLTRB(8, 2, 2, 2),
+      decoration: BoxDecoration(
+        color: _nxPanel,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _nxLine),
+      ),
+      child: Row(
+        children: <Widget>[
+          for (final ({String id, String label}) t in tabs)
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() {
+                    if (_nxPortraitInspectorOpen &&
+                        _nxInspectorTab == t.id) {
+                      _nxPortraitInspectorOpen = false;
+                    } else {
+                      _nxClosePanels();
+                      _nxInspectorTab = t.id;
+                      _nxInspectorSub = 'basic';
+                      _nxPortraitInspectorOpen = true;
+                    }
+                  });
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 7),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: _nxPortraitInspectorOpen &&
+                                _nxInspectorTab == t.id
+                            ? _nxBlue
+                            : Colors.transparent,
+                        width: 2,
+                      ),
+                    ),
+                  ),
+                  child: Text(
+                    t.label,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: _nxPortraitInspectorOpen &&
+                              _nxInspectorTab == t.id
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: _nxPortraitInspectorOpen &&
+                              _nxInspectorTab == t.id
+                          ? _nxSilver
+                          : _nxMuted,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          _nxIconBtn(Icons.undo, 'Undo',
+              _undoStack.isEmpty ? null : _undo,
+              size: 17, box: 30),
+          _nxIconBtn(Icons.redo, 'Redo',
+              _redoStack.isEmpty ? null : _redo,
+              size: 17, box: 30),
+        ],
+      ),
+    );
+  }
+
+  /// The portrait media sheet: the landscape media browser
+  /// as a horizontal thumbnail strip (All / Videos / Photos
+  /// / Stock), with the Edit family's Trim / Split / Freeze
+  /// actions in its header so nothing the old Edit strip
+  /// carried becomes unreachable. Height ~112dp; tiles are
+  /// 104x64, so at 360dp three show and the rest scroll.
+  Widget _buildNxPortraitMediaPanel() {
+    const List<({String id, String label})> tabs =
+        <({String id, String label})>[
+      (id: 'all', label: 'All'),
+      (id: 'videos', label: 'Videos'),
+      (id: 'photos', label: 'Photos'),
+      (id: 'stock', label: 'Stock'),
+    ];
+    final List<Widget> tiles = <Widget>[];
+    if (_nxMediaTab != 'stock') {
+      tiles.add(_nxMediaImportTile());
+      if (_nxMediaTab == 'all' || _nxMediaTab == 'videos') {
+        for (int i = 0; i < _clips.length; i++) {
+          tiles.add(_nxClipMediaTile(i));
+        }
+        for (int t = 0; t < _vTracks.length; t++) {
+          for (int i = 0; i < _vTracks[t].length; i++) {
+            tiles.add(_nxOverlayMediaTile(t, i));
+          }
+        }
+      }
+      if (_nxMediaTab == 'all' || _nxMediaTab == 'photos') {
+        for (final ImageOverlay o in _imageOverlays) {
+          tiles.add(_nxImageMediaTile(o));
+        }
+      }
+    }
+    return Container(
+      margin: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+      padding: const EdgeInsets.fromLTRB(10, 6, 6, 8),
+      decoration: BoxDecoration(
+        color: _nxPanel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _nxLine),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Text(
+                'Media',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: _nxSilver,
+                ),
+              ),
+              const SizedBox(width: 10),
+              for (final ({String id, String label}) t in tabs)
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _nxMediaTab = t.id),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: _nxMediaTab == t.id
+                              ? _nxBlue
+                              : Colors.transparent,
+                          width: 2,
+                        ),
+                      ),
+                    ),
+                    child: Text(
+                      t.label,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: _nxMediaTab == t.id
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color:
+                            _nxMediaTab == t.id ? _nxSilver : _nxMuted,
+                      ),
+                    ),
+                  ),
+                ),
+              const Spacer(),
+              _nxIconBtn(
+                Icons.content_cut,
+                'Trim clip',
+                _canTrim
+                    ? () {
+                        setState(() => _tab = 0);
+                        if (!_trimOpen) _toggleTrim();
+                      }
+                    : null,
+                size: 16,
+                box: 30,
+              ),
+              _nxIconBtn(
+                Icons.call_split,
+                'Split at playhead',
+                _clips.isEmpty ? null : _splitAtPlayhead,
+                size: 16,
+                box: 30,
+              ),
+              _nxIconBtn(
+                Icons.photo_camera_outlined,
+                'Freeze Frame',
+                _canTrim ? _freezeFrame : null,
+                size: 16,
+                box: 30,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (_nxMediaTab == 'stock')
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 10),
+              child: Text(
+                'Stock library coming soon — import from your '
+                'gallery instead.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: _nxMuted),
+              ),
+            )
+          else
+            SizedBox(
+              height: 64,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: <Widget>[
+                  for (final Widget tile in tiles)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: SizedBox(width: 104, height: 64, child: tile),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// The empty-timeline panel: the timeline's place is held
+  /// honestly until media lands.
+  Widget _buildNxEmptyTimeline() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: _nxPanel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _nxLine),
+      ),
+      child: Row(
+        children: <Widget>[
+          const Icon(Icons.movie_outlined, size: 17, color: _nxMuted),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              'No video yet — import a clip to start the timeline',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: _nxMuted),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: _importing ? null : _onImportTileTap,
+            icon: const Icon(Icons.add, size: 16),
+            label: const Text('Import'),
+            style: TextButton.styleFrom(foregroundColor: _nxSilver),
+          ),
+        ],
       ),
     );
   }
@@ -10824,7 +11456,7 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  Widget _buildNxInspector() {
+  Widget _buildNxInspector({bool embedded = false}) {
     const List<({String id, String label})> tabs =
         <({String id, String label})>[
       (id: 'video', label: 'Video'),
@@ -10936,12 +11568,18 @@ class _EditorScreenState extends State<EditorScreen> {
               ],
             ),
           ),
-          Expanded(
-            child: SingleChildScrollView(
+          if (embedded)
+            Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
               child: _buildNxInspectorBody(),
+            )
+          else
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                child: _buildNxInspectorBody(),
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -12432,12 +13070,22 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _buildCenterSection() {
+    final bool nxPortrait = !widget.project.isPhoto;
     if (_tab == 5) {
       return Column(
         key: ValueKey<String>('tab-$_tab'),
         children: <Widget>[
-          _buildEditorHeader(),
-          _buildPreview(fullBleed: true),
+          if (nxPortrait)
+            _buildNxPortraitTopBar()
+          else
+            _buildEditorHeader(),
+          if (nxPortrait)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+              child: _buildPreview(nexora: true),
+            )
+          else
+            _buildPreview(fullBleed: true),
           _buildStageInfoRow(),
           Expanded(child: _buildExportStage()),
         ],
@@ -12471,14 +13119,18 @@ class _EditorScreenState extends State<EditorScreen> {
     final double bodyH = screenH - MediaQuery.paddingOf(context).top;
     final bool mini = screenH < 690;
     final bool slim = screenH < 790;
-    final bool dockWanted = _tab == 0 &&
+    final bool dockWanted = !nxPortrait &&
+        _tab == 0 &&
         _showTimeline &&
         !_previewingExport &&
         !_panelOpenCheap;
     return Column(
       key: ValueKey<String>('tab-$_tab'),
       children: <Widget>[
-        _buildEditorHeader(),
+        if (nxPortrait)
+          _buildNxPortraitTopBar()
+        else
+          _buildEditorHeader(),
         Expanded(
           child: LayoutBuilder(
             builder:
@@ -12499,7 +13151,10 @@ class _EditorScreenState extends State<EditorScreen> {
               // replaces it, Export-pattern), on every tab
               // but Export. On Edit it is paid for out of
               // the same measured budget as the quick dock.
-              final bool tabDockWanted = active == null && _tab != 5;
+              final bool tabDockWanted = active == null &&
+                  _tab != 5 &&
+                  !(nxPortrait && _nxPortraitInspectorOpen) &&
+                  !(nxPortrait && _nxRail == 'media');
               final double tabDockH = tabDockWanted ? 62 : 0;
               double dockHeight = 0;
               bool dockCards = false;
@@ -12521,13 +13176,46 @@ class _EditorScreenState extends State<EditorScreen> {
                 children: <Widget>[
                   Expanded(
                     flex: panelExpanded ? 1 : 11,
-                    child: _buildPreview(fill: true, fullBleed: true),
+                    child: nxPortrait
+                        ? Padding(
+                            padding:
+                                const EdgeInsets.fromLTRB(8, 8, 8, 0),
+                            child:
+                                _buildPreview(fill: true, nexora: true),
+                          )
+                        : _buildPreview(fill: true, fullBleed: true),
                   ),
                   _buildStageInfoRow(),
+                  if (nxPortrait) _buildNxInspectorStrip(),
                   if (active != null)
-                    _panelSlot(active.id, active.panel, panelExpanded),
+                    _panelSlot(active.id, active.panel, panelExpanded)
+                  else if (nxPortrait && _nxPortraitInspectorOpen)
+                    _panelSlot(
+                      'inspector',
+                      _buildNxInspector(embedded: true),
+                      panelExpanded,
+                    )
+                  else if (nxPortrait && _nxRail == 'media')
+                    _buildNxPortraitMediaPanel(),
                   if (_showTimeline)
-                    _buildTimeline(slim: slim, mini: mini),
+                    if (nxPortrait)
+                      Container(
+                        margin: const EdgeInsets.fromLTRB(8, 6, 8, 4),
+                        decoration: BoxDecoration(
+                          color: _nxPanel,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: _nxLine),
+                        ),
+                        child: _buildTimeline(
+                          slim: slim,
+                          mini: mini,
+                          portraitNexora: true,
+                        ),
+                      )
+                    else
+                      _buildTimeline(slim: slim, mini: mini)
+                  else if (nxPortrait)
+                    _buildNxEmptyTimeline(),
                   if (tabDockWanted) _buildToolsStrip(),
                   if (dockWanted && active == null)
                     // The dock's hard bound: exactly the
@@ -12613,7 +13301,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   Icons.workspace_premium_outlined,
                   size: 22,
                   // Vydra Pass violet — its signature colour.
-                  color: VydraColors.passAccent,
+                  color: VydraColors.silver,
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -15168,22 +15856,30 @@ class _EditorScreenState extends State<EditorScreen> {
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
-        // The Studio treatment (Phase 2, Photo Editor): the
-        // floating-glass sheen instead of the opaque surface
-        // sheen, and a serif section header below. Opt-in so
-        // the AI Studio cards keep their Phase 1 dress.
-        gradient:
-            studio ? VydraColors.glassSheen : VydraColors.surfaceSheen,
-        borderRadius: BorderRadius.circular(VydraRadii.card),
-        border: Border.all(color: VydraColors.border),
+        // +91: flat Nexora panel in both dressings; the
+        // studio variant keeps its larger header below.
+        color: _nxPanel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _nxLine),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
             children: <Widget>[
-              Icon(icon, size: 16, color: VydraColors.silver),
-              const SizedBox(width: 8),
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: VydraColors.selectionSoft,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: VydraColors.selection.withValues(alpha: 0.55),
+                  ),
+                ),
+                child: Icon(icon, size: 16, color: VydraColors.selection),
+              ),
+              const SizedBox(width: 10),
               Flexible(
                 child: Text(
                   title,
@@ -15314,8 +16010,9 @@ class _EditorScreenState extends State<EditorScreen> {
           color: VydraColors.surface,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-              color:
-                  selected ? VydraColors.silver : VydraColors.border),
+              color: selected
+                  ? VydraColors.selection
+                  : VydraColors.border),
         ),
         padding:
             const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
@@ -15342,7 +16039,7 @@ class _EditorScreenState extends State<EditorScreen> {
             if (selected) ...<Widget>[
               const SizedBox(width: 8),
               const Icon(Icons.check_circle,
-                  size: 16, color: VydraColors.silver),
+                  size: 16, color: VydraColors.selection),
             ],
           ],
         ),
@@ -15361,8 +16058,9 @@ class _EditorScreenState extends State<EditorScreen> {
           color: VydraColors.surface,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-              color:
-                  selected ? VydraColors.silver : VydraColors.border),
+              color: selected
+                  ? VydraColors.selection
+                  : VydraColors.border),
         ),
         padding:
             const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -15390,7 +16088,7 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
             if (selected)
               const Icon(Icons.check_circle,
-                  size: 16, color: VydraColors.silver),
+                  size: 16, color: VydraColors.selection),
           ],
         ),
       ),
@@ -15834,8 +16532,8 @@ class _EditorScreenState extends State<EditorScreen> {
             BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
         decoration: BoxDecoration(
           color: entry.fromUser
-              ? VydraColors.accentSoft
-              : VydraColors.surface,
+              ? VydraColors.selectionSoft
+              : _nxPanel2,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: VydraColors.border),
         ),
@@ -15876,7 +16574,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
-        color: VydraColors.surface,
+        color: _nxPanel2,
         borderRadius: BorderRadius.circular(10),
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
@@ -15885,13 +16583,21 @@ class _EditorScreenState extends State<EditorScreen> {
           child: Container(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: VydraColors.border),
+              border: Border.all(color: _nxLine),
             ),
             padding:
                 const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
             child: Row(
               children: <Widget>[
-                Icon(icon, size: 19, color: VydraColors.silver),
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: VydraColors.selectionSoft,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Icon(icon, size: 18, color: VydraColors.selection),
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -26133,7 +26839,6 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Whether the timeline bar shows: Edit tab, a video project
   /// with an imported clip whose player is initialized.
   bool get _showTimeline =>
-      _tab == 0 &&
       !widget.project.isPhoto &&
       _videoReady &&
       !_videoMissing &&
@@ -26975,7 +27680,7 @@ class _EditorScreenState extends State<EditorScreen> {
       tooltip: tooltip,
       onPressed: onPressed,
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 30, minHeight: 34),
+      constraints: const BoxConstraints(minWidth: 24, minHeight: 34),
       visualDensity: VisualDensity.compact,
     );
   }
@@ -27060,10 +27765,9 @@ class _EditorScreenState extends State<EditorScreen> {
         return Container(
       padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
       decoration: BoxDecoration(
-        gradient: VydraColors.glassSheen,
-        color: VydraColors.glassSurface,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: VydraColors.border),
+        color: _nxPanel2.withValues(alpha: 0.97),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _nxLine),
         boxShadow: const <BoxShadow>[
           BoxShadow(
             color: Color(0x66000000),
@@ -27118,6 +27822,8 @@ class _EditorScreenState extends State<EditorScreen> {
                   );
                 },
               ),
+              _barAction(Icons.copy_outlined, 'Duplicate',
+                  _nxDuplicateSelection),
               _DeleteIconButton(onPressed: _silenceSelectedAudioSeg),
             ] else if (overlayClip != null) ...<Widget>[
               if (!overlay!.video)
@@ -27142,6 +27848,8 @@ class _EditorScreenState extends State<EditorScreen> {
                   overlayClip.startOffsetMs + overlayClip.durationMs,
                 ),
               ),
+              _barAction(Icons.copy_outlined, 'Duplicate',
+                  _nxDuplicateSelection),
               _DeleteIconButton(onPressed: _deleteSelectedOverlay),
             ] else if (selText != null) ...<Widget>[
               _barAction(Icons.edit, 'Edit text', _toggleTextPanel),
@@ -27155,6 +27863,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 'Zoom to selection',
                 () => _zoomToSelection(selText!.startMs, selText!.endMs),
               ),
+              _barAction(Icons.copy_outlined, 'Duplicate',
+                  _nxDuplicateSelection),
               _DeleteIconButton(onPressed: _deleteSelectedText),
             ] else if (clip != null) ...<Widget>[
               _barAction(Icons.content_cut, 'Split at playhead',
@@ -27181,6 +27891,8 @@ class _EditorScreenState extends State<EditorScreen> {
                   _clipStartOffset(selected) + clip.editDurationMs,
                 ),
               ),
+              _barAction(Icons.copy_outlined, 'Duplicate',
+                  _nxDuplicateSelection),
               _DeleteIconButton(onPressed: _deleteSelectedClip),
             ],
             if (_hasCuts)
@@ -28012,6 +28724,7 @@ class _EditorScreenState extends State<EditorScreen> {
     bool slim = false,
     bool mini = false,
     bool nexora = false,
+    bool portraitNexora = false,
   }) {
     final VideoPlayerController controller = _controller!;
     final int totalMs =
@@ -28020,7 +28733,7 @@ class _EditorScreenState extends State<EditorScreen> {
         !_previewingExport ? _validSelectedClip : null;
     final ({bool video, int track, int index})? selectedOverlay =
         !_previewingExport ? _selectedOverlay : null;
-    final double headerWidth = nexora ? 44 : 30;
+    final double headerWidth = (nexora || portraitNexora) ? 44 : 30;
     const double headerGap = 6;
     // Lane heights by budget tier (layout rescue): the rack
     // slims on short screens, and a scale guard caps the
@@ -28068,7 +28781,7 @@ class _EditorScreenState extends State<EditorScreen> {
             _partsMode);
 
     return Padding(
-      padding: nexora
+      padding: (nexora || portraitNexora)
           ? const EdgeInsets.fromLTRB(8, 4, 8, 4)
           : EdgeInsets.fromLTRB(16, mini ? 5 : 7, 16, 5),
       child: Column(
@@ -28821,20 +29534,19 @@ class _EditorScreenState extends State<EditorScreen> {
     VoidCallback? onTap,
     VoidCallback? onLongPress,
   }) {
-    // Type tints: video lane chips wear a plum wash, audio
-    // lane chips a deep green one (the mockup's audio
-    // colours), the Text lane violet — the same colours as
-    // their lanes' contents.
+    // Type tints in the silver language (+91): video lanes
+    // on raised silver-grey, audio lanes on the blue
+    // selection wash, the Text lane on flat surface.
     final bool isVideoLane = label.startsWith('V');
     final Widget chip = Container(
       width: width,
       height: height,
       decoration: BoxDecoration(
         color: isVideoLane
-            ? const Color(0xFF2C2136)
+            ? VydraColors.surfaceRaised
             : (label.startsWith('A')
-                ? const Color(0xFF16261D)
-                : const Color(0xFF231A33)),
+                ? VydraColors.selectionSoft
+                : VydraColors.surface),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: VydraColors.border),
       ),
@@ -29603,7 +30315,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return Container(
       height: height,
       decoration: BoxDecoration(
-        color: const Color(0xFF101D16),
+        color: const Color(0xFF141A21),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: VydraColors.border),
       ),
@@ -29882,7 +30594,7 @@ class _EditorScreenState extends State<EditorScreen> {
                             // waveforms inside, like A1's).
                             color: muted
                                 ? (video
-                                    ? const Color(0xFF241B2C)
+                                    ? const Color(0xFF262A31)
                                     : const Color(0xFF1D2025))
                                 : (video
                                     ? const Color(0xFF262A31)
@@ -29890,7 +30602,7 @@ class _EditorScreenState extends State<EditorScreen> {
                             borderRadius: BorderRadius.circular(4),
                             border: Border.all(
                               color: selectedIndex == i
-                                  ? VydraColors.silver
+                                  ? VydraColors.selection
                                   : VydraColors.border,
                               width: selectedIndex == i ? 1.5 : 1,
                             ),
@@ -30016,6 +30728,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// no permanent second bar any more: the slim tab bar is
   /// the editor's only bottom bar.
   Widget _buildToolsStrip() {
+    final bool nxPortrait = !widget.project.isPhoto;
     // Floating glass (reference look): the strip is a rounded bar
     // with side margins over a frosted blur, floating in the same
     // bottom area it used to fill — the page background shows
@@ -30031,6 +30744,34 @@ class _EditorScreenState extends State<EditorScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
+          if (nxPortrait)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+              child: Row(
+                children: <Widget>[
+                  Text(
+                    _nxFamilyTitle,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: _nxSilver,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _activeTabs[_tab].tagline,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        color: _nxMuted,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Container(
                 decoration: const BoxDecoration(
                   color: VydraColors.surface,
@@ -40679,6 +41420,7 @@ String _sheetTitleForPanel(String id) {
     'photo-canvas': 'Canvas',
     'photo-double': 'Double Exposure',
     'photo-pen': 'Pen',
+    'inspector': 'Inspector',
   };
   final String? known = titles[id];
   if (known != null) return known;

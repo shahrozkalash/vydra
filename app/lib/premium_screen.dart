@@ -193,30 +193,50 @@ class _PremiumBodyState extends State<PremiumBody> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  for (final String item in kPassUnlocks)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                  // Unlocks as a two-column checklist. Width
+                  // at 360dp: card inner 360-32-32=296; two
+                  // columns + 10dp gap = 143dp each, text
+                  // wraps inside its column.
+                  LayoutBuilder(
+                    builder:
+                        (BuildContext context, BoxConstraints c) {
+                      final double colW = (c.maxWidth - 10) / 2;
+                      return Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
                         children: <Widget>[
-                          const Icon(
-                            Icons.check_circle_outline,
-                            size: 16,
-                            color: VydraColors.passAccent,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              item,
-                              style: const TextStyle(
-                                color: VydraColors.textSecondary,
-                                fontSize: 13,
+                          for (final String item in kPassUnlocks)
+                            SizedBox(
+                              width: colW,
+                              child: Row(
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  const Icon(
+                                    Icons.check_circle_outline,
+                                    size: 15,
+                                    color: VydraColors.selection,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      item,
+                                      style: const TextStyle(
+                                        color:
+                                            VydraColors.textSecondary,
+                                        fontSize: 12,
+                                        height: 1.3,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ),
                         ],
-                      ),
-                    ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 10),
                   const Text(
                     'Manual editing is the free core during your '
                     'trial — every tool above is open right now '
@@ -231,6 +251,17 @@ class _PremiumBodyState extends State<PremiumBody> {
             ),
         ];
         final List<Widget> rightSections = <Widget>[
+          const Padding(
+            padding: EdgeInsets.only(bottom: 10),
+            child: Text(
+              'Plans',
+              style: TextStyle(
+                color: VydraColors.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
           for (final PassPlanOption plan in kPassPlans) ...<Widget>[
               _glassCard(
                 child: Row(
@@ -239,6 +270,24 @@ class _PremiumBodyState extends State<PremiumBody> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: VydraColors.selectionSoft,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              plan.period.toUpperCase(),
+                              style: const TextStyle(
+                                color: VydraColors.selection,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 5),
                           Text(
                             plan.name,
                             style: const TextStyle(
@@ -249,7 +298,7 @@ class _PremiumBodyState extends State<PremiumBody> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '${plan.period} · ${plan.blurb}',
+                            plan.blurb,
                             style: const TextStyle(
                               color: VydraColors.textSecondary,
                               fontSize: 12,
@@ -402,13 +451,20 @@ class _PassHeader extends StatelessWidget {
     return _glassCard(
       child: Row(
         children: <Widget>[
-          ShaderMask(
-            shaderCallback: (Rect bounds) =>
-                VydraColors.passGradient.createShader(bounds),
+          Container(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              color: VydraColors.selectionSoft,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: VydraColors.selection.withValues(alpha: 0.55),
+              ),
+            ),
             child: const Icon(
               Icons.workspace_premium,
-              size: 40,
-              color: Colors.white,
+              size: 28,
+              color: VydraColors.selection,
             ),
           ),
           const SizedBox(width: 14),
@@ -458,7 +514,7 @@ class _GoldPillButton extends StatelessWidget {
     const BorderRadius pillRadius = BorderRadius.all(Radius.circular(999));
     return DecoratedBox(
       decoration: const BoxDecoration(
-        gradient: VydraColors.passGradient,
+        gradient: VydraColors.silverGradient,
         borderRadius: pillRadius,
       ),
       child: Opacity(
@@ -484,12 +540,12 @@ class _GoldPillButton extends StatelessWidget {
 }
 
 Widget _glassCard({required Widget child}) {
+  // +91: flat Nexora panel (name kept for call sites).
   return Container(
     padding: const EdgeInsets.all(16),
     decoration: BoxDecoration(
-      gradient: VydraColors.glassSheen,
-      color: VydraColors.glassSurface,
-      borderRadius: VydraRadii.cardRadius,
+      color: VydraColors.surface,
+      borderRadius: BorderRadius.circular(12),
       border: Border.all(color: VydraColors.border),
     ),
     child: child,
@@ -530,7 +586,7 @@ class BlockedScreen extends StatelessWidget {
                   Icon(
                     Icons.shield_outlined,
                     size: 48,
-                    color: VydraColors.passAccent,
+                    color: VydraColors.silver,
                   ),
                   SizedBox(height: 16),
                   Text(

@@ -42,6 +42,10 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   String? _selectedTrackId;
   String? _selectedClipId;
 
+  /// DAW inspector tab (+91): 'clip' | 'mixer' | 'effects'
+  /// | 'master'. Presentation state only.
+  String _dawTab = 'clip';
+
   final ImagePicker _picker = ImagePicker();
   bool _importing = false;
   String? _note;
@@ -588,6 +592,12 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     }
   }
 
+  Future<void> _stopTransport() async {
+    await _controller?.pause();
+    _seekTo(0);
+    if (mounted) setState(() => _playing = false);
+  }
+
   void _seekTo(int ms) {
     final int total = _doc.totalMs;
     final int clamped = ms.clamp(0, math.max(0, total));
@@ -611,69 +621,50 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   @override
   Widget build(BuildContext context) {
     final int totalMs = _doc.totalMs;
-    const BoxDecoration pageGradient = BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: <Color>[Color(0xFF07090D), VydraColors.background],
-      ),
-    );
-    // LANDSCAPE (whole-app pro language, Sheroz 2026-12-07):
-    // the Audio Editor panes like the video editor — a
-    // CONTROLS column on the left (transport, import/export
-    // rows, and the selected clip's panel, in one scrolling
-    // column, no 330px cap) and the track LANES as the
-    // workspace on the right at full height. The header and
-    // name row span the top, as in portrait. Portrait keeps
-    // its stacked column exactly as it was.
+    // DAW recomposition (+91, Sheroz's reference): transport
+    // bar, tool strip, ruler + track lanes, and a bottom
+    // inspector (Clip / Mixer / Effects / Master). Only real
+    // engine functions are dressed: there is no BPM, time
+    // signature, recording, master gain or meter in the
+    // engine, so none is shown. Landscape panes the lanes
+    // beside the inspector; portrait stacks them.
+    final Widget note = _note == null
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text(
+              _note!,
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+          );
     if (MediaQuery.orientationOf(context) == Orientation.landscape) {
-      final double controlsWidth =
-          (MediaQuery.sizeOf(context).width * 0.42)
-              .clamp(320.0, 380.0);
+      final double inspectorWidth =
+          (MediaQuery.sizeOf(context).width * 0.42).clamp(320.0, 380.0);
       return Scaffold(
         body: Container(
-          decoration: pageGradient,
+          color: VydraColors.background,
           child: SafeArea(
             child: Column(
               children: <Widget>[
                 _buildHeader(),
-                _buildNameRow(),
+                _buildTransport(totalMs),
+                _buildDawToolbar(),
                 Expanded(
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      SizedBox(
-                        width: controlsWidth,
-                        child: SingleChildScrollView(
-                          child: Column(
-                            crossAxisAlignment:
-                                CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              _buildTransport(totalMs),
-                              _buildImportRow(),
-                              _buildExportRow(),
-                              if (_selectedClip() != null)
-                                _buildClipPanel(),
-                              if (_note != null)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                      16, 4, 16, 8),
-                                  child: Text(
-                                    _note!,
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      color: VydraColors.textTertiary,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
                       Expanded(child: _buildLanes()),
+                      SizedBox(
+                        width: inspectorWidth,
+                        child: _buildDawInspector(),
+                      ),
                     ],
                   ),
                 ),
+                note,
               ],
             ),
           ),
@@ -682,34 +673,19 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     }
     return Scaffold(
       body: Container(
-        decoration: pageGradient,
+        color: VydraColors.background,
         child: SafeArea(
           child: Column(
             children: <Widget>[
               _buildHeader(),
-              _buildNameRow(),
               _buildTransport(totalMs),
-              _buildImportRow(),
-              _buildExportRow(),
+              _buildDawToolbar(),
               Expanded(child: _buildLanes()),
-              if (_selectedClip() != null)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 330),
-                  child: SingleChildScrollView(
-                    child: _buildClipPanel(),
-                  ),
-                ),
-              if (_note != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                  child: Text(
-                    _note!,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: VydraColors.textTertiary,
-                    ),
-                  ),
-                ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 330),
+                child: _buildDawInspector(),
+              ),
+              note,
             ],
           ),
         ),
@@ -717,17 +693,16 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     );
   }
 
-  /// The Studio header (Phase 2 restyle, mirroring the video
-  /// editor's Phase 1 header): back chevron + the studio's
-  /// name in small caps at the left, the serif VYDRA STUDIO
-  /// wordmark centred, undo/redo at the right. The project
-  /// name rides the centred caps row under the header,
-  /// exactly as the video editor's stage name row carries
-  /// it. Fixed-width chrome at both ends and an ellipsised
-  /// Expanded wordmark keep the row overflow-proof.
+  /// DAW title bar (+91): back, italic V, AUDIO STUDIO +
+  /// project name, undo/redo, and a silver Export pill that
+  /// opens the Master inspector (the real mixdown controls).
+  /// Width at 360dp: padding 12 + back 34 + V 20 + gaps 16
+  /// + undo/redo 68 + Export ~76 = 226 fixed; the title
+  /// column flexes in the remaining ~134dp and ellipsizes.
   Widget _buildHeader() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(2, 8, 6, 0),
+    return Container(
+      color: VydraColors.surface,
+      padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
       child: Row(
         children: <Widget>[
           IconButton(
@@ -743,16 +718,41 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             constraints:
                 const BoxConstraints(minWidth: 34, minHeight: 34),
           ),
-          const Expanded(
-            child: Text(
-              'Audio Studio',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: VydraColors.textPrimary,
-              ),
+          const Text(
+            'V',
+            style: TextStyle(
+              fontSize: 20,
+              fontStyle: FontStyle.italic,
+              fontWeight: FontWeight.w800,
+              color: VydraColors.silver,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text(
+                  'AUDIO STUDIO',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.2,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                Text(
+                  widget.project.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ],
             ),
           ),
           IconButton(
@@ -777,44 +777,58 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             constraints:
                 const BoxConstraints(minWidth: 34, minHeight: 34),
           ),
+          const SizedBox(width: 4),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: VydraColors.silver,
+              foregroundColor: VydraColors.background,
+              minimumSize: const Size(0, 34),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+            onPressed: () => setState(() => _dawTab = 'master'),
+            child: const Text(
+              'Export',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ),
         ],
       ),
     );
   }
 
-  /// The project name row under the header — the video
-  /// editor's stage name row language: centred, uppercase,
-  /// letter-spaced caps, ellipsised at any width.
-  Widget _buildNameRow() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
-      child: Text(
-        widget.project.name.toUpperCase(),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        textAlign: TextAlign.center,
-        style: const TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 1.8,
-          color: VydraColors.textSecondary,
-        ),
-      ),
-    );
-  }
-
   Widget _buildTransport(int totalMs) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+    // DAW transport bar. Width at 360dp: padding 24 + stop
+    // 36 + play 44 + loop chip ~76 + gaps 28 = 208 fixed;
+    // the time/status column flexes in the remaining ~152dp
+    // and ellipsizes. No BPM/time-signature readout: the
+    // engine has no tempo grid to show.
+    final bool loopOn = _doc.loopStartMs != null;
+    return Container(
+      color: VydraColors.surface,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Row(
         children: <Widget>[
+          IconButton(
+            icon: const Icon(Icons.stop, size: 20),
+            color: VydraColors.textPrimary,
+            tooltip: 'Stop and return to start',
+            onPressed: _stopTransport,
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints:
+                const BoxConstraints(minWidth: 36, minHeight: 36),
+          ),
+          const SizedBox(width: 4),
           GestureDetector(
             onTap: _togglePlay,
             child: Container(
               width: 44,
               height: 44,
               decoration: const BoxDecoration(
-                gradient: VydraColors.silverGradient,
+                color: VydraColors.silver,
                 shape: BoxShape.circle,
               ),
               child: Icon(
@@ -823,13 +837,36 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 12),
-          Text(
-            '${_fmtMs(_positionMs)} / ${_fmtMs(totalMs)}',
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: VydraColors.textPrimary,
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '${_fmtMs(_positionMs)} / ${_fmtMs(totalMs)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+                Text(
+                  _mixBusy
+                      ? 'Mixing preview…'
+                      : (_mixError ??
+                          'Preview re-renders after edits'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: _mixError != null
+                        ? VydraColors.error
+                        : VydraColors.textTertiary,
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(width: 8),
@@ -837,17 +874,17 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             onTap: _toggleLoopForSelection,
             child: Container(
               padding: const EdgeInsets.symmetric(
-                horizontal: 9,
-                vertical: 5,
+                horizontal: 10,
+                vertical: 7,
               ),
               decoration: BoxDecoration(
-                color: _doc.loopStartMs != null
-                    ? VydraColors.accentSoft
-                    : VydraColors.surfaceFrosted,
-                borderRadius: BorderRadius.circular(12),
+                color: loopOn
+                    ? VydraColors.selectionSoft
+                    : VydraColors.surfaceRaised,
+                borderRadius: BorderRadius.circular(999),
                 border: Border.all(
-                  color: _doc.loopStartMs != null
-                      ? VydraColors.silver
+                  color: loopOn
+                      ? VydraColors.selection
                       : VydraColors.border,
                 ),
               ),
@@ -856,19 +893,19 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                 children: <Widget>[
                   Icon(
                     Icons.repeat,
-                    size: 13,
-                    color: _doc.loopStartMs != null
-                        ? VydraColors.silver
+                    size: 14,
+                    color: loopOn
+                        ? VydraColors.selection
                         : VydraColors.textSecondary,
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 5),
                   Text(
-                    _doc.loopStartMs != null ? 'Loop on' : 'Loop',
+                    loopOn ? 'Loop on' : 'Loop',
                     style: TextStyle(
                       fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: _doc.loopStartMs != null
-                          ? VydraColors.silver
+                      fontWeight: FontWeight.w700,
+                      color: loopOn
+                          ? VydraColors.selection
                           : VydraColors.textSecondary,
                     ),
                   ),
@@ -876,83 +913,389 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 12),
-          if (_mixBusy)
-            const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                SizedBox(
-                  width: 13,
-                  height: 13,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-                SizedBox(width: 6),
-                Text(
-                  'Mixing preview…',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: VydraColors.textSecondary,
-                  ),
-                ),
-              ],
-            )
-          else if (_mixError != null)
-            Expanded(
-              child: Text(
-                _mixError!,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: VydraColors.error,
-                ),
-              ),
-            )
-          else
-            const Expanded(
-              child: Text(
-                'Preview is a live mix of your tracks — it '
-                're-renders after edits.',
-                maxLines: 2,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: VydraColors.textTertiary,
-                ),
-              ),
-            ),
         ],
       ),
     );
   }
 
-  Widget _buildImportRow() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-      child: Row(
+  /// DAW tool strip: the real session actions, horizontally
+  /// scrollable. Five 104dp buttons + gaps = 552dp of strip;
+  /// at 360dp about three show and the rest scroll.
+  Widget _buildDawToolbar() {
+    final bool hasClip = _selectedClip() != null;
+    Widget tool(IconData icon, String label, VoidCallback? onTap) {
+      return SizedBox(
+        width: 104,
+        child: _StudioButton(icon: icon, label: label, onTap: onTap),
+      );
+    }
+
+    return Container(
+      color: VydraColors.background,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: <Widget>[
+            tool(Icons.add, 'Add track', _addTrack),
+            const SizedBox(width: 8),
+            tool(Icons.audiotrack, 'Import audio',
+                _importing ? null : _importAudio),
+            const SizedBox(width: 8),
+            tool(Icons.movie_outlined, 'From video',
+                _importing ? null : _importFromVideo),
+            const SizedBox(width: 8),
+            tool(Icons.call_split, 'Split clip',
+                hasClip ? _splitSelectedAtPlayhead : null),
+            const SizedBox(width: 8),
+            tool(Icons.repeat, 'Loop clip', _toggleLoopForSelection),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Bottom/right DAW inspector. Four equal tabs (90dp each
+  /// at 360dp); the body scrolls so no control is clipped.
+  Widget _buildDawInspector() {
+    final ({AudioTrackItem track, AudioClipItem clip})? sel =
+        _selectedClip();
+    Widget tab(String id, String label, IconData icon) {
+      final bool active = _dawTab == id;
+      return Expanded(
+        child: GestureDetector(
+          onTap: () => setState(() => _dawTab = id),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            decoration: BoxDecoration(
+              color: active
+                  ? VydraColors.selectionSoft
+                  : Colors.transparent,
+              border: Border(
+                bottom: BorderSide(
+                  color: active
+                      ? VydraColors.selection
+                      : Colors.transparent,
+                  width: 2,
+                ),
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  icon,
+                  size: 17,
+                  color: active
+                      ? VydraColors.selection
+                      : VydraColors.textSecondary,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: active
+                        ? VydraColors.textPrimary
+                        : VydraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget empty(String text) {
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(
+          text,
+          style: const TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+      );
+    }
+
+    final Widget body = switch (_dawTab) {
+      'mixer' => _buildMixer(),
+      'effects' => sel == null
+          ? empty('Select a clip to edit its effects.')
+          : Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+              child: _buildFxSection(sel.track, sel.clip),
+            ),
+      'master' => _buildMaster(),
+      _ => sel == null
+          ? empty('Select a clip to trim, fade, split or move it.')
+          : _buildClipPanel(),
+    };
+    return Container(
+      decoration: const BoxDecoration(
+        color: VydraColors.surface,
+        border: Border(top: BorderSide(color: VydraColors.border)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Expanded(
-            child: _StudioButton(
-              icon: Icons.audiotrack,
-              label: 'Import audio',
-              onTap: _importing ? null : _importAudio,
+          Row(
+            children: <Widget>[
+              tab('clip', 'Clip', Icons.content_cut),
+              tab('mixer', 'Mixer', Icons.tune),
+              tab('effects', 'Effects', Icons.auto_fix_high),
+              tab('master', 'Master', Icons.ios_share),
+            ],
+          ),
+          Flexible(child: SingleChildScrollView(child: body)),
+        ],
+      ),
+    );
+  }
+
+  /// Mixer channel strips, one per real track. Each strip is
+  /// 96dp wide and the row scrolls horizontally (three full
+  /// strips + a peek at 360dp). The vertical fader is the
+  /// same Slider and callback triple as the track header, so
+  /// undo/persist behaviour is unchanged.
+  Widget _buildMixer() {
+    if (_doc.tracks.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(16),
+        child: Text(
+          'No tracks yet — add a track to mix.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+      );
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          for (final AudioTrackItem track in _doc.tracks) ...<Widget>[
+            Container(
+              width: 96,
+              padding: const EdgeInsets.fromLTRB(8, 10, 8, 10),
+              decoration: BoxDecoration(
+                color: VydraColors.surfaceRaised,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: track.id == _selectedTrackId
+                      ? VydraColors.selection
+                      : VydraColors.border,
+                ),
+              ),
+              child: Column(
+                children: <Widget>[
+                  GestureDetector(
+                    onTap: () =>
+                        setState(() => _selectedTrackId = track.id),
+                    child: Text(
+                      track.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: VydraColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      _TrackToggleChip(
+                        label: 'M',
+                        active: track.muted,
+                        onTap: () {
+                          _pushHistory();
+                          _updateTrack(
+                              track.copyWith(muted: !track.muted));
+                          _persist();
+                        },
+                      ),
+                      const SizedBox(width: 6),
+                      _TrackToggleChip(
+                        label: 'S',
+                        active: track.solo,
+                        onTap: () {
+                          _pushHistory();
+                          _updateTrack(
+                              track.copyWith(solo: !track.solo));
+                          _persist();
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 132,
+                    child: RotatedBox(
+                      quarterTurns: 3,
+                      child: SizedBox(
+                        width: 132,
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            activeTrackColor: VydraColors.selection,
+                            thumbColor: VydraColors.silver,
+                            inactiveTrackColor: VydraColors.border,
+                          ),
+                          child: Slider(
+                            value: track.volume.clamp(0, 2).toDouble(),
+                            min: 0,
+                            max: 2,
+                            onChangeStart: (_) => _pushHistory(),
+                            onChanged: (double v) {
+                              setState(() {
+                                _updateTrack(
+                                    track.copyWith(volume: v));
+                              });
+                            },
+                            onChangeEnd: (_) => _persist(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${(track.volume * 100).round()}%',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'PAN',
+                    style: TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.8,
+                      color: VydraColors.textTertiary,
+                    ),
+                  ),
+                  SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      activeTrackColor: VydraColors.selection,
+                      thumbColor: VydraColors.silver,
+                      inactiveTrackColor: VydraColors.border,
+                    ),
+                    child: Slider(
+                      value: track.pan.clamp(-1, 1).toDouble(),
+                      min: -1,
+                      max: 1,
+                      onChangeStart: (_) => _pushHistory(),
+                      onChanged: (double v) {
+                        setState(() {
+                          _updateTrack(track.copyWith(pan: v));
+                        });
+                      },
+                      onChangeEnd: (_) => _persist(),
+                    ),
+                  ),
+                  Text(
+                    track.pan == 0
+                        ? 'C'
+                        : track.pan < 0
+                            ? 'L${(-track.pan * 100).round()}'
+                            : 'R${(track.pan * 100).round()}',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Master inspector: the real mixdown only. The engine has
+  /// no master gain, limiter or meter, so none is drawn; the
+  /// summary counts are read from the document.
+  Widget _buildMaster() {
+    final int clipCount = _doc.tracks.fold<int>(
+      0,
+      (int sum, AudioTrackItem t) => sum + t.clips.length,
+    );
+    Widget stat(String label, String value) {
+      return Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: BoxDecoration(
+            color: VydraColors.surfaceRaised,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: VydraColors.border),
+          ),
+          child: Column(
+            children: <Widget>[
+              Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 10,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Width at 360dp: padding 24, three stats + two 8dp gaps
+    // = about 107dp each.
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              stat('Tracks', '${_doc.tracks.length}'),
+              const SizedBox(width: 8),
+              stat('Clips', '$clipCount'),
+              const SizedBox(width: 8),
+              stat('Length', _fmtMs(_doc.totalMs)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            '${_doc.audibleTracks.length} of ${_doc.tracks.length} '
+            'tracks will sound in the mixdown (mute/solo applied).',
+            style: const TextStyle(
+              fontSize: 11,
+              color: VydraColors.textSecondary,
             ),
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _StudioButton(
-              icon: Icons.movie_outlined,
-              label: 'From video',
-              onTap: _importing ? null : _importFromVideo,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _StudioButton(
-              icon: Icons.add,
-              label: 'Add track',
-              onTap: _addTrack,
-            ),
-          ),
+          const SizedBox(height: 10),
+          _buildExportRow(),
         ],
       ),
     );
@@ -973,11 +1316,11 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: active
-                ? VydraColors.accentSoft
+                ? VydraColors.selectionSoft
                 : VydraColors.surfaceFrosted,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: active ? VydraColors.silver : VydraColors.border,
+              color: active ? VydraColors.selection : VydraColors.border,
             ),
           ),
           child: Text(
@@ -986,7 +1329,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               fontSize: 11,
               fontWeight: FontWeight.w600,
               color: active
-                  ? VydraColors.silver
+                  ? VydraColors.selection
                   : VydraColors.textSecondary,
             ),
           ),
@@ -995,7 +1338,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      padding: const EdgeInsets.fromLTRB(0, 0, 0, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -1166,13 +1509,23 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         const double headerWidth = 150;
-        final double laneWidth = constraints.maxWidth - headerWidth;
+        final double laneWidth = constraints.maxWidth - headerWidth - 12;
         final double pxPerMs = laneWidth / totalMs;
         return Stack(
           children: <Widget>[
             SingleChildScrollView(
               child: Column(
                 children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(150, 6, 12, 0),
+                    child: SizedBox(
+                      height: 22,
+                      child: CustomPaint(
+                        painter: _DawRulerPainter(totalMs: totalMs),
+                        size: Size.infinite,
+                      ),
+                    ),
+                  ),
                   for (final AudioTrackItem track in _doc.tracks)
                     _buildTrackRow(track, headerWidth, pxPerMs),
                   const SizedBox(height: 12),
@@ -1184,7 +1537,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               left: headerWidth + _positionMs * pxPerMs,
               top: 0,
               bottom: 0,
-              child: Container(width: 2, color: VydraColors.silver),
+              child: Container(width: 2, color: VydraColors.selection),
             ),
             if (_doc.loopStartMs != null && _doc.loopEndMs != null)
               Positioned(
@@ -1193,7 +1546,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                 top: 0,
                 bottom: 0,
                 child: Container(
-                  color: const Color(0x1FD8DCE2),
+                  color: VydraColors.selectionSoft,
                 ),
               ),
           ],
@@ -1211,10 +1564,12 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
       decoration: BoxDecoration(
-        gradient: VydraColors.glassSheen,
+        color: VydraColors.surface,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: selectedTrack ? VydraColors.silver : VydraColors.border,
+          color: selectedTrack
+              ? VydraColors.selection
+              : VydraColors.border,
         ),
       ),
       child: Row(
@@ -1320,7 +1675,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           ),
           _MiniSlider(
             labelWidth: 30,
-            accentColor: VydraColors.audioMint,
+            accentColor: VydraColors.selection,
             label: 'Vol',
             value: track.volume,
             min: 0,
@@ -1336,7 +1691,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           ),
           _MiniSlider(
             labelWidth: 30,
-            accentColor: VydraColors.audioMint,
+            accentColor: VydraColors.selection,
             label: 'Pan',
             value: track.pan,
             min: -1,
@@ -1680,7 +2035,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                 : const Color(0xFF262A31),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
-              color: selected ? VydraColors.silver : VydraColors.border,
+              color: selected ? VydraColors.selection : VydraColors.border,
               width: selected ? 1.5 : 1,
             ),
           ),
@@ -1758,8 +2113,8 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
       decoration: BoxDecoration(
-        gradient: VydraColors.glassSheen,
-        borderRadius: BorderRadius.circular(VydraRadii.card),
+        color: VydraColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: VydraColors.border),
       ),
       child: Column(
@@ -2007,7 +2362,6 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               ),
             ],
           ),
-          _buildFxSection(track, clip),
         ],
       ),
     );
@@ -2053,11 +2407,11 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: active
-                ? VydraColors.accentSoft
+                ? VydraColors.selectionSoft
                 : VydraColors.surfaceFrosted,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: active ? VydraColors.silver : VydraColors.border,
+              color: active ? VydraColors.selection : VydraColors.border,
             ),
           ),
           child: Text(
@@ -2066,7 +2420,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               fontSize: 11,
               fontWeight: FontWeight.w600,
               color: active
-                  ? VydraColors.silver
+                  ? VydraColors.selection
                   : VydraColors.textSecondary,
             ),
           ),
@@ -2082,11 +2436,11 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: value
-                ? VydraColors.accentSoft
+                ? VydraColors.selectionSoft
                 : VydraColors.surfaceFrosted,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: value ? VydraColors.silver : VydraColors.border,
+              color: value ? VydraColors.selection : VydraColors.border,
             ),
           ),
           child: Text(
@@ -2095,7 +2449,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               fontSize: 11,
               fontWeight: FontWeight.w600,
               color: value
-                  ? VydraColors.silver
+                  ? VydraColors.selection
                   : VydraColors.textSecondary,
             ),
           ),
@@ -2154,6 +2508,16 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           ),
         ],
         const SizedBox(height: 8),
+        const Text(
+          'PRESETS',
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.9,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        const SizedBox(height: 6),
         Wrap(
           spacing: 6,
           runSpacing: 6,
@@ -2248,7 +2612,16 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               presetChip('Clear FX', const AudioFx()),
           ],
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 12),
+        const Text(
+          'PITCH & TEMPO',
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.9,
+            color: VydraColors.textTertiary,
+          ),
+        ),
         fxSlider(
           label: 'Pitch',
           value: fx.pitch,
@@ -2275,6 +2648,42 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           text: '${fx.tempo.toStringAsFixed(2)}×',
           apply: (double v) => fx.copyWith(tempo: v),
         ),
+        const SizedBox(height: 12),
+        const Text(
+          'EQ — FIXED 3 BANDS',
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.9,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Container(
+          height: 74,
+          decoration: BoxDecoration(
+            color: VydraColors.surfaceRaised,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: VydraColors.border),
+          ),
+          child: CustomPaint(
+            painter: _EqCurvePainter(
+              low: fx.eqLow,
+              mid: fx.eqMid,
+              high: fx.eqHigh,
+            ),
+            size: Size.infinite,
+          ),
+        ),
+        const SizedBox(height: 2),
+        const Text(
+          'Curve shows the Low / Mid / High gains only — the '
+          'bands are fixed, with no frequency or Q controls.',
+          style: TextStyle(
+            fontSize: 10,
+            color: VydraColors.textTertiary,
+          ),
+        ),
         fxSlider(
           label: 'EQ Low',
           value: fx.eqLow,
@@ -2299,7 +2708,17 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           text: dbText(fx.eqHigh),
           apply: (double v) => fx.copyWith(eqHigh: v),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 12),
+        const Text(
+          'DYNAMICS & SPACE',
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.9,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        const SizedBox(height: 6),
         Wrap(
           spacing: 6,
           runSpacing: 6,
@@ -2510,7 +2929,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                       horizontal: 10, vertical: 6),
                   decoration: BoxDecoration(
                     color: _variationSteps.contains(step)
-                        ? VydraColors.accentSoft
+                        ? VydraColors.selectionSoft
                         : VydraColors.surfaceFrosted,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
@@ -2655,8 +3074,8 @@ class _StudioButton extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
-          gradient: VydraColors.glassSheen,
-          borderRadius: BorderRadius.circular(12),
+          color: VydraColors.surfaceRaised,
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(color: VydraColors.border),
         ),
         child: Row(
@@ -2667,7 +3086,7 @@ class _StudioButton extends StatelessWidget {
               icon,
               size: 16,
               color: enabled
-                  ? VydraColors.accent
+                  ? VydraColors.silver
                   : VydraColors.textTertiary,
             ),
             const SizedBox(width: 6),
@@ -2711,9 +3130,15 @@ class _TrackToggleChip extends StatelessWidget {
         width: 24,
         height: 22,
         decoration: BoxDecoration(
-          color: active ? VydraColors.silver : VydraColors.glassSurface,
+          color: active
+              ? VydraColors.selectionSoft
+              : VydraColors.surfaceRaised,
           borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: VydraColors.border),
+          border: Border.all(
+            color: active
+                ? VydraColors.selection
+                : VydraColors.border,
+          ),
         ),
         child: Center(
           child: Text(
@@ -2722,7 +3147,7 @@ class _TrackToggleChip extends StatelessWidget {
               fontSize: 11,
               fontWeight: FontWeight.w700,
               color: active
-                  ? const Color(0xFF111111)
+                  ? VydraColors.selection
                   : VydraColors.textSecondary,
             ),
           ),
@@ -2831,7 +3256,7 @@ class _WaveformPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final Color mint =
-        muted ? VydraColors.audioMintMuted : VydraColors.audioMint;
+        muted ? VydraColors.textTertiary : VydraColors.silver;
     if (peaks.isEmpty) {
       final Paint line = Paint()
         ..color = mint.withAlpha(0x55)
@@ -2878,4 +3303,141 @@ class _WaveformPainter extends CustomPainter {
       oldDelegate.fadeInFrac != fadeInFrac ||
       oldDelegate.fadeOutFrac != fadeOutFrac ||
       oldDelegate.muted != muted;
+}
+
+
+/// DAW time ruler: real elapsed-time ticks across the lane
+/// width (the lanes are fit-to-width, so the ruler is too).
+/// Tick step is chosen so labels stay readable at any length.
+class _DawRulerPainter extends CustomPainter {
+  const _DawRulerPainter({required this.totalMs});
+
+  final int totalMs;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || totalMs <= 0) return;
+    const List<int> steps = <int>[
+      1000,
+      2000,
+      5000,
+      10000,
+      15000,
+      30000,
+      60000,
+      120000,
+      300000,
+    ];
+    int step = steps.last;
+    for (final int candidate in steps) {
+      if (totalMs / candidate <= 8) {
+        step = candidate;
+        break;
+      }
+    }
+    final Paint tick = Paint()
+      ..color = VydraColors.textTertiary
+      ..strokeWidth = 1;
+    final Paint base = Paint()
+      ..color = VydraColors.border
+      ..strokeWidth = 1;
+    canvas.drawLine(
+      Offset(0, size.height - 1),
+      Offset(size.width, size.height - 1),
+      base,
+    );
+    for (int ms = 0; ms <= totalMs; ms += step) {
+      final double x = size.width * ms / totalMs;
+      canvas.drawLine(
+        Offset(x, size.height - 7),
+        Offset(x, size.height - 1),
+        tick,
+      );
+      final int seconds = ms ~/ 1000;
+      final String label =
+          '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+      final TextPainter painter = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: const TextStyle(
+            fontSize: 9,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final double labelX =
+          (x - painter.width / 2).clamp(0, size.width - painter.width);
+      painter.paint(canvas, Offset(labelX.toDouble(), 0));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DawRulerPainter oldDelegate) =>
+      oldDelegate.totalMs != totalMs;
+}
+
+/// Display-only EQ curve derived from the three fixed-band
+/// gains (±15 dB). It is not a parametric editor: there are
+/// no draggable nodes, frequencies or Q values behind it.
+class _EqCurvePainter extends CustomPainter {
+  const _EqCurvePainter({
+    required this.low,
+    required this.mid,
+    required this.high,
+  });
+
+  final double low;
+  final double mid;
+  final double high;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double midY = size.height / 2;
+    final Paint grid = Paint()
+      ..color = VydraColors.border
+      ..strokeWidth = 1;
+    canvas.drawLine(Offset(0, midY), Offset(size.width, midY), grid);
+    double yFor(double db) =>
+        midY - (db.clamp(-15, 15) / 15) * (size.height / 2 - 8);
+    final List<Offset> points = <Offset>[
+      Offset(size.width * 0.08, yFor(low)),
+      Offset(size.width * 0.5, yFor(mid)),
+      Offset(size.width * 0.92, yFor(high)),
+    ];
+    final Path path = Path()..moveTo(0, points.first.dy);
+    path.quadraticBezierTo(
+      points[0].dx,
+      points[0].dy,
+      (points[0].dx + points[1].dx) / 2,
+      (points[0].dy + points[1].dy) / 2,
+    );
+    path.quadraticBezierTo(
+      points[1].dx,
+      points[1].dy,
+      (points[1].dx + points[2].dx) / 2,
+      (points[1].dy + points[2].dy) / 2,
+    );
+    path.quadraticBezierTo(
+      points[2].dx,
+      points[2].dy,
+      size.width,
+      points[2].dy,
+    );
+    final Paint curve = Paint()
+      ..color = VydraColors.selection
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke;
+    canvas.drawPath(path, curve);
+    final Paint dot = Paint()..color = VydraColors.silver;
+    for (final Offset point in points) {
+      canvas.drawCircle(point, 3.5, dot);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_EqCurvePainter oldDelegate) =>
+      oldDelegate.low != low ||
+      oldDelegate.mid != mid ||
+      oldDelegate.high != high;
 }
