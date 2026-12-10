@@ -12656,9 +12656,11 @@ class _EditorScreenState extends State<EditorScreen> {
     // the RIGHT (the open panel, or the tab's tool dock, or
     // Export), far-right vertical icon rail. Photo tools
     // only — kPhotoTabs carries nothing video-shaped.
-    // Widths: rail 54 + column clamp(264..312) leaves the
-    // stage the rest (at 800dp landscape: 800-54-288=458;
-    // +93 narrowed from 304 so the stage dominates).
+    // Widths (+94): rail 54 + column clamp(232..264) leaves
+    // the stage the rest (at 800dp landscape: 800-54-240=506,
+    // 63% of the width — Sheroz: the panel "taked most of
+    // the space" at 288 and sat mostly empty; the dock now
+    // fills its narrower column, see _buildPhotoToolDock).
     return Scaffold(
       body: Container(
         color: VydraColors.background,
@@ -12672,7 +12674,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   builder:
                       (BuildContext context, BoxConstraints c) {
                     final double colW =
-                        (c.maxWidth * 0.36).clamp(264.0, 312.0);
+                        (c.maxWidth * 0.30).clamp(232.0, 264.0);
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
@@ -12758,7 +12760,9 @@ class _EditorScreenState extends State<EditorScreen> {
               padding: const EdgeInsets.all(8),
               child: active.panel,
             )
-          : Column(
+          : _photoMode
+              ? _buildPhotoToolDock()
+              : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 Padding(
@@ -12791,6 +12795,402 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+
+  /// +94 PHOTO TOOL DOCK (Sheroz's screenshot): the column
+  /// used to hold seven small strip tiles over a void, and
+  /// half the photo tools (Colour Mixer, Qualifier, Blend
+  /// If, Selection modify) hid inside panels with no tile
+  /// naming them — "I don't think all tools are present
+  /// here". The dock now shows EVERY tool of the tab as a
+  /// full-label grid tile (3 per row, labels wrap, never
+  /// ellipsis), and the space below is filled with live
+  /// content: the layer stack on Layers/Text, canvas facts
+  /// on Canvas, a plain-words pointer on Adjust/Mask.
+  /// Every tool is <=2 taps: rail tab, then its tile.
+  Widget _buildPhotoToolDock() {
+    final EditorTab tab = _activeTabs[_tab];
+    final List<({IconData icon, String label, bool selected, VoidCallback? onTap})>
+        tiles = _photoDockTiles();
+    final List<Widget> rows = <Widget>[];
+    for (int i = 0; i < tiles.length; i += 3) {
+      final List<Widget> cells = <Widget>[];
+      for (int j = i; j < i + 3; j++) {
+        if (j > i) cells.add(const SizedBox(width: 6));
+        cells.add(Expanded(
+          child: j < tiles.length
+              ? _photoDockTile(tiles[j])
+              : const SizedBox.shrink(),
+        ));
+      }
+      if (rows.isNotEmpty) rows.add(const SizedBox(height: 6));
+      rows.add(Row(children: cells));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                tab.label.toUpperCase(),
+                maxLines: 1,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.6,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                tab.tagline,
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Container(height: 1, color: VydraColors.glassDivider),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                ...rows,
+                const SizedBox(height: 14),
+                ..._photoDockFill(),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _photoDockTile(
+    ({IconData icon, String label, bool selected, VoidCallback? onTap}) t,
+  ) {
+    final bool enabled = t.onTap != null;
+    return InkWell(
+      onTap: t.onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        height: 70,
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 7),
+        decoration: BoxDecoration(
+          color: t.selected
+              ? VydraColors.glassSelected
+              : VydraColors.surfaceFrosted,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: t.selected
+                ? VydraColors.selection
+                : VydraColors.border,
+          ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Icon(
+              t.icon,
+              size: 22,
+              color: !enabled
+                  ? VydraColors.textTertiary
+                  : t.selected
+                      ? VydraColors.selection
+                      : VydraColors.textSecondary,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              t.label,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 10,
+                height: 1.15,
+                fontWeight: FontWeight.w600,
+                color: enabled
+                    ? VydraColors.textPrimary
+                    : VydraColors.textTertiary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Open the Adjust panel on an adjustment layer, creating
+  /// one first when the selected layer is not an adjustment
+  /// (the Colour Mixer / Qualifier / Blend If / Curves
+  /// tiles — those tools live on adjustment layers).
+  void _openPhotoAdjustmentTools() {
+    if (_selectedPhotoLayer?.type == 'adjustment') {
+      setState(() {
+        _tab = 1;
+        _photoPanel = 'adjust';
+      });
+    } else {
+      _photoAddAdjustmentLayer();
+    }
+  }
+
+  List<({IconData icon, String label, bool selected, VoidCallback? onTap})>
+      _photoDockTiles() {
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    switch (_tab) {
+      case 0:
+        return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
+          (icon: Icons.layers, label: 'Layers', selected: _photoPanel == 'layers', onTap: () => _togglePhotoPanel('layers')),
+          (icon: Icons.add_photo_alternate_outlined, label: 'Add Photo', selected: false, onTap: _photoAddPhotoLayer),
+          (icon: Icons.text_fields, label: 'Add Text', selected: false, onTap: _photoAddTextLayer),
+          (icon: Icons.shape_line_outlined, label: 'Add Shape', selected: false, onTap: _photoAddShapeLayer),
+          (icon: Icons.gesture, label: 'Pen', selected: _photoPanel == 'pen', onTap: _openPenTool),
+          (icon: Icons.format_color_fill, label: 'Add Solid', selected: false, onTap: _photoAddSolidLayer),
+          (icon: Icons.exposure_outlined, label: 'Double Exposure', selected: _photoPanel == 'double', onTap: () => _togglePhotoPanel('double')),
+        ];
+      case 1:
+        return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
+          (icon: Icons.tune, label: 'Add Adjustment', selected: false, onTap: _photoAddAdjustmentLayer),
+          (icon: Icons.palette_outlined, label: 'Recolour', selected: false, onTap: _photoAddRecolourLayer),
+          (icon: Icons.opacity, label: 'Layer Blend', selected: _photoPanel == 'adjust', onTap: selected == null ? null : () => _togglePhotoPanel('adjust')),
+          (icon: Icons.auto_fix_high, label: 'Auto Blend', selected: _photoPanel == 'adjust' && selected?.autoBlend != null, onTap: selected?.type == 'image' ? () {
+            if (selected!.autoBlend == null) {
+              setState(() {
+                _setPhotoLayer(selected.copyWith(
+                  autoBlend: _autoBlendStash[selected.id] ??
+                      const AutoBlendSettings(),
+                ));
+              });
+              _commitPhotoDoc();
+            }
+            if (_photoPanel != 'adjust') _togglePhotoPanel('adjust');
+          } : null),
+          (icon: Icons.color_lens_outlined, label: 'Colour Mixer', selected: false, onTap: _openPhotoAdjustmentTools),
+          (icon: Icons.filter_alt_outlined, label: 'Qualifier', selected: false, onTap: _openPhotoAdjustmentTools),
+          (icon: Icons.contrast, label: 'Blend If', selected: false, onTap: _openPhotoAdjustmentTools),
+          (icon: Icons.show_chart, label: 'Curves', selected: false, onTap: _openPhotoAdjustmentTools),
+        ];
+      case 2:
+        return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
+          (icon: Icons.brush, label: 'Mask Brush', selected: _photoPanel == 'mask', onTap: selected == null ? null : () => _togglePhotoPanel('mask')),
+          (icon: Icons.crop_free, label: 'Selection Modify', selected: false, onTap: selected == null ? null : () => _togglePhotoPanel('mask')),
+          (icon: Icons.architecture_outlined, label: 'Perspective', selected: _photoPanel == 'vanish', onTap: _photoOpenVanish),
+          (icon: Icons.waves, label: 'Liquify', selected: _photoPanel == 'liquify', onTap: _photoOpenLiquify),
+        ];
+      case 3:
+        return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
+          (icon: Icons.text_fields, label: 'Add Text', selected: false, onTap: _photoAddTextLayer),
+          (icon: Icons.edit, label: 'Edit Text', selected: _photoPanel == 'text', onTap: selected?.type == 'text' ? () => _togglePhotoPanel('text') : null),
+        ];
+      case 4:
+        return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
+          (icon: Icons.aspect_ratio, label: 'Canvas Size', selected: _photoPanel == 'canvas', onTap: () => _togglePhotoPanel('canvas')),
+          (icon: Icons.format_color_fill, label: 'Background', selected: _photoPanel == 'canvas', onTap: () => _togglePhotoPanel('canvas')),
+          (icon: Icons.crop, label: 'Crop', selected: _photoCropArmed, onTap: _photoCropArmed ? _cancelCrop : _armCrop),
+          (icon: Icons.rotate_right, label: 'Rotate', selected: _photoPanel == 'canvas', onTap: () => _togglePhotoPanel('canvas')),
+          (icon: Icons.straighten, label: 'Straighten', selected: _photoPanel == 'canvas', onTap: () => _togglePhotoPanel('canvas')),
+        ];
+      default:
+        return const <({IconData icon, String label, bool selected, VoidCallback? onTap})>[];
+    }
+  }
+
+  /// The live content under the dock grid (+94): never a
+  /// void. Layers/Text show the real stack (tap to select,
+  /// eye to hide); Canvas shows its real facts; Adjust/Mask
+  /// explain where their deeper tools live.
+  List<Widget> _photoDockFill() {
+    final PhotoDoc? doc = _photoDoc;
+    Widget header(String text) => Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(
+            text.toUpperCase(),
+            style: const TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.4,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        );
+    Widget note(String text) => Text(
+          text,
+          style: const TextStyle(
+            fontSize: 11.5,
+            height: 1.35,
+            color: VydraColors.textSecondary,
+          ),
+        );
+    List<Widget> stack({bool textOnly = false}) {
+      if (doc == null || doc.layers.isEmpty) {
+        return <Widget>[note('No layers yet — add a photo to start.')];
+      }
+      final List<PhotoLayer> topFirst = doc.layers.reversed
+          .where((PhotoLayer l) => !textOnly || l.type == 'text')
+          .toList();
+      if (topFirst.isEmpty) {
+        return <Widget>[note('No text layers yet — Add Text makes one.')];
+      }
+      return <Widget>[
+        for (final PhotoLayer layer in topFirst)
+          Container(
+            margin: const EdgeInsets.only(bottom: 6),
+            decoration: BoxDecoration(
+              color: layer.id == _selectedLayerId
+                  ? VydraColors.glassSelected
+                  : VydraColors.surfaceFrosted,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: layer.id == _selectedLayerId
+                    ? VydraColors.selection
+                    : VydraColors.border,
+              ),
+            ),
+            child: Row(
+              children: <Widget>[
+                const SizedBox(width: 6),
+                _layerThumb(layer),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      setState(() {
+                        _selectedLayerId = layer.id;
+                      });
+                      if (layer.type == 'image' &&
+                          layer.sourcePath != null) {
+                        _learnPhotoImageSize(layer.sourcePath!);
+                      }
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            layer.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: VydraColors.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            '${_photoLayerTypeLabel(layer)} · '
+                            '${(layer.opacity * 100).round()}%'
+                            '${layer.hasMask ? ' · mask' : ''}',
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              color: VydraColors.textTertiary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: Icon(
+                    layer.visible
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                    size: 18,
+                  ),
+                  color: VydraColors.textSecondary,
+                  tooltip: layer.visible ? 'Hide layer' : 'Show layer',
+                  onPressed: () {
+                    setState(() {
+                      _setPhotoLayer(
+                          layer.copyWith(visible: !layer.visible));
+                    });
+                    _commitPhotoDoc();
+                  },
+                ),
+              ],
+            ),
+          ),
+      ];
+    }
+
+    switch (_tab) {
+      case 0:
+        return <Widget>[
+          header('Layer stack — ${doc?.layers.length ?? 0}'),
+          ...stack(),
+          const SizedBox(height: 4),
+          note('Top paints in front. Tap a layer to select it; '
+              'the Layers tile opens reorder, rename, duplicate '
+              'and delete.'),
+        ];
+      case 1:
+        return <Widget>[
+          header('Where the tools live'),
+          note('Exposure, Contrast, Brightness, Highlights '
+              'recovery, Shadow fill, Saturation, Vibrance, '
+              'Temperature, Tint, Whites, Blacks and Fade are '
+              'the sliders on an adjustment layer — Add '
+              'Adjustment, Colour Mixer, Qualifier, Blend If '
+              'and Curves all open that same panel.'),
+          const SizedBox(height: 8),
+          note('Layer Blend sets the selected layer\'s opacity '
+              'and blend mode. Auto Blend melts a pasted photo '
+              'layer into the one below — select a photo layer '
+              'first.'),
+        ];
+      case 2:
+        return <Widget>[
+          header('Where the tools live'),
+          note('Mask Brush paints where the selected layer '
+              'applies. Selection Modify (contract, expand, '
+              'feather) is in the same panel, under the brush '
+              'sliders.'),
+          const SizedBox(height: 8),
+          note('Perspective grows a building facade taller; '
+              'Liquify pushes pixels with a brush — both are '
+              'non-destructive layers you can re-edit.'),
+        ];
+      case 3:
+        return <Widget>[
+          header('Text layers'),
+          ...stack(textOnly: true),
+          const SizedBox(height: 4),
+          note('Select a text layer, then Edit Text changes its '
+              'words, size, colour and style.'),
+        ];
+      case 4:
+        return <Widget>[
+          header('Canvas'),
+          if (doc != null) ...<Widget>[
+            note('Size ${doc.canvasWidth} × ${doc.canvasHeight} px · '
+                '${doc.layers.length} layers'),
+            const SizedBox(height: 6),
+            note(doc.backgroundArgb == null
+                ? 'Background: transparent'
+                : 'Background: solid colour'),
+            const SizedBox(height: 6),
+            note(doc.cropRect == null
+                ? 'Crop: none — the full canvas exports.'
+                : 'Crop: set — applied at export.'),
+            const SizedBox(height: 6),
+            note('Rotate ${doc.rotateDeg}° · Straighten '
+                '${doc.straightenDeg.toStringAsFixed(1)}°'),
+          ],
+        ];
+      default:
+        return const <Widget>[];
+    }
+  }
+
   /// The landscape TAB RAIL: the six tabs as a slim vertical
   /// glass rail on the far left — the workstation's workspace
   /// switcher, and the app's ONE landscape navigation pattern
@@ -12815,7 +13215,7 @@ class _EditorScreenState extends State<EditorScreen> {
         color: VydraColors.surface,
         border: Border(left: BorderSide(color: VydraColors.border)),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
       child: Column(
         children: <Widget>[
           for (int i = 0; i < _activeTabs.length; i++) ...<Widget>[
@@ -12866,26 +13266,31 @@ class _EditorScreenState extends State<EditorScreen> {
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(16),
             ),
+            // +94 rail fit: 6 labelled tabs in the ~248dp
+            // middle row at 360dp landscape height. Item =
+            // 3+3 padding + 18 icon + 1 gap + 8.8 label =
+            // 33.8; 6 items + 5 dividers + 8 rail padding =
+            // 215.8 — Export no longer clips (was ~277).
             padding:
-                const EdgeInsets.symmetric(horizontal: 1, vertical: 6),
+                const EdgeInsets.symmetric(horizontal: 1, vertical: 3),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Icon(tab.icon, size: 20, color: iconColor),
+                Icon(tab.icon, size: 18, color: iconColor),
                 // ICONS ONLY (Sheroz, 2026-12-07): the
                 // selected tab alone shows its name, under
                 // its icon; the other five are icon-only.
                 // +92 landscape rail: every tab labelled
                 // (mockup icon rail), blue when selected.
                 ...<Widget>[
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 1),
                   Text(
                     tab.label,
-                    maxLines: 2,
+                    maxLines: 1,
                     textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
+                    softWrap: false,
                     style: TextStyle(
-                      fontSize: 8.5,
+                      fontSize: 8,
                       height: 1.1,
                       fontWeight: FontWeight.w600,
                       color: selected
