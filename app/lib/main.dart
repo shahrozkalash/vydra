@@ -9428,7 +9428,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                     ),
                                   ),
                                   Positioned(
-                                    top: 10,
+                                    top: 5,
                                     right: 12,
                                     child: _buildNxFloatingCard(),
                                   ),
@@ -12113,12 +12113,12 @@ class _EditorScreenState extends State<EditorScreen> {
   }) {
     final double gapH = (mini || slim || nexora) ? 3 : 4;
     double v1 = nexora
-        ? 34
+        ? 28
         : ((_filmstripOpen && !_previewingExport)
             ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
             : (mini ? 32 : 34));
-    double text = nexora ? 22 : (mini ? 24 : (slim ? 27 : 30));
-    double lane = nexora ? 26 : (mini ? 30 : (slim ? 32 : 34));
+    double text = nexora ? 18 : (mini ? 24 : (slim ? 27 : 30));
+    double lane = nexora ? 22 : (mini ? 30 : (slim ? 32 : 34));
     final int extras =
         _previewingExport ? 0 : _vTracks.length + _aTracks.length;
     double heightsSum = v1 + lane * (1 + extras);
@@ -12127,7 +12127,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final double natural = heightsSum + gapH * (laneCount - 1);
     double lanes = natural;
     final double allowance = nexora
-        ? 90
+        ? 76
         : MediaQuery.sizeOf(context).longestSide * 0.40;
     if (natural > allowance && natural > 0) {
       final double s = allowance / natural;
@@ -27533,12 +27533,12 @@ class _EditorScreenState extends State<EditorScreen> {
     // a little instead of eating the preview.
     final double gapH = (mini || slim || nexora) ? 3 : 4;
     double v1Height = nexora
-        ? 34
+        ? 28
         : ((_filmstripOpen && !_previewingExport)
             ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
             : (mini ? 32 : 34));
-    double textHeight = nexora ? 22 : (mini ? 24 : (slim ? 27 : 30));
-    double laneHeight = nexora ? 26 : (mini ? 30 : (slim ? 32 : 34));
+    double textHeight = nexora ? 18 : (mini ? 24 : (slim ? 27 : 30));
+    double laneHeight = nexora ? 22 : (mini ? 30 : (slim ? 32 : 34));
     {
       double heightsSum = v1Height +
           laneHeight *
@@ -27553,7 +27553,7 @@ class _EditorScreenState extends State<EditorScreen> {
               : 1 + _vTracks.length + _aTracks.length);
       final double natural = heightsSum + gapH * (laneCount - 1);
       final double allowance = nexora
-          ? 90
+          ? 76
           : MediaQuery.sizeOf(context).longestSide * 0.40;
       if (natural > allowance && natural > 0) {
         final double s = allowance / natural;
