@@ -1717,8 +1717,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             // (The main video sequence needs no flag: its
             // items are back-to-back, it never opens with
             // a Gap.)
+            // (Media3 1.5.1 has no per-sequence force flag;
+            // forceAudioTrack lives on Composition.Builder and
+            // is set where the composition is assembled below.)
             val builder = EditedMediaItemSequence.Builder(emptyList())
-                .experimentalSetForceAudioTrack(true)
             var cursorMs = 0L
             var itemCount = 0
             for (entry in track.sortedBy { it.startOffsetMs }) {
@@ -1830,6 +1832,12 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             val compositionBuilder = Composition.Builder(
                 listOf(EditedMediaItemSequence(editedItems)) + audioSequences
             )
+            // +85 bug 7a: an extra-audio sequence may open with
+            // a Gap (entry placed mid-edit); Media3 1.5.1
+            // refuses that unless the composition forces an
+            // audio track — the leading gap then renders as
+            // silence, which is the entry's placement.
+            compositionBuilder.experimentalSetForceAudioTrack(true)
             if (wantsHdr) {
                 compositionBuilder.setHdrMode(Composition.HDR_MODE_KEEP_HDR)
             }
