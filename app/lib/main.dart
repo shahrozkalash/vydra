@@ -28825,8 +28825,8 @@ class _EditorScreenState extends State<EditorScreen> {
       final Offset centre = Offset(stage.width / 2, stage.height / 2);
       final Offset pan = focal -
           centre -
-          (zoom / _photoPinchZoom0) *
-              (_photoPinchFocal0 - centre - _photoPinchPan0);
+          (_photoPinchFocal0 - centre - _photoPinchPan0) *
+              (zoom / _photoPinchZoom0);
       setState(() {
         _photoViewZoom = zoom;
         _photoViewPan = _clampPhotoViewPan(pan, zoom, stage);
@@ -28898,7 +28898,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // The canvas point under the tap stays under the tap.
     final Offset p =
         centre + (focal - centre - _photoViewPan) / _photoViewZoom;
-    final Offset pan = focal - centre - target * (p - centre);
+    final Offset pan = focal - centre - (p - centre) * target;
     setState(() {
       _photoViewZoom = target;
       _photoViewPan = _clampPhotoViewPan(pan, target, stage);
