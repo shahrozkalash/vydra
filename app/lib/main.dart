@@ -3223,6 +3223,16 @@ class _EditorScreenState extends State<EditorScreen> {
   /// (0 = Edit … 5 = Export & License).
   int _tab = 0;
 
+  /// Nexora-style landscape (+84) session state: the left
+  /// rail's family, the media panel's filter tab, and the
+  /// right inspector's tab / sub-chip. Landscape-video only;
+  /// portrait and photo landscape never read these.
+  String _nxRail = 'media';
+  String _nxMediaTab = 'all';
+  String _nxInspectorTab = 'video';
+  String _nxInspectorSub = 'basic';
+  double? _nxSpeedDraft;
+
   /// Whether the trim sliders are expanded above the Edit tools dock.
   bool _trimOpen = false;
 
@@ -9239,7 +9249,2441 @@ class _EditorScreenState extends State<EditorScreen> {
   /// waveforms, floating clip bar and all. Portrait is
   /// untouched by this layout: it keeps its own scaffold,
   /// centre-section budget and slim bar.
+  /// Landscape dispatch (+84): VIDEO projects get the
+  /// Nexora-style workstation (Sheroz's reference mockup);
+  /// photo projects keep the +78 pro layout untouched.
   Widget _buildLandscapeScaffold() {
+    if (!widget.project.isPhoto) {
+      return _buildNxLandscapeScaffold();
+    }
+    return _buildLandscapeScaffoldClassic();
+  }
+
+  // ------------------------------------------------------------------
+  // NEXORA LANDSCAPE (+84, Sheroz's reference mockup): the
+  // video editor's landscape workstation recomposed to the
+  // mockup — top bar, left tool rail, media / family panel,
+  // centre preview with its transport beneath, right
+  // inspector, bottom timeline with a floating action card.
+  // Silver-on-black with a blue selection accent, scoped to
+  // these widgets only: portrait (Stage & Sheet) and the
+  // photo landscape keep their own palettes untouched.
+  // Reused machinery: the stage, every existing tool panel
+  // (docked in the left panel, widened while open so panel
+  // internals keep their designed width), and the timeline
+  // lanes in a compact variant. No dead controls: anything
+  // the mockup shows that the app cannot do (stock library,
+  // eye/lock track toggles, a live level meter, V1 crop /
+  // blend / opacity) is omitted or honestly labelled.
+  // ------------------------------------------------------------------
+  static const Color _nxBg = Color(0xFF0B0C0E);
+  static const Color _nxPanel = Color(0xFF15171B);
+  static const Color _nxPanel2 = Color(0xFF1D2025);
+  static const Color _nxSilver = Color(0xFFD8DCE2);
+  static const Color _nxMuted = Color(0xFF9299A3);
+  static const Color _nxLine = Color(0xFF2B3037);
+  static const Color _nxBlue = Color(0xFF2E9BFF);
+
+  bool get _nxShowTimeline =>
+      !widget.project.isPhoto &&
+      _videoReady &&
+      !_videoMissing &&
+      _controller != null &&
+      _clips.isNotEmpty &&
+      _durationMs > 0;
+
+  void _nxClosePanels() {
+    _trimOpen = false;
+    _speedOpen = false;
+    _transitionOpen = false;
+    _textOpen = false;
+    _gradeOpen = false;
+    _colorPanel = null;
+    _fxPanel = null;
+    _audioPanel = null;
+    _aiPanel = null;
+    _expandedPanelId = null;
+  }
+
+  /// Rail selection: maps each mockup family onto the app's
+  /// real tab/panel architecture. Media shows the media
+  /// panel; Audio/Effects/Adjust show that tab's tool tiles
+  /// in the left panel; Text/Transitions/Filters/Stickers
+  /// open their real panel directly (docked left, widened).
+  void _nxSelectRail(String id) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _nxRail = id;
+      _nxClosePanels();
+      _tab = switch (id) {
+        'audio' => 3,
+        'effects' || 'stickers' => 2,
+        'filters' || 'adjust' => 1,
+        'ai' => 4,
+        _ => 0,
+      };
+    });
+    if (_tab == 1) {
+      _scheduleGradedStill();
+      for (final List<String?> frames in _filmstripFrames.values) {
+        _ensureGradedFilmstripFrames(frames);
+      }
+    }
+    // Direct-open families (each toggle snacks honestly
+    // when there is no media yet).
+    if (id == 'text' && !_textOpen) _toggleTextPanel();
+    if (id == 'transitions' && !_transitionOpen) {
+      _toggleTransitionPanel();
+    }
+    if (id == 'filters' && !_gradeOpen) _toggleGradePanel();
+    if (id == 'stickers' && _fxPanel != 'shapes') {
+      _toggleFxPanel('shapes');
+    }
+  }
+
+  Widget _buildNxLandscapeScaffold() {
+    final ({String id, Widget panel})? active =
+        _tab == 5 ? null : _activePanel();
+    final bool panelOpen = active != null;
+    final bool exportOpen = _tab == 5;
+    return Scaffold(
+      body: Container(
+        color: _nxBg,
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            children: <Widget>[
+              _buildNxTopBar(),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _buildNxRail(),
+                    Expanded(
+                      child: Column(
+                        children: <Widget>[
+                          Expanded(
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(6, 6, 6, 0),
+                              child: Row(
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  SizedBox(
+                                    width: exportOpen
+                                        ? 340
+                                        : (panelOpen ? 320 : 172),
+                                    child: exportOpen
+                                        ? _buildNxPanelShell(
+                                            'Export & License',
+                                            _buildExportStage(),
+                                            scroll: false,
+                                          )
+                                        : _buildNxLeftPanel(active),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: _buildNxPreviewColumn(),
+                                  ),
+                                  if (!panelOpen && !exportOpen) ...<Widget>[
+                                    const SizedBox(width: 6),
+                                    SizedBox(
+                                      width: 224,
+                                      child: _buildNxInspector(),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (_nxShowTimeline)
+                            SizedBox(
+                              // +12: the timeline panel's own
+                              // vertical margins inside the stack.
+                              height: _timelineEstimate(
+                                    slim: true,
+                                    mini: true,
+                                    nexora: true,
+                                  ) +
+                                  12,
+                              child: Stack(
+                                children: <Widget>[
+                                  Positioned.fill(
+                                    child: Container(
+                                      margin: const EdgeInsets.fromLTRB(
+                                          6, 6, 6, 6),
+                                      decoration: BoxDecoration(
+                                        color: _nxPanel,
+                                        borderRadius:
+                                            BorderRadius.circular(12),
+                                        border:
+                                            Border.all(color: _nxLine),
+                                      ),
+                                      child: _buildTimeline(
+                                        slim: true,
+                                        mini: true,
+                                        nexora: true,
+                                      ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    top: 10,
+                                    right: 12,
+                                    child: _buildNxFloatingCard(),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else
+                            Container(
+                              height: 46,
+                              margin:
+                                  const EdgeInsets.fromLTRB(6, 6, 6, 6),
+                              decoration: BoxDecoration(
+                                color: _nxPanel,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: _nxLine),
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  const SizedBox(width: 14),
+                                  const Icon(Icons.movie_outlined,
+                                      size: 17, color: _nxMuted),
+                                  const SizedBox(width: 8),
+                                  const Expanded(
+                                    child: Text(
+                                      'Import a video to start the timeline',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 12, color: _nxMuted),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed:
+                                        _importing ? null : _onImportTileTap,
+                                    icon: const Icon(Icons.add, size: 16),
+                                    label: const Text('Import'),
+                                    style: TextButton.styleFrom(
+                                        foregroundColor: _nxSilver),
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _nxIconBtn(
+    IconData icon,
+    String tooltip,
+    VoidCallback? onPressed, {
+    Color color = _nxSilver,
+    double size = 19,
+    double box = 34,
+  }) {
+    return IconButton(
+      icon: Icon(icon, size: size, color: onPressed == null ? _nxLine : color),
+      tooltip: tooltip,
+      onPressed: onPressed,
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints(minWidth: box, minHeight: 34),
+    );
+  }
+
+  String get _nxResolutionLabel => switch (widget.project.exportPreset) {
+        'youtube' => '1080P',
+        'reels' => '9:16',
+        'square' => '1:1',
+        _ => 'Source',
+      };
+
+  /// The resolution pill's menu: the project's real export
+  /// frame presets (the same values the Export card and the
+  /// timeline aspect chips write).
+  void _nxResolutionMenu() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _nxPanel2,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (BuildContext sheetContext) {
+        Widget row(String id, String label, String sub) {
+          final bool active = widget.project.exportPreset == id;
+          return ListTile(
+            dense: true,
+            leading: Icon(
+              active ? Icons.check_circle : Icons.circle_outlined,
+              color: active ? _nxBlue : _nxMuted,
+              size: 19,
+            ),
+            title: Text(label,
+                style: const TextStyle(color: _nxSilver, fontSize: 14)),
+            subtitle: Text(sub,
+                style: const TextStyle(color: _nxMuted, fontSize: 11)),
+            onTap: () {
+              Navigator.of(sheetContext).pop();
+              setState(() {
+                widget.project.exportPreset = id;
+              });
+              widget.store.update(widget.project);
+            },
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 10, 8, 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 2, 16, 6),
+                  child: Text(
+                    'Export frame',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: _nxSilver,
+                    ),
+                  ),
+                ),
+                row('source', 'Source', 'The clip\'s own frame'),
+                row('youtube', '1080P · 16:9', '1920 × 1080'),
+                row('reels', '9:16', '1080 × 1920'),
+                row('square', '1:1', '1080 × 1080'),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildNxTopBar() {
+    final VideoPlayerController? controller = _controller;
+    return Container(
+      height: 42,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: const BoxDecoration(
+        color: _nxBg,
+        border: Border(bottom: BorderSide(color: _nxLine)),
+      ),
+      child: Row(
+        children: <Widget>[
+          _nxIconBtn(Icons.arrow_back_ios_new, 'Back to projects',
+              () => Navigator.of(context).pop(),
+              size: 16),
+          const Text(
+            'V',
+            style: TextStyle(
+              fontSize: 21,
+              fontWeight: FontWeight.w900,
+              fontStyle: FontStyle.italic,
+              color: _nxSilver,
+            ),
+          ),
+          const SizedBox(width: 7),
+          const Text(
+            'VYDRA ',
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.6,
+              color: _nxSilver,
+            ),
+          ),
+          const Text(
+            'STUDIO',
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w400,
+              letterSpacing: 0.6,
+              color: _nxMuted,
+            ),
+          ),
+          const SizedBox(width: 14),
+          _nxIconBtn(Icons.undo, 'Undo',
+              _undoStack.isEmpty ? null : _undo),
+          _nxIconBtn(Icons.redo, 'Redo',
+              _redoStack.isEmpty ? null : _redo),
+          const Spacer(),
+          GestureDetector(
+            onTap: _nxResolutionMenu,
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: _nxPanel2,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: _nxLine),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    _nxResolutionLabel,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: _nxSilver,
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  const Icon(Icons.keyboard_arrow_down,
+                      size: 15, color: _nxMuted),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (controller != null && _videoReady)
+            ValueListenableBuilder<VideoPlayerValue>(
+              valueListenable: controller,
+              builder: (BuildContext context, VideoPlayerValue value,
+                  Widget? child) {
+                return _nxIconBtn(
+                  value.isPlaying ? Icons.pause : Icons.play_arrow,
+                  value.isPlaying ? 'Pause' : 'Play',
+                  _togglePlay,
+                  size: 21,
+                );
+              },
+            )
+          else
+            _nxIconBtn(Icons.play_arrow, 'Play', null, size: 21),
+          const SizedBox(width: 4),
+          GestureDetector(
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() {
+                _tab = 5;
+                _nxClosePanels();
+              });
+            },
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 15, vertical: 7),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[
+                    Color(0xFFF2F4F7),
+                    Color(0xFFC9CED6),
+                    Color(0xFF9EA7B3),
+                  ],
+                ),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.file_upload_outlined,
+                      size: 15, color: Color(0xFF15171B)),
+                  SizedBox(width: 5),
+                  Text(
+                    'Export',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF15171B),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 2),
+          _nxIconBtn(Icons.settings_outlined, 'Settings', _openSettings),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNxRail() {
+    const List<({String id, IconData icon, String label})> items =
+        <({String id, IconData icon, String label})>[
+      (id: 'media', icon: Icons.movie_creation_outlined, label: 'Media'),
+      (id: 'audio', icon: Icons.music_note_outlined, label: 'Audio'),
+      (id: 'text', icon: Icons.text_fields, label: 'Text'),
+      (id: 'effects', icon: Icons.star_outline, label: 'Effects'),
+      (
+        id: 'transitions',
+        icon: Icons.swap_horiz,
+        label: 'Transitions'
+      ),
+      (id: 'filters', icon: Icons.filter_vintage_outlined, label: 'Filters'),
+      (id: 'adjust', icon: Icons.tune, label: 'Adjust'),
+      (id: 'stickers', icon: Icons.emoji_emotions_outlined, label: 'Stickers'),
+    ];
+    return Container(
+      width: 56,
+      decoration: const BoxDecoration(
+        color: _nxBg,
+        border: Border(right: BorderSide(color: _nxLine)),
+      ),
+      child: Column(
+        children: <Widget>[
+          for (final ({String id, IconData icon, String label}) item in items)
+            Expanded(child: _nxRailItem(item.id, item.icon, item.label)),
+        ],
+      ),
+    );
+  }
+
+  Widget _nxRailItem(String id, IconData icon, String label) {
+    final bool selected = _nxRail == id && _tab != 5;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _nxSelectRail(id),
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+          decoration: BoxDecoration(
+            color: selected
+                ? _nxBlue.withValues(alpha: 0.16)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected
+                  ? _nxBlue.withValues(alpha: 0.55)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(icon,
+                  size: 19, color: selected ? _nxBlue : _nxMuted),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 8.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? _nxSilver : _nxMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNxPanelShell(
+    String title,
+    Widget child, {
+    bool scroll = true,
+    VoidCallback? onClose,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: _nxPanel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _nxLine),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 6, 6),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: _nxSilver,
+                    ),
+                  ),
+                ),
+                if (onClose != null)
+                  _nxIconBtn(Icons.close, 'Close panel', onClose, size: 16),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: _nxLine),
+          Expanded(
+            child: scroll
+                ? SingleChildScrollView(
+                    padding: const EdgeInsets.all(8),
+                    child: child,
+                  )
+                : child,
+          ),
+        ],
+      ),
+    );
+  }
+
+  String get _nxFamilyTitle => switch (_nxRail) {
+        'audio' => 'Audio',
+        'text' => 'Text',
+        'effects' => 'Effects & Tracking',
+        'transitions' => 'Transitions',
+        'filters' => 'Filters',
+        'adjust' => 'Color & Image',
+        'stickers' => 'Stickers & Shapes',
+        'ai' => 'AI Studio',
+        _ => 'Media',
+      };
+
+  /// The left panel: an open tool panel docks here (widened
+  /// by the scaffold), Media shows the media browser, and
+  /// every other family shows its real tool tiles.
+  Widget _buildNxLeftPanel(
+      ({String id, Widget panel})? active) {
+    if (active != null) {
+      return _buildNxPanelShell(
+        _sheetTitleForPanel(active.id),
+        active.panel,
+        onClose: () => setState(_nxClosePanels),
+      );
+    }
+    if (_nxRail == 'media') {
+      return _buildNxMediaPanel();
+    }
+    final List<Widget> tiles = switch (_nxRail) {
+      'text' => <Widget>[
+          _DockTile(
+            icon: Icons.text_fields,
+            label: 'Text',
+            selected: _textOpen,
+            onTap: _toggleTextPanel,
+          ),
+          _DockTile(
+            icon: Icons.add,
+            label: 'Add Text',
+            onTap: _canTrim ? _addText : null,
+          ),
+          _DockTile(
+            icon: Icons.photo_camera_outlined,
+            label: 'Freeze Frame',
+            onTap: _canTrim ? _freezeFrame : null,
+          ),
+        ],
+      'transitions' => <Widget>[
+          _DockTile(
+            icon: Icons.swap_horiz,
+            label: 'Transition',
+            selected: _transitionOpen,
+            onTap: _toggleTransitionPanel,
+          ),
+          _DockTile(
+            icon: Icons.speed,
+            label: 'Speed & Reverse',
+            selected: _speedOpen,
+            onTap: _toggleSpeedPanel,
+          ),
+        ],
+      'stickers' => <Widget>[
+          _DockTile(
+            icon: Icons.category_outlined,
+            label: 'Shapes',
+            selected: _fxPanel == 'shapes',
+            onTap: () => _toggleFxPanel('shapes'),
+          ),
+          _DockTile(
+            icon: Icons.layers_outlined,
+            label: 'Overlays',
+            selected: _fxPanel == 'overlays',
+            onTap: () => _toggleFxPanel('overlays'),
+          ),
+          _DockTile(
+            icon: Icons.grain,
+            label: 'Particles',
+            selected: _fxPanel == 'particles',
+            onTap: () => _toggleFxPanel('particles'),
+          ),
+        ],
+      _ => _stripTiles(),
+    };
+    return _buildNxPanelShell(
+      _nxFamilyTitle,
+      Wrap(spacing: 4, runSpacing: 8, children: tiles),
+    );
+  }
+
+  Widget _buildNxMediaPanel() {
+    const List<({String id, String label})> tabs =
+        <({String id, String label})>[
+      (id: 'all', label: 'All'),
+      (id: 'videos', label: 'Videos'),
+      (id: 'photos', label: 'Photos'),
+      (id: 'stock', label: 'Stock'),
+    ];
+    return Container(
+      decoration: BoxDecoration(
+        color: _nxPanel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _nxLine),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+            child: Row(
+              children: <Widget>[
+                for (final ({String id, String label}) t in tabs)
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _nxMediaTab = t.id),
+                      child: Container(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(
+                              color: _nxMediaTab == t.id
+                                  ? _nxBlue
+                                  : Colors.transparent,
+                              width: 2,
+                            ),
+                          ),
+                        ),
+                        child: Text(
+                          t.label,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: _nxMediaTab == t.id
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: _nxMediaTab == t.id
+                                ? _nxSilver
+                                : _nxMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: _nxLine),
+          Expanded(child: _buildNxMediaGrid()),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNxMediaGrid() {
+    if (_nxMediaTab == 'stock') {
+      return const Padding(
+        padding: EdgeInsets.all(14),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Icon(Icons.cloud_off_outlined, size: 26, color: _nxMuted),
+            SizedBox(height: 8),
+            Text(
+              'Stock library coming soon',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: _nxSilver),
+            ),
+            SizedBox(height: 4),
+            Text(
+              'No stock catalogue in this build — import from '
+              'your gallery instead.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 10.5, color: _nxMuted),
+            ),
+          ],
+        ),
+      );
+    }
+    final List<Widget> tiles = <Widget>[
+      _nxMediaImportTile(),
+    ];
+    if (_nxMediaTab == 'all' || _nxMediaTab == 'videos') {
+      for (int i = 0; i < _clips.length; i++) {
+        tiles.add(_nxClipMediaTile(i));
+      }
+      for (int t = 0; t < _vTracks.length; t++) {
+        for (int i = 0; i < _vTracks[t].length; i++) {
+          tiles.add(_nxOverlayMediaTile(t, i));
+        }
+      }
+    }
+    if (_nxMediaTab == 'all' || _nxMediaTab == 'photos') {
+      for (final ImageOverlay o in _imageOverlays) {
+        tiles.add(_nxImageMediaTile(o));
+      }
+    }
+    if (tiles.length == 1) {
+      return ListView(
+        padding: const EdgeInsets.all(8),
+        children: <Widget>[
+          SizedBox(height: 64, child: tiles.first),
+          const SizedBox(height: 10),
+          Text(
+            _nxMediaTab == 'photos'
+                ? 'No photo overlays yet — add one from '
+                    'Effects → Overlays.'
+                : 'No media yet — import a clip to begin.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 11, color: _nxMuted),
+          ),
+        ],
+      );
+    }
+    return GridView.count(
+      crossAxisCount: 2,
+      padding: const EdgeInsets.all(8),
+      mainAxisSpacing: 8,
+      crossAxisSpacing: 8,
+      childAspectRatio: 1.25,
+      children: tiles,
+    );
+  }
+
+  Widget _nxMediaImportTile() {
+    return GestureDetector(
+      onTap: _importing ? null : _onImportTileTap,
+      child: Container(
+        decoration: BoxDecoration(
+          color: _nxPanel2,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: _nxLine),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Icon(
+              _importing ? Icons.hourglass_top : Icons.add,
+              size: 22,
+              color: _nxBlue,
+            ),
+            const SizedBox(height: 3),
+            const Text(
+              'Import',
+              style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: _nxSilver),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _nxMediaTileShell({
+    required Widget thumb,
+    required String badge,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        decoration: BoxDecoration(
+          color: _nxPanel2,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? _nxBlue : _nxLine,
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(9),
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              thumb,
+              Positioned(
+                right: 4,
+                bottom: 4,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 5, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xB3000000),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    badge,
+                    style: const TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _nxClipMediaTile(int index) {
+    final EditClip clip = _clips[index];
+    _ensureFilmstripFrames(clip, 1);
+    final List<String?>? frames =
+        _filmstripFrames[_filmstripKey(clip, 1)];
+    final String? frame =
+        (frames != null && frames.isNotEmpty) ? frames.first : null;
+    return _nxMediaTileShell(
+      thumb: frame != null
+          ? Image.file(File(frame), fit: BoxFit.cover, gaplessPlayback: true)
+          : const ColoredBox(
+              color: Color(0xFF23262D),
+              child: Icon(Icons.movie_outlined, color: _nxMuted),
+            ),
+      badge: _formatDuration(Duration(milliseconds: clip.editDurationMs)),
+      selected: _validSelectedClip == index,
+      onTap: () {
+        setState(() {
+          _selectedClip = index;
+          _selectedOverlay = null;
+          _a1Sel = null;
+        });
+        _seekToEditMs(_clipStartOffset(index));
+      },
+    );
+  }
+
+  Widget _nxOverlayMediaTile(int track, int index) {
+    final OverlayClip entry = _vTracks[track][index];
+    final ({bool video, int track, int index})? sel = _selectedOverlay;
+    return _nxMediaTileShell(
+      thumb: const ColoredBox(
+        color: Color(0xFF2A2140),
+        child: Icon(Icons.layers_outlined, color: Color(0xFFB7A6FF)),
+      ),
+      badge: _formatDuration(Duration(milliseconds: entry.durationMs)),
+      selected: sel != null &&
+          sel.video &&
+          sel.track == track &&
+          sel.index == index,
+      onTap: () {
+        setState(() {
+          _selectedOverlay = (video: true, track: track, index: index);
+          _selectedClip = null;
+          _a1Sel = null;
+        });
+        _seekToEditMs(entry.startOffsetMs);
+      },
+    );
+  }
+
+  Widget _nxImageMediaTile(ImageOverlay overlay) {
+    return _nxMediaTileShell(
+      thumb: Image.file(
+        File(overlay.sourcePath),
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (BuildContext context, Object error,
+                StackTrace? stack) =>
+            const ColoredBox(
+          color: Color(0xFF23262D),
+          child: Icon(Icons.image_outlined, color: _nxMuted),
+        ),
+      ),
+      badge: _formatDuration(
+          Duration(milliseconds: overlay.endMs - overlay.startMs)),
+      selected: _selectedImageOverlayId == overlay.id,
+      onTap: () {
+        setState(() {
+          _selectedImageOverlayId = overlay.id;
+        });
+        _seekToEditMs(overlay.startMs);
+      },
+    );
+  }
+
+  String _nxTimecode(int ms) {
+    final int clamped = ms < 0 ? 0 : ms;
+    final int frames = ((clamped % 1000) * 30 ~/ 1000);
+    final int seconds = clamped ~/ 1000;
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(seconds ~/ 3600)}:${two((seconds ~/ 60) % 60)}:'
+        '${two(seconds % 60)}:${two(frames)}';
+  }
+
+  Widget _buildNxPreviewColumn() {
+    return Column(
+      children: <Widget>[
+        Expanded(child: _buildPreview(fill: true, nexora: true)),
+        _buildNxTransport(),
+      ],
+    );
+  }
+
+  Widget _buildNxTransport() {
+    final VideoPlayerController? controller = _controller;
+    final bool ready = controller != null && _videoReady;
+    Widget row(int positionMs, int totalMs, bool playing) {
+      return Container(
+        height: 34,
+        margin: const EdgeInsets.only(top: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: _nxPanel,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: _nxLine),
+        ),
+        child: Row(
+          children: <Widget>[
+            Flexible(
+              child: Text(
+              '${_nxTimecode(positionMs)} / ${_nxTimecode(totalMs)}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: _nxSilver,
+                fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+              ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            _nxIconBtn(
+              Icons.skip_previous,
+              'Previous clip',
+              ready && !_previewingExport
+                  ? () => _seekToBoundary(false, positionMs)
+                  : null,
+              box: 30,
+            ),
+            _nxIconBtn(
+              playing ? Icons.pause : Icons.play_arrow,
+              playing ? 'Pause' : 'Play',
+              ready ? _togglePlay : null,
+              size: 22,
+              box: 30,
+            ),
+            _nxIconBtn(
+              Icons.skip_next,
+              'Next clip',
+              ready && !_previewingExport
+                  ? () => _seekToBoundary(true, positionMs)
+                  : null,
+              box: 30,
+            ),
+            const SizedBox(width: 4),
+            _nxIconBtn(
+              Icons.fit_screen_outlined,
+              'Fit preview (reset zoom)',
+              _stageScale > 1.01 || _stageOffset != Offset.zero
+                  ? _resetStageZoom
+                  : null,
+              box: 30,
+            ),
+            _nxIconBtn(
+              Icons.fullscreen,
+              'Export frame',
+              _nxResolutionMenu,
+              box: 30,
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (!ready) {
+      return row(0, _editDurationMs, false);
+    }
+    return ValueListenableBuilder<VideoPlayerValue>(
+      valueListenable: controller,
+      builder:
+          (BuildContext context, VideoPlayerValue value, Widget? child) {
+        final bool editClock = !_previewingExport && _clips.isNotEmpty;
+        final int positionMs = editClock
+            ? _editPositionMs(value.position.inMilliseconds)
+            : value.position.inMilliseconds;
+        final int totalMs =
+            editClock ? _editDurationMs : value.duration.inMilliseconds;
+        return row(positionMs, totalMs, value.isPlaying);
+      },
+    );
+  }
+
+  // ---- Inspector ------------------------------------------------
+
+  Widget _nxSlider({
+    required String label,
+    required double value,
+    required double min,
+    required double max,
+    required String display,
+    required ValueChanged<double> onChanged,
+    ValueChanged<double>? onChangeEnd,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11.5, color: _nxMuted),
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: _nxPanel2,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: _nxLine),
+                ),
+                child: Text(
+                  display,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: _nxSilver,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SizedBox(
+            height: 26,
+            child: SliderTheme(
+              data: SliderThemeData(
+                activeTrackColor: _nxBlue,
+                inactiveTrackColor: _nxLine,
+                thumbColor: _nxSilver,
+                overlayColor: _nxBlue.withValues(alpha: 0.18),
+                trackHeight: 3,
+                thumbShape:
+                    const RoundSliderThumbShape(enabledThumbRadius: 7),
+                overlayShape:
+                    const RoundSliderOverlayShape(overlayRadius: 13),
+              ),
+              child: Slider(
+                value: value.clamp(min, max).toDouble(),
+                min: min,
+                max: max,
+                onChanged: onChanged,
+                onChangeEnd: onChangeEnd,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _nxNote(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(
+        text,
+        style: const TextStyle(fontSize: 10.5, height: 1.35, color: _nxMuted),
+      ),
+    );
+  }
+
+  Widget _nxSection(String label) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 6),
+      child: Text(
+        label,
+        style: const TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+          color: _nxSilver,
+        ),
+      ),
+    );
+  }
+
+  Widget _nxActionRow(IconData icon, String label, VoidCallback? onTap) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: _nxPanel2,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: _nxLine),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(icon,
+                  size: 16, color: onTap == null ? _nxLine : _nxSilver),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: onTap == null ? _nxMuted : _nxSilver,
+                  ),
+                ),
+              ),
+              const Icon(Icons.chevron_right, size: 15, color: _nxMuted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _nxNumberField({
+    required String label,
+    required double value,
+    required String suffix,
+    required ValueChanged<double> onSubmit,
+  }) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Text(label,
+            style: const TextStyle(fontSize: 11, color: _nxMuted)),
+        const SizedBox(width: 5),
+        SizedBox(
+          width: 52,
+          height: 30,
+          child: TextFormField(
+            key: ValueKey<String>('$label-${value.round()}$suffix'),
+            initialValue: '${value.round()}',
+            keyboardType:
+                const TextInputType.numberWithOptions(signed: true),
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 12, color: _nxSilver),
+            decoration: InputDecoration(
+              isDense: true,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+              suffixText: suffix,
+              suffixStyle:
+                  const TextStyle(fontSize: 10, color: _nxMuted),
+              filled: true,
+              fillColor: _nxPanel2,
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(7),
+                borderSide: const BorderSide(color: _nxLine),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(7),
+                borderSide: const BorderSide(color: _nxBlue),
+              ),
+            ),
+            onFieldSubmitted: (String text) {
+              final double? parsed = double.tryParse(text.trim());
+              if (parsed != null) onSubmit(parsed);
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildNxInspector() {
+    const List<({String id, String label})> tabs =
+        <({String id, String label})>[
+      (id: 'video', label: 'Video'),
+      (id: 'audio', label: 'Audio'),
+      (id: 'speed', label: 'Speed'),
+      (id: 'animation', label: 'Animation'),
+    ];
+    const List<({String id, String label})> subs =
+        <({String id, String label})>[
+      (id: 'basic', label: 'Basic'),
+      (id: 'ai', label: 'AI Tools'),
+      (id: 'mask', label: 'Mask'),
+      (id: 'enhance', label: 'Enhance'),
+    ];
+    return Container(
+      decoration: BoxDecoration(
+        color: _nxPanel,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _nxLine),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+            child: Row(
+              children: <Widget>[
+                for (final ({String id, String label}) t in tabs)
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() {
+                        _nxInspectorTab = t.id;
+                        _nxInspectorSub = 'basic';
+                      }),
+                      child: Container(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(
+                              color: _nxInspectorTab == t.id &&
+                                      _nxInspectorSub == 'basic'
+                                  ? _nxBlue
+                                  : Colors.transparent,
+                              width: 2,
+                            ),
+                          ),
+                        ),
+                        child: Text(
+                          t.label,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: _nxInspectorTab == t.id
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: _nxInspectorTab == t.id
+                                ? _nxSilver
+                                : _nxMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 2),
+            child: Row(
+              children: <Widget>[
+                for (final ({String id, String label}) s in subs) ...<Widget>[
+                  if (s.id != 'basic') const SizedBox(width: 5),
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => _nxSelectInspectorSub(s.id),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 5),
+                        decoration: BoxDecoration(
+                          color: _nxInspectorSub == s.id
+                              ? _nxBlue.withValues(alpha: 0.22)
+                              : _nxPanel2,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: _nxInspectorSub == s.id
+                                ? _nxBlue.withValues(alpha: 0.6)
+                                : _nxLine,
+                          ),
+                        ),
+                        child: Text(
+                          s.label,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: _nxInspectorSub == s.id
+                                ? _nxSilver
+                                : _nxMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+              child: _buildNxInspectorBody(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _nxSelectInspectorSub(String id) {
+    HapticFeedback.selectionClick();
+    setState(() => _nxInspectorSub = id);
+    if (id == 'ai') {
+      // AI Tools live in the left panel as the AI Studio
+      // family (the rail has no AI item in the mockup).
+      setState(() {
+        _nxRail = 'ai';
+        _tab = 4;
+        _nxClosePanels();
+      });
+    }
+  }
+
+  Widget _buildNxInspectorBody() {
+    switch (_nxInspectorSub) {
+      case 'ai':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            _nxSection('AI Tools'),
+            _nxNote(
+              'The AI Studio tools are in the left panel — '
+              'Connect AI, Match This Edit, AI Edit Session '
+              'and Best Thumbnail.',
+            ),
+            _nxActionRow(Icons.smart_toy_outlined, 'AI Edit Session',
+                () => _toggleAiPanel('session')),
+            _nxActionRow(Icons.compare_arrows, 'Match This Edit',
+                () => _toggleAiPanel('match')),
+            _nxActionRow(Icons.key_outlined, 'Connect AI',
+                () => _toggleAiPanel('connect')),
+          ],
+        );
+      case 'mask':
+        return _buildNxMaskBody();
+      case 'enhance':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            _nxSection('Enhance'),
+            _nxNote(
+              'One-tap grade and the clarity tools, from the '
+              'Color Studio engine.',
+            ),
+            _nxActionRow(
+              Icons.auto_fix_high,
+              'Auto Grade',
+              _autoGrading ? null : _applyAutoGrade,
+            ),
+            _nxActionRow(Icons.contrast, 'Clarity & Sharpen', () {
+              setState(() {
+                _nxRail = 'adjust';
+                _tab = 1;
+              });
+              _openGradePanelAt('effects');
+            }),
+            _nxActionRow(Icons.tune, 'Adjust (Color Studio)', () {
+              setState(() {
+                _nxRail = 'adjust';
+                _tab = 1;
+              });
+              if (!_gradeOpen) _toggleGradePanel();
+            }),
+            _nxActionRow(Icons.show_chart, 'Color Scopes', () {
+              setState(() {
+                _nxRail = 'adjust';
+                _tab = 1;
+              });
+              if (_colorPanel != 'scopes') _toggleColorPanel('scopes');
+            }),
+          ],
+        );
+      default:
+        break;
+    }
+    switch (_nxInspectorTab) {
+      case 'audio':
+        return _buildNxAudioBody();
+      case 'speed':
+        return _buildNxSpeedBody();
+      case 'animation':
+        return _buildNxAnimationBody();
+      default:
+        return _buildNxVideoBody();
+    }
+  }
+
+  Widget _buildNxMaskBody() {
+    final ({bool video, int track, int index})? sel = _selectedOverlay;
+    final bool hasOverlay = sel != null &&
+        sel.video &&
+        sel.track >= 0 &&
+        sel.track < _vTracks.length &&
+        sel.index >= 0 &&
+        sel.index < _vTracks[sel.track].length;
+    final List<Widget> children = <Widget>[
+      _nxSection('Mask'),
+    ];
+    if (hasOverlay) {
+      final OverlayClip entry = _vTracks[sel!.track][sel.index];
+      const List<({String? kind, String label})> kinds =
+          <({String? kind, String label})>[
+        (kind: null, label: 'None'),
+        (kind: 'linear', label: 'Linear'),
+        (kind: 'mirror', label: 'Mirror'),
+        (kind: 'rect', label: 'Rect'),
+        (kind: 'oval', label: 'Oval'),
+      ];
+      children.add(_nxNote(
+          'Mask shape for the selected overlay clip. Edge and '
+          'feather live in Overlay FX.'));
+      children.add(
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            for (final ({String? kind, String label}) k in kinds)
+              GestureDetector(
+                onTap: () => _updateVideoEntry(
+                  sel!.track,
+                  sel.index,
+                  (OverlayClip e) => k.kind == null
+                      ? e.copyWith(clearMask: true)
+                      : e.copyWith(maskKind: k.kind),
+                ),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: entry.maskKind == k.kind
+                        ? _nxBlue.withValues(alpha: 0.22)
+                        : _nxPanel2,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: entry.maskKind == k.kind
+                          ? _nxBlue.withValues(alpha: 0.6)
+                          : _nxLine,
+                    ),
+                  ),
+                  child: Text(
+                    k.label,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color:
+                          entry.maskKind == k.kind ? _nxSilver : _nxMuted,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+      children.add(const SizedBox(height: 10));
+    } else {
+      children.add(_nxNote(
+        'Select an overlay clip on the timeline to mask it, '
+        'or use Mask Blur on the picture.',
+      ));
+    }
+    children.add(_nxActionRow(Icons.blur_circular, 'Mask Blur', () {
+      setState(() {
+        _nxRail = 'adjust';
+        _tab = 1;
+      });
+      if (_colorPanel != 'mask') _toggleColorPanel('mask');
+    }));
+    children.add(_nxActionRow(Icons.tune, 'Overlay FX (mask edge)', () {
+      setState(() {
+        _nxRail = 'effects';
+        _tab = 2;
+      });
+      if (_fxPanel != 'overlayfx') _toggleFxPanel('overlayfx');
+    }));
+    children.add(_nxActionRow(Icons.gradient, 'Chroma Key', () {
+      setState(() {
+        _nxRail = 'effects';
+        _tab = 2;
+      });
+      if (_fxPanel != 'chroma') _toggleFxPanel('chroma');
+    }));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+
+  /// The inspector's V1 target: the selected clip, else the
+  /// clip under the playhead.
+  int? get _nxClipTarget {
+    final int? selected = _validSelectedClip;
+    if (selected != null) return selected;
+    if (_clips.isEmpty) return null;
+    return _currentClipIndex.clamp(0, _clips.length - 1).toInt();
+  }
+
+  ({int track, int index, OverlayClip entry})? get _nxOverlayTarget {
+    final ({bool video, int track, int index})? sel = _selectedOverlay;
+    if (sel == null || !sel.video) return null;
+    if (sel.track < 0 || sel.track >= _vTracks.length) return null;
+    if (sel.index < 0 || sel.index >= _vTracks[sel.track].length) {
+      return null;
+    }
+    return (
+      track: sel.track,
+      index: sel.index,
+      entry: _vTracks[sel.track][sel.index],
+    );
+  }
+
+  Widget _buildNxVideoBody() {
+    final ({int track, int index, OverlayClip entry})? overlay =
+        _nxOverlayTarget;
+    if (overlay != null) {
+      return _buildNxOverlayVideoBody(overlay);
+    }
+    final int? target = _nxClipTarget;
+    if (target == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _nxSection('Transform'),
+          _nxNote('Import a video, then select a clip to '
+              'transform it here.'),
+          _nxActionRow(Icons.file_upload_outlined, 'Import video',
+              _importing ? null : _onImportTileTap),
+        ],
+      );
+    }
+    final EditClip clip = _clips[target];
+    // A V1 clip's transform is keyframed (there is no static
+    // transform on the base picture): the sliders write the
+    // transform keyframe at the playhead, exactly like the
+    // Keyframes panel's channel sliders.
+    final int startMs = _clipStartOffset(target);
+    final int localMs =
+        (_kfPlayheadMs - startMs).clamp(0, clip.editDurationMs).toInt();
+    final Map<String, double> frame = <String, double>{
+      'x': 0.5,
+      'y': 0.5,
+      'scale': 1.0,
+      'rot': 0.0,
+    };
+    for (final String channel in frame.keys.toList()) {
+      final double? v = clip.kf.value(channel, localMs);
+      if (v != null) frame[channel] = v;
+    }
+    void writeChannel(String channel, double value,
+        {bool persist = false}) {
+      final Map<String, double> next = Map<String, double>.of(frame)
+        ..[channel] = value;
+      final KfPoint? existing = clip.kf.pointAt(localMs);
+      final KfPoint point = KfPoint(
+        tMs: localMs,
+        easing: existing?.easing ?? _kfEasingChoice,
+        v: next,
+      );
+      _kfApplyTrack('clip:$target', clip.kf.upsert(point),
+          persist: persist);
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _nxSection('Transform · Clip ${target + 1}'),
+        _nxNote(
+          'Writes the transform keyframe at the playhead '
+          '(${_formatDuration(Duration(milliseconds: localMs))} '
+          'into this clip).',
+        ),
+        _nxSlider(
+          label: 'Scale',
+          value: frame['scale']! * 100,
+          min: 25,
+          max: 400,
+          display: '${(frame['scale']! * 100).round()}%',
+          onChanged: (double v) => writeChannel('scale', v / 100),
+          onChangeEnd: (double v) =>
+              writeChannel('scale', v / 100, persist: true),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text('Position',
+                    style: TextStyle(fontSize: 11.5, color: _nxMuted)),
+              ),
+              _nxNumberField(
+                label: 'X',
+                value: frame['x']! * 100,
+                suffix: '%',
+                onSubmit: (double v) =>
+                    writeChannel('x', (v / 100).clamp(0.0, 1.0).toDouble(),
+                        persist: true),
+              ),
+              const SizedBox(width: 8),
+              _nxNumberField(
+                label: 'Y',
+                value: frame['y']! * 100,
+                suffix: '%',
+                onSubmit: (double v) =>
+                    writeChannel('y', (v / 100).clamp(0.0, 1.0).toDouble(),
+                        persist: true),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text('Rotate',
+                    style: TextStyle(fontSize: 11.5, color: _nxMuted)),
+              ),
+              _nxNumberField(
+                label: '',
+                value: frame['rot']!,
+                suffix: '°',
+                onSubmit: (double v) => writeChannel(
+                    'rot', v.clamp(-180.0, 180.0).toDouble(),
+                    persist: true),
+              ),
+              _nxIconBtn(
+                Icons.restart_alt,
+                'Reset rotation',
+                () => writeChannel('rot', 0, persist: true),
+                size: 16,
+              ),
+            ],
+          ),
+        ),
+        _nxNote(
+          'Blend and opacity apply to overlay clips — select '
+          'one on a V2+ lane to edit them here.',
+        ),
+        _nxActionRow(Icons.content_cut, 'Trim clip', () {
+          setState(() {
+            _nxRail = 'media';
+            _tab = 0;
+          });
+          if (!_trimOpen) _toggleTrim();
+        }),
+        _nxActionRow(
+          clip.muted ? Icons.volume_off : Icons.volume_up,
+          clip.muted ? 'Unmute clip' : 'Mute clip',
+          _validSelectedClip == target ? _toggleSelectedClipMuted : null,
+        ),
+        _nxActionRow(Icons.call_split, 'Separate audio',
+            _validSelectedClip == target ? _separateAudio : null),
+        if (Platform.isAndroid)
+          _nxActionRow(Icons.swap_horiz, 'Reverse clip',
+              _reversing ? null : _toggleReverse),
+      ],
+    );
+  }
+
+  Widget _buildNxOverlayVideoBody(
+      ({int track, int index, OverlayClip entry}) overlay) {
+    final OverlayClip entry = overlay.entry;
+    void upd(OverlayClip Function(OverlayClip) fn,
+        {bool persist = true}) {
+      _updateVideoEntry(overlay.track, overlay.index, fn,
+          persist: persist);
+    }
+
+    const List<({String kind, String label})> blendKinds =
+        <({String kind, String label})>[
+      (kind: 'normal', label: 'Normal'),
+      (kind: 'overlay', label: 'Overlay'),
+      (kind: 'darken', label: 'Darken'),
+      (kind: 'lighten', label: 'Lighten'),
+      (kind: 'screen', label: 'Screen'),
+      (kind: 'multiply', label: 'Multiply'),
+    ];
+    final double gx = entry.gx ?? 0.825;
+    final double gy = entry.gy ?? 0.8;
+    final double gw = entry.gw ?? 0.35;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _nxSection(
+            'Transform · ${_videoTrackLabel(overlay.track)} clip '
+            '${overlay.index + 1}'),
+        if (!entry.hasGeometry)
+          _nxNote(
+            'Corner inset placement — moving a slider gives '
+            'this overlay free placement.',
+          ),
+        _nxSlider(
+          label: 'Scale (width)',
+          value: gw * 100,
+          min: 10,
+          max: 100,
+          display: '${(gw * 100).round()}%',
+          onChanged: (double v) => upd(
+            (OverlayClip e) =>
+                e.copyWith(gx: gx, gy: gy, gw: v / 100),
+            persist: false,
+          ),
+          onChangeEnd: (double v) => _persistOverlays(),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text('Position',
+                    style: TextStyle(fontSize: 11.5, color: _nxMuted)),
+              ),
+              _nxNumberField(
+                label: 'X',
+                value: gx * 100,
+                suffix: '%',
+                onSubmit: (double v) => upd(
+                  (OverlayClip e) => e.copyWith(
+                    gx: (v / 100).clamp(0.0, 1.0).toDouble(),
+                    gy: gy,
+                    gw: gw,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _nxNumberField(
+                label: 'Y',
+                value: gy * 100,
+                suffix: '%',
+                onSubmit: (double v) => upd(
+                  (OverlayClip e) => e.copyWith(
+                    gx: gx,
+                    gy: (v / 100).clamp(0.0, 1.0).toDouble(),
+                    gw: gw,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text('Rotate',
+                    style: TextStyle(fontSize: 11.5, color: _nxMuted)),
+              ),
+              _nxNumberField(
+                label: '',
+                value: entry.rotationDeg,
+                suffix: '°',
+                onSubmit: (double v) => upd(
+                  (OverlayClip e) => e.copyWith(
+                      rotationDeg: v.clamp(-180.0, 180.0).toDouble()),
+                ),
+              ),
+              _nxIconBtn(
+                Icons.restart_alt,
+                'Reset rotation',
+                () => upd(
+                    (OverlayClip e) => e.copyWith(rotationDeg: 0)),
+                size: 16,
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text('Blend',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: _nxSilver)),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: _nxPanel2,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: _nxLine),
+                ),
+                child: DropdownButton<String>(
+                  value: blendKinds.any(
+                          (({String kind, String label}) k) =>
+                              k.kind == entry.blendMode)
+                      ? entry.blendMode
+                      : 'normal',
+                  dropdownColor: _nxPanel2,
+                  underline: const SizedBox.shrink(),
+                  icon: const Icon(Icons.keyboard_arrow_down,
+                      size: 16, color: _nxMuted),
+                  style:
+                      const TextStyle(fontSize: 12, color: _nxSilver),
+                  items: <DropdownMenuItem<String>>[
+                    for (final ({String kind, String label}) k
+                        in blendKinds)
+                      DropdownMenuItem<String>(
+                        value: k.kind,
+                        child: Text(k.label),
+                      ),
+                  ],
+                  onChanged: (String? kind) {
+                    if (kind == null) return;
+                    upd((OverlayClip e) =>
+                        e.copyWith(blendMode: kind));
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        _nxSlider(
+          label: 'Opacity',
+          value: entry.opacity * 100,
+          min: 0,
+          max: 100,
+          display: '${(entry.opacity * 100).round()}%',
+          onChanged: (double v) => upd(
+            (OverlayClip e) => e.copyWith(opacity: v / 100),
+            persist: false,
+          ),
+          onChangeEnd: (double v) => _persistOverlays(),
+        ),
+        _nxActionRow(Icons.tune, 'Overlay FX (blur, mask, outline)', () {
+          setState(() {
+            _nxRail = 'effects';
+            _tab = 2;
+            _overlayFxTargetKey =
+                'video:${overlay.track}:${overlay.index}';
+          });
+          if (_fxPanel != 'overlayfx') _toggleFxPanel('overlayfx');
+        }),
+      ],
+    );
+  }
+
+  Widget _buildNxAudioBody() {
+    final AudioSettings? s = _audioTargetSettings;
+    if (s == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _nxSection('Audio'),
+          _nxNote('Import media first — volume and fades for '
+              'the selected clip live here.'),
+        ],
+      );
+    }
+    final int dur = _audioTargetDurationMs;
+    final double fadeMax =
+        dur.toDouble().clamp(1, 1 << 30).toDouble();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _nxSection('Audio · $_audioTargetLabel'),
+        _nxSlider(
+          label: 'Volume',
+          value: s.volume * 100,
+          min: 0,
+          max: 200,
+          display: '${(s.volume * 100).round()}%',
+          onChanged: (double v) =>
+              _applyTargetAudio(s.copyWith(volume: v / 100)),
+        ),
+        _nxSlider(
+          label: 'Fade in',
+          value: s.fadeInMs.toDouble(),
+          min: 0,
+          max: fadeMax,
+          display: '${s.fadeInMs} ms',
+          onChanged: (double v) =>
+              _applyTargetAudio(s.copyWith(fadeInMs: v.round())),
+        ),
+        _nxSlider(
+          label: 'Fade out',
+          value: s.fadeOutMs.toDouble(),
+          min: 0,
+          max: fadeMax,
+          display: '${s.fadeOutMs} ms',
+          onChanged: (double v) =>
+              _applyTargetAudio(s.copyWith(fadeOutMs: v.round())),
+        ),
+        _nxActionRow(Icons.audiotrack, 'Audio Tools', () {
+          setState(() {
+            _nxRail = 'audio';
+            _tab = 3;
+          });
+          if (_audioPanel != 'tools') _toggleAudioPanel('tools');
+        }),
+        _nxActionRow(Icons.show_chart, 'Volume Envelope', () {
+          setState(() {
+            _nxRail = 'audio';
+            _tab = 3;
+          });
+          if (_audioPanel != 'envelope') {
+            _toggleAudioPanel('envelope');
+          }
+        }),
+        _nxActionRow(Icons.waves, 'Noise Reduce', () {
+          setState(() {
+            _nxRail = 'audio';
+            _tab = 3;
+          });
+          if (_audioPanel != 'noise') _toggleAudioPanel('noise');
+        }),
+      ],
+    );
+  }
+
+  Widget _buildNxSpeedBody() {
+    final int? target = _nxClipTarget;
+    if (target == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _nxSection('Speed'),
+          _nxNote('Import a video first — clip speed and the '
+              'speed curve live here.'),
+        ],
+      );
+    }
+    final EditClip clip = _clips[target];
+    final double shown = _nxSpeedDraft ?? clip.speed;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _nxSection('Speed · Clip ${target + 1}'),
+        _nxSlider(
+          label: 'Rate',
+          value: shown,
+          min: 0.25,
+          max: 4,
+          display: '${shown.toStringAsFixed(2)}×',
+          onChanged: (double v) =>
+              setState(() => _nxSpeedDraft = v),
+          onChangeEnd: (double v) {
+            setState(() => _nxSpeedDraft = null);
+            _applySpeed(v);
+          },
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            for (final double rate in _speedRates)
+              GestureDetector(
+                onTap: () => _applySpeed(rate),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: clip.speed == rate
+                        ? _nxBlue.withValues(alpha: 0.22)
+                        : _nxPanel2,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: clip.speed == rate
+                          ? _nxBlue.withValues(alpha: 0.6)
+                          : _nxLine,
+                    ),
+                  ),
+                  child: Text(
+                    '${rate}×',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: clip.speed == rate ? _nxSilver : _nxMuted,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        _nxActionRow(Icons.show_chart, 'Speed curve', () {
+          setState(() {
+            _nxRail = 'transitions';
+            _tab = 0;
+          });
+          if (!_speedOpen) _toggleSpeedPanel();
+        }),
+        if (Platform.isAndroid)
+          _nxActionRow(Icons.swap_horiz, 'Reverse clip',
+              _reversing ? null : _toggleReverse),
+      ],
+    );
+  }
+
+  Widget _buildNxAnimationBody() {
+    final String? key = _nxKeyframeTargetKey();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _nxSection('Animation'),
+        _nxNote(
+          key == null
+              ? 'Select a clip, overlay or text on the '
+                  'timeline to animate it.'
+              : 'Keyframes, easing and motion for the '
+                  'selected item.',
+        ),
+        _nxActionRow(
+          Icons.diamond_outlined,
+          'Keyframes',
+          key == null ? null : () => _openKeyframesFor(key),
+        ),
+        _nxActionRow(Icons.animation, 'Animation presets', () {
+          setState(() {
+            _nxRail = 'effects';
+            _tab = 2;
+          });
+          if (_fxPanel != 'animation') _toggleFxPanel('animation');
+        }),
+        _nxActionRow(Icons.swap_horiz, 'Transition', () {
+          setState(() {
+            _nxRail = 'transitions';
+            _tab = 0;
+          });
+          if (!_transitionOpen) _toggleTransitionPanel();
+        }),
+        _nxActionRow(Icons.gps_fixed, 'Auto Follow', () {
+          setState(() {
+            _nxRail = 'effects';
+            _tab = 2;
+          });
+          if (_fxPanel != 'follow') _toggleFxPanel('follow');
+        }),
+        _nxActionRow(Icons.videocam_outlined, 'Camera', () {
+          setState(() {
+            _nxRail = 'effects';
+            _tab = 2;
+          });
+          if (_fxPanel != 'camera') _toggleFxPanel('camera');
+        }),
+      ],
+    );
+  }
+
+  String? _nxKeyframeTargetKey() {
+    final ({bool video, int track, int index})? sel = _selectedOverlay;
+    if (sel != null && sel.video) {
+      return 'video:${sel.track}:${sel.index}';
+    }
+    if (_selectedTextId != null) return 'text:$_selectedTextId';
+    final int? clip = _nxClipTarget;
+    if (clip != null) return 'clip:$clip';
+    return null;
+  }
+
+  // ---- Timeline toolbar + floating card --------------------------
+
+  bool get _nxHasSelection =>
+      _validSelectedClip != null ||
+      _selectedOverlay != null ||
+      _validA1Sel != null ||
+      _selectedTextId != null;
+
+  void _nxClearSelection() {
+    setState(() {
+      _selectedClip = null;
+      _selectedOverlay = null;
+      _a1Sel = null;
+      _selectedTextId = null;
+      _selectedImageOverlayId = null;
+    });
+  }
+
+  void _nxDeleteSelection() {
+    if (_validA1Sel != null) {
+      _silenceSelectedAudioSeg();
+    } else if (_selectedOverlay != null) {
+      _deleteSelectedOverlay();
+    } else if (_selectedTextId != null) {
+      _deleteSelectedText();
+    } else if (_validSelectedClip != null) {
+      _deleteSelectedClip();
+    }
+  }
+
+  /// Duplicate the selected item (the floating card's
+  /// Duplicate): a V1 clip copies in right after itself, an
+  /// overlay/text copy lands one duration later. Every copy
+  /// routes through the same persist (and undo history) as
+  /// the original's edits.
+  void _nxDuplicateSelection() {
+    final ({bool video, int track, int index})? sel = _selectedOverlay;
+    if (sel != null) {
+      final List<List<OverlayClip>> tracks =
+          sel.video ? _vTracks : _aTracks;
+      if (sel.track < 0 || sel.track >= tracks.length) return;
+      final List<OverlayClip> entries = tracks[sel.track];
+      if (sel.index < 0 || sel.index >= entries.length) return;
+      final OverlayClip entry = entries[sel.index];
+      final OverlayClip copy = entry.copyWith(
+        startOffsetMs: entry.startOffsetMs + entry.durationMs,
+      );
+      setState(() {
+        tracks[sel.track] = <OverlayClip>[
+          ...entries.sublist(0, sel.index + 1),
+          copy,
+          ...entries.sublist(sel.index + 1),
+        ];
+        _selectedOverlay =
+            (video: sel.video, track: sel.track, index: sel.index + 1);
+      });
+      _persistOverlays();
+      return;
+    }
+    final TextItem? text = _selectedText;
+    if (text != null) {
+      final int span = text.endMs - text.startMs;
+      final TextItem copy = TextItem(
+        id: 't${DateTime.now().microsecondsSinceEpoch}',
+        text: text.text,
+        startMs: text.startMs + span,
+        endMs: text.endMs + span,
+        x: text.x,
+        y: text.y,
+        size: text.size,
+        colorArgb: text.colorArgb,
+        bold: text.bold,
+        anim: text.anim,
+        trackId: text.trackId,
+        kf: text.kf,
+        behindOverlays: text.behindOverlays,
+        glowColorArgb: text.glowColorArgb,
+        glowStrength: text.glowStrength,
+        nullId: text.nullId,
+        depth: text.depth,
+      );
+      setState(() {
+        _texts = <TextItem>[..._texts, copy];
+        _selectedTextId = copy.id;
+      });
+      _persistTexts();
+      return;
+    }
+    final int? index = _validA1Sel?.clip ?? _validSelectedClip;
+    if (index == null || index < 0 || index >= _clips.length) return;
+    setState(() {
+      _clips = <EditClip>[
+        ..._clips.sublist(0, index + 1),
+        _clips[index],
+        ..._clips.sublist(index + 1),
+      ];
+      _selectedClip = index + 1;
+      _a1Sel = null;
+      if (index < _currentClipIndex) _currentClipIndex += 1;
+    });
+    _persistClips();
+  }
+
+  Widget _buildNxTimelineToolbar(int totalMs) {
+    Widget btn(IconData icon, String tooltip, VoidCallback? onPressed) {
+      return _nxIconBtn(icon, tooltip, onPressed, size: 17);
+    }
+
+    return SizedBox(
+      height: 30,
+      child: Row(
+        children: <Widget>[
+          btn(
+            Icons.chevron_left,
+            'Clear selection',
+            _nxHasSelection ? _nxClearSelection : null,
+          ),
+          btn(
+            Icons.delete_outline,
+            'Delete selected',
+            _nxHasSelection && !_previewingExport
+                ? _nxDeleteSelection
+                : null,
+          ),
+          btn(
+            Icons.content_cut,
+            'Split at playhead',
+            _previewingExport ? null : _splitAtPlayhead,
+          ),
+          btn(
+            Icons.crop,
+            'Trim clip',
+            _canTrim
+                ? () {
+                    setState(() {
+                      _nxRail = 'media';
+                      _tab = 0;
+                    });
+                    if (!_trimOpen) _toggleTrim();
+                  }
+                : null,
+          ),
+          btn(
+            Icons.copy_outlined,
+            'Duplicate selected',
+            _nxHasSelection && !_previewingExport
+                ? _nxDuplicateSelection
+                : null,
+          ),
+          btn(Icons.undo, 'Undo',
+              _undoStack.isEmpty ? null : _undo),
+          btn(Icons.redo, 'Redo',
+              _redoStack.isEmpty ? null : _redo),
+          const Spacer(),
+          btn(
+            Icons.playlist_add,
+            'Add track',
+            _previewingExport ? null : _openAddTrackMenu,
+          ),
+          btn(
+            Icons.remove,
+            'Zoom timeline out',
+            totalMs > 0 ? () => _zoomTimelineBy(1 / 1.5) : null,
+          ),
+          GestureDetector(
+            onTap: _timelinePps == null ? null : _resetTimelineZoom,
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: _nxPanel2,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: _nxLine),
+              ),
+              child: Text(
+                _timelinePps == null
+                    ? 'Fit'
+                    : '${_timelinePps!.toStringAsFixed(0)} px/s',
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  color: _timelinePps == null ? _nxMuted : _nxSilver,
+                ),
+              ),
+            ),
+          ),
+          btn(
+            Icons.add,
+            'Zoom timeline in',
+            totalMs > 0 ? () => _zoomTimelineBy(1.5) : null,
+          ),
+          // Room for the floating action card at the right.
+          const SizedBox(width: 76),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNxFloatingCard() {
+    final String? key = _nxKeyframeTargetKey();
+    Widget item(
+        IconData icon, String label, VoidCallback? onTap) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          width: 64,
+          height: 32,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(icon,
+                  size: 16, color: onTap == null ? _nxLine : _nxSilver),
+              const SizedBox(height: 1),
+              Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 8.5,
+                  fontWeight: FontWeight.w600,
+                  color: onTap == null ? _nxMuted : _nxSilver,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: _nxPanel2.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _nxLine),
+        boxShadow: const <BoxShadow>[
+          BoxShadow(
+            color: Color(0x66000000),
+            blurRadius: 10,
+            offset: Offset(0, 3),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          item(
+            Icons.diamond_outlined,
+            'Keyframe',
+            key == null ? null : () => _openKeyframesFor(key),
+          ),
+          item(
+            Icons.show_chart,
+            'Curve',
+            _clips.isEmpty
+                ? null
+                : () {
+                    // Speed curve for a V1 clip; easing curve
+                    // (the Keyframes panel) for overlays/text.
+                    if (_selectedOverlay != null ||
+                        _selectedTextId != null) {
+                      if (key != null) _openKeyframesFor(key);
+                    } else {
+                      setState(() {
+                        _nxRail = 'transitions';
+                        _tab = 0;
+                      });
+                      if (!_speedOpen) _toggleSpeedPanel();
+                    }
+                  },
+          ),
+          item(
+            Icons.copy_outlined,
+            'Duplicate',
+            _nxHasSelection && !_previewingExport
+                ? _nxDuplicateSelection
+                : null,
+          ),
+          item(
+            Icons.delete_outline,
+            'Delete',
+            _nxHasSelection && !_previewingExport
+                ? _nxDeleteSelection
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLandscapeScaffoldClassic() {
     return Scaffold(
       body: Container(
         decoration: const BoxDecoration(
@@ -9662,13 +12106,19 @@ class _EditorScreenState extends State<EditorScreen> {
   /// in the same edit, or the dock allocation drifts (that
   /// drift is what painted the +63 build's 71px overflow
   /// banner across the dock).
-  double _timelineEstimate({required bool slim, required bool mini}) {
-    final double gapH = (mini || slim) ? 3 : 4;
-    double v1 = (_filmstripOpen && !_previewingExport)
-        ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
-        : (mini ? 32 : 34);
-    double text = mini ? 24 : (slim ? 27 : 30);
-    double lane = mini ? 30 : (slim ? 32 : 34);
+  double _timelineEstimate({
+    required bool slim,
+    required bool mini,
+    bool nexora = false,
+  }) {
+    final double gapH = (mini || slim || nexora) ? 3 : 4;
+    double v1 = nexora
+        ? 34
+        : ((_filmstripOpen && !_previewingExport)
+            ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
+            : (mini ? 32 : 34));
+    double text = nexora ? 22 : (mini ? 24 : (slim ? 27 : 30));
+    double lane = nexora ? 26 : (mini ? 30 : (slim ? 32 : 34));
     final int extras =
         _previewingExport ? 0 : _vTracks.length + _aTracks.length;
     double heightsSum = v1 + lane * (1 + extras);
@@ -9676,13 +12126,15 @@ class _EditorScreenState extends State<EditorScreen> {
     final int laneCount = 2 + (_previewingExport ? 0 : 1 + extras);
     final double natural = heightsSum + gapH * (laneCount - 1);
     double lanes = natural;
-    final double allowance =
-        MediaQuery.sizeOf(context).longestSide * 0.40;
+    final double allowance = nexora
+        ? 90
+        : MediaQuery.sizeOf(context).longestSide * 0.40;
     if (natural > allowance && natural > 0) {
       final double s = allowance / natural;
-      v1 = math.max(16, v1 * s);
-      text = math.max(16, text * s);
-      lane = math.max(16, lane * s);
+      final double floor = nexora ? 14 : 16;
+      v1 = math.max(floor, v1 * s);
+      text = math.max(floor, text * s);
+      lane = math.max(floor, lane * s);
       double scaled = v1 + lane * (1 + extras);
       if (!_previewingExport) scaled += text;
       lanes = scaled + gapH * (laneCount - 1);
@@ -9691,6 +12143,14 @@ class _EditorScreenState extends State<EditorScreen> {
     // header, the 2px gap, the ruler row (15px + one lane
     // gap, design round +70), the lanes, the 4px gap, the
     // bottom control row, the bottom padding.
+    if (nexora) {
+      // Nexora landscape: 4 top pad + 30 toolbar + 2 gap +
+      // 15 ruler + lane gap + lanes + 4 bottom pad. No
+      // transport header (it lives under the preview) and
+      // no bottom control row (zoom / add-track moved into
+      // the toolbar).
+      return 4 + 30 + 2 + 15 + gapH + lanes + 4;
+    }
     return (mini ? 5 : 7) +
         46 +
         2 +
@@ -25051,7 +27511,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// this block, so the lanes carry only the static end labels.
   /// Lanes are assembled from a small spec list so future lanes
   /// slot in as extra rows.
-  Widget _buildTimeline({bool slim = false, bool mini = false}) {
+  Widget _buildTimeline({
+    bool slim = false,
+    bool mini = false,
+    bool nexora = false,
+  }) {
     final VideoPlayerController controller = _controller!;
     final int totalMs =
         _previewingExport ? _durationMs : _editDurationMs;
@@ -25059,7 +27523,7 @@ class _EditorScreenState extends State<EditorScreen> {
         !_previewingExport ? _validSelectedClip : null;
     final ({bool video, int track, int index})? selectedOverlay =
         !_previewingExport ? _selectedOverlay : null;
-    const double headerWidth = 30;
+    final double headerWidth = nexora ? 44 : 30;
     const double headerGap = 6;
     // Lane heights by budget tier (layout rescue): the rack
     // slims on short screens, and a scale guard caps the
@@ -25067,12 +27531,14 @@ class _EditorScreenState extends State<EditorScreen> {
     // and track count can push the stage off screen or
     // overflow the column — extra tracks shrink the lanes
     // a little instead of eating the preview.
-    final double gapH = (mini || slim) ? 3 : 4;
-    double v1Height = (_filmstripOpen && !_previewingExport)
-        ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
-        : (mini ? 32 : 34);
-    double textHeight = mini ? 24 : (slim ? 27 : 30);
-    double laneHeight = mini ? 30 : (slim ? 32 : 34);
+    final double gapH = (mini || slim || nexora) ? 3 : 4;
+    double v1Height = nexora
+        ? 34
+        : ((_filmstripOpen && !_previewingExport)
+            ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
+            : (mini ? 32 : 34));
+    double textHeight = nexora ? 22 : (mini ? 24 : (slim ? 27 : 30));
+    double laneHeight = nexora ? 26 : (mini ? 30 : (slim ? 32 : 34));
     {
       double heightsSum = v1Height +
           laneHeight *
@@ -25086,13 +27552,15 @@ class _EditorScreenState extends State<EditorScreen> {
               ? 0
               : 1 + _vTracks.length + _aTracks.length);
       final double natural = heightsSum + gapH * (laneCount - 1);
-      final double allowance =
-          MediaQuery.sizeOf(context).longestSide * 0.40;
+      final double allowance = nexora
+          ? 90
+          : MediaQuery.sizeOf(context).longestSide * 0.40;
       if (natural > allowance && natural > 0) {
         final double s = allowance / natural;
-        v1Height = math.max(16, v1Height * s);
-        textHeight = math.max(16, textHeight * s);
-        laneHeight = math.max(16, laneHeight * s);
+        final double floor = nexora ? 14 : 16;
+        v1Height = math.max(floor, v1Height * s);
+        textHeight = math.max(floor, textHeight * s);
+        laneHeight = math.max(floor, laneHeight * s);
       }
     }
     final bool showBar = !_previewingExport &&
@@ -25103,11 +27571,16 @@ class _EditorScreenState extends State<EditorScreen> {
             _partsMode);
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, mini ? 5 : 7, 16, 5),
+      padding: nexora
+          ? const EdgeInsets.fromLTRB(8, 4, 8, 4)
+          : EdgeInsets.fromLTRB(16, mini ? 5 : 7, 16, 5),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          _buildTransportHeader(),
+          if (nexora)
+            _buildNxTimelineToolbar(totalMs)
+          else
+            _buildTransportHeader(),
           const SizedBox(height: 2),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
@@ -25276,6 +27749,7 @@ class _EditorScreenState extends State<EditorScreen> {
                               _laneHeader(
                                 lanes[i].label,
                                 lanes[i].height,
+                                width: headerWidth,
                                 muted: lanes[i].muted,
                                 muteControl: lanes[i].muteControl,
                                 onTap: lanes[i].onHeaderTap,
@@ -25571,7 +28045,7 @@ class _EditorScreenState extends State<EditorScreen> {
               // stage. It overlays the lanes' top, aligned to
               // the selected span's visible centre; deselect
               // (or an export preview) dismisses it.
-              if (showBar)
+              if (showBar && !nexora)
                 Positioned(
                   top: 15 + gapH,
                   left: headerWidth + headerGap,
@@ -25588,6 +28062,7 @@ class _EditorScreenState extends State<EditorScreen> {
           );
             },
           ),
+          if (!nexora) ...<Widget>[
           const SizedBox(height: 4),
           // The bottom control row (layout rescue): the +
           // Track chip (it never disappears — tracks are
@@ -25674,6 +28149,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ],
             ),
           ),
+          ],
         ],
       ),
     );
@@ -25794,6 +28270,7 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _laneHeader(
     String label,
     double height, {
+    double width = 30,
     bool muted = false,
     bool muteControl = false,
     VoidCallback? onTap,
@@ -25805,7 +28282,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // their lanes' contents.
     final bool isVideoLane = label.startsWith('V');
     final Widget chip = Container(
-      width: 30,
+      width: width,
       height: height,
       decoration: BoxDecoration(
         color: isVideoLane
@@ -33436,10 +35913,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// photo stage's compare pill in the content) read over
   /// the picture's own bottom edge. Either way the overlay
   /// never takes a gesture (IgnorePointer throughout).
-  Widget _stageFrameOverlay({bool fullBleed = false}) {
+  Widget _stageFrameOverlay({bool fullBleed = false, bool nexora = false}) {
     Widget corner(bool top, bool left) {
-      const BorderSide gold = BorderSide(
-        color: VydraColors.silver,
+      final BorderSide gold = BorderSide(
+        color: nexora ? _nxSilver : VydraColors.silver,
         width: 2,
       );
       return Positioned(
@@ -33491,7 +35968,7 @@ class _EditorScreenState extends State<EditorScreen> {
               corner(false, true),
               corner(false, false),
             ],
-            if (!_photoMode && _controller != null && _videoReady)
+            if (!nexora && !_photoMode && _controller != null && _videoReady)
               Positioned(
                 left: 0,
                 right: 0,
@@ -33561,7 +36038,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// not a letterboxed 16:9 one), capped at ~55% of the screen
   /// height and centered; before load — and for photo projects,
   /// which have no controller — the 16:9 placeholder frame stays.
-  Widget _buildPreview({bool fill = false, bool fullBleed = false}) {
+  Widget _buildPreview({
+    bool fill = false,
+    bool fullBleed = false,
+    bool nexora = false,
+  }) {
     const BoxDecoration stageDecoration = BoxDecoration(
       gradient: VydraColors.stageGloss,
       borderRadius: VydraRadii.sheetRadius,
@@ -33578,26 +36059,36 @@ class _EditorScreenState extends State<EditorScreen> {
     const BoxDecoration fullBleedDecoration = BoxDecoration(
       gradient: VydraColors.stageGloss,
     );
-    final BorderRadius stageRadius =
-        fullBleed ? BorderRadius.zero : VydraRadii.sheetRadius;
+    final BorderRadius stageRadius = fullBleed
+        ? BorderRadius.zero
+        : (nexora ? BorderRadius.circular(10) : VydraRadii.sheetRadius);
+    final BoxDecoration effectiveDecoration = nexora
+        ? BoxDecoration(
+            color: const Color(0xFF050607),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: _nxLine),
+          )
+        : (fullBleed ? fullBleedDecoration : stageDecoration);
     if (fill) {
       return Padding(
-        padding: fullBleed
-            ? const EdgeInsets.fromLTRB(0, 10, 0, 0)
-            : const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        padding: nexora
+            ? EdgeInsets.zero
+            : (fullBleed
+                ? const EdgeInsets.fromLTRB(0, 10, 0, 0)
+                : const EdgeInsets.fromLTRB(16, 12, 16, 4)),
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
             Container(
               width: double.infinity,
               decoration:
-                  fullBleed ? fullBleedDecoration : stageDecoration,
+                  effectiveDecoration,
               child: ClipRRect(
                 borderRadius: stageRadius,
                 child: _withStageZoom(_buildPreviewContent()),
               ),
             ),
-            _stageFrameOverlay(fullBleed: fullBleed),
+            _stageFrameOverlay(fullBleed: fullBleed, nexora: nexora),
           ],
         ),
       );
@@ -33627,13 +36118,13 @@ class _EditorScreenState extends State<EditorScreen> {
               children: <Widget>[
                 Container(
                   decoration:
-                      fullBleed ? fullBleedDecoration : stageDecoration,
+                      effectiveDecoration,
                   child: ClipRRect(
                     borderRadius: stageRadius,
                     child: _withStageZoom(_buildPreviewContent()),
                   ),
                 ),
-                _stageFrameOverlay(fullBleed: fullBleed),
+                _stageFrameOverlay(fullBleed: fullBleed, nexora: nexora),
               ],
             ),
           ),
