@@ -31,6 +31,16 @@ import 'theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // LANDSCAPE-ONLY (Sheroz, 2026-12-10: "make the whole app
+  // landscape not portrait" — like a game). The manifest
+  // locks sensorLandscape; this is the Flutter-side belt to
+  // that braces. Portrait layouts remain in code, dormant.
+  await SystemChrome.setPreferredOrientations(
+    const <DeviceOrientation>[
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ],
+  );
   // Register the bundled serif display face (wordmark +
   // headers) before the first frame.
   await loadPlayfairDisplay();
@@ -12835,7 +12845,9 @@ class _EditorScreenState extends State<EditorScreen> {
                 // ICONS ONLY (Sheroz, 2026-12-07): the
                 // selected tab alone shows its name, under
                 // its icon; the other five are icon-only.
-                if (selected) ...<Widget>[
+                // +92 landscape rail: every tab labelled
+                // (mockup icon rail), blue when selected.
+                ...<Widget>[
                   const SizedBox(height: 2),
                   Text(
                     tab.label,
@@ -12846,7 +12858,9 @@ class _EditorScreenState extends State<EditorScreen> {
                       fontSize: 8.5,
                       height: 1.1,
                       fontWeight: FontWeight.w600,
-                      color: selectedColor,
+                      color: selected
+                          ? selectedColor
+                          : VydraColors.textTertiary,
                     ),
                   ),
                 ],
@@ -38942,9 +38956,23 @@ class _EditorScreenState extends State<EditorScreen> {
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
       child: Row(
         children: <Widget>[
-          if (photo)
-            pill('Cancel', () => Navigator.of(context).pop())
-          else
+          if (photo) ...<Widget>[
+            iconBtn(
+              Icons.arrow_back_ios_new,
+              'Album',
+              () => Navigator.of(context).pop(),
+            ),
+            const Text(
+              'Album',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textPrimary,
+              ),
+            ),
+            const SizedBox(width: 10),
+            pill('Cancel', () => Navigator.of(context).pop()),
+          ] else
             iconBtn(
               Icons.arrow_back_ios_new,
               'Back',
@@ -41540,17 +41568,16 @@ class _ValueRail extends StatelessWidget {
   final String label;
 
   /// The value exactly as the row has always formatted it
-  /// ('+40', '71%', '1200 ms'…): the pill shows the same
-  /// text the row's right-hand readout used to.
+  /// ('+40', '71%', '1200 ms'…), shown at the row's right —
+  /// the HDR mockup's slider anatomy (+92): label left,
+  /// value right, thin track with a white round knob below.
   final String valueText;
 
-  /// The thumb's position 0..1 — (value − min) / (max − min)
-  /// computed by the caller with its own clamping, so the
-  /// pill and the thumb can never disagree.
+  /// Kept for call-site compatibility; the value readout no
+  /// longer rides the track, so nothing reads this now.
   final double fraction;
 
-  /// The slider itself, themed and wired by the caller;
-  /// only its placement is the rail's business.
+  /// The slider itself, themed and wired by the caller.
   final Widget slider;
 
   /// Long-press on the label (the grade rows' reset).
@@ -41560,89 +41587,44 @@ class _ValueRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final Widget labelText = Text(
       label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
       style: const TextStyle(
-        fontSize: 12,
-        color: VydraColors.textSecondary,
+        fontSize: 12.5,
+        color: VydraColors.textPrimary,
       ),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        if (onLabelLongPress == null)
-          labelText
-        else
-          GestureDetector(
-            onLongPress: onLabelLongPress,
-            behavior: HitTestBehavior.opaque,
-            child: labelText,
-          ),
-        const SizedBox(height: 2),
-        SizedBox(
-          height: 48,
-          child: LayoutBuilder(
-            builder:
-                (BuildContext context, BoxConstraints constraints) {
-              final double w = constraints.maxWidth;
-              // The thumb's travel line: every slider these
-              // rows build insets its track by its overlay
-              // radius (14) at both ends, so the thumb's
-              // centre runs from 14 to w − 14 — the pill
-              // follows the same line.
-              const double inset = 14;
-              final double f = fraction.clamp(0.0, 1.0).toDouble();
-              final double centre = inset + f * (w - inset * 2);
-              // The pill sizes to its text; estimate its
-              // width from the string so the clamp can keep
-              // the whole pill inside the row.
-              final double pillWidth =
-                  (18 + valueText.length * 5.9).clamp(36.0, 76.0);
-              final double maxLeft = math.max(0.0, w - pillWidth);
-              final double left =
-                  (centre - pillWidth / 2).clamp(0.0, maxLeft).toDouble();
-              return Stack(
-                clipBehavior: Clip.none,
-                children: <Widget>[
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 16,
-                    bottom: 0,
-                    child: slider,
-                  ),
-                  Positioned(
-                    left: left,
-                    top: 0,
-                    child: IgnorePointer(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: VydraColors.surfaceRaised,
-                          borderRadius: BorderRadius.circular(999),
-                          border:
-                              Border.all(color: VydraColors.border),
-                        ),
-                        child: Text(
-                          valueText,
-                          maxLines: 1,
-                          softWrap: false,
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                            color: VydraColors.textPrimary,
-                          ),
-                        ),
-                      ),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: onLabelLongPress == null
+                  ? labelText
+                  : GestureDetector(
+                      onLongPress: onLabelLongPress,
+                      behavior: HitTestBehavior.opaque,
+                      child: labelText,
                     ),
-                  ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              valueText,
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+                fontFeatures: <FontFeature>[
+                  FontFeature.tabularFigures(),
                 ],
-              );
-            },
-          ),
+              ),
+            ),
+          ],
         ),
+        SizedBox(height: 34, child: slider),
       ],
     );
   }

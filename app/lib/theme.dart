@@ -392,6 +392,16 @@ ThemeData buildVydraTheme() {
       elevation: 0,
       scrolledUnderElevation: 0,
     ),
+    // HDR-mockup sliders (+92): thin track, white round knob.
+    sliderTheme: const SliderThemeData(
+      activeTrackColor: VydraColors.silver,
+      inactiveTrackColor: VydraColors.border,
+      thumbColor: Colors.white,
+      overlayColor: VydraColors.selectionSoft,
+      trackHeight: 2.5,
+      thumbShape: RoundSliderThumbShape(enabledThumbRadius: 8),
+      overlayShape: RoundSliderOverlayShape(overlayRadius: 16),
+    ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: VydraColors.surface,
       indicatorColor: VydraColors.selectionSoft,
