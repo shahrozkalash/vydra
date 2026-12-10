@@ -2534,11 +2534,15 @@ class _ProjectCard extends StatelessWidget {
                               color: VydraColors.textTertiary,
                             ),
                             const SizedBox(width: 5),
-                            Text(
-                              _formatDate(project.createdAt),
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                color: VydraColors.textSecondary,
+                            Expanded(
+                              child: Text(
+                                _formatDate(project.createdAt),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: VydraColors.textSecondary,
+                                ),
                               ),
                             ),
                           ],
@@ -2556,11 +2560,15 @@ class _ProjectCard extends StatelessWidget {
                               color: VydraColors.textTertiary,
                             ),
                             const SizedBox(width: 5),
-                            Text(
-                              kindLine,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                color: VydraColors.textSecondary,
+                            Expanded(
+                              child: Text(
+                                kindLine,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: VydraColors.textSecondary,
+                                ),
                               ),
                             ),
                           ],
