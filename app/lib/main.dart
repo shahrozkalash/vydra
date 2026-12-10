@@ -694,6 +694,21 @@ const Map<String, String> kTabCaptions = <String, String>{
   'Export': '(Save)',
 };
 
+/// Short labels for the editor's bottom bar (Stage & Sheet
+/// redesign, +83): the bar shows a label under EVERY tab,
+/// and at a phone's width a tab slot is ~53dp — wide enough
+/// for 'Edit', 'Audio' and 'AI Studio', provably too narrow
+/// for the three long names below (at the bar's 10.5px label
+/// size, 'Effects & Tracking' needs ~95dp). Those three wear
+/// their first word in the bar only; the full name still
+/// lives in the tab's Semantics label, its long-press
+/// tooltip, and the landscape panel header.
+const Map<String, String> kTabBarShortLabels = <String, String>{
+  'Color & Image': 'Color',
+  'Effects & Tracking': 'Effects',
+  'Export & License': 'Export',
+};
+
 void _showSnack(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(content: Text(message)),
@@ -1584,6 +1599,56 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         ),
       ],
     );
+    // PORTRAIT's studio entry (Stage & Sheet redesign, +83):
+    // the three studios as ONE segmented card — three equal
+    // rows on a single raised surface, divided by hairlines,
+    // each row opening its studio as before. (Landscape
+    // keeps the two-boxes-plus-banner composition above:
+    // its left column was composed for those pieces.)
+    final Widget studiosPortrait = Container(
+      decoration: BoxDecoration(
+        color: VydraColors.surface,
+        borderRadius: VydraRadii.cardRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: ClipRRect(
+        borderRadius: VydraRadii.cardRadius,
+        child: Material(
+          color: Colors.transparent,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              _StudioSegmentRow(
+                emblem: 'clapper',
+                name: 'Video Editor',
+                tagline: 'Trim • Cut • Enhance',
+                onTap: () => _createProject('video'),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(left: 68, right: 16),
+                child: Divider(height: 1, color: VydraColors.border),
+              ),
+              _StudioSegmentRow(
+                emblem: 'photo',
+                name: 'Photo Editor',
+                tagline: 'Edit • Beautify • Design',
+                onTap: () => _createProject('photo'),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(left: 68, right: 16),
+                child: Divider(height: 1, color: VydraColors.border),
+              ),
+              _StudioSegmentRow(
+                emblem: 'audio',
+                name: 'Audio Editor',
+                tagline: 'Mix • Polish • Master',
+                onTap: () => _createProject('audio'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
     final Widget projectsHead = Row(
       children: <Widget>[
         const Icon(
@@ -1652,7 +1717,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       children: <Widget>[
         brandHeader,
         const SizedBox(height: 18),
-        studios,
+        studiosPortrait,
         const SizedBox(height: 22),
         projectsHead,
         const SizedBox(height: 8),
@@ -2272,6 +2337,87 @@ class _StudioCard extends StatelessWidget {
   }
 }
 
+/// One segment of Home's segmented studio entry card (Stage
+/// & Sheet redesign, +83): the studio's emblem, its name and
+/// one-line tagline, and the family's arrow chip — a full-
+/// width row inside the ONE entry card, divided from its
+/// neighbours by hairlines (see _buildHomeView). Tapping the
+/// segment opens that studio, exactly as the old per-studio
+/// cards did.
+class _StudioSegmentRow extends StatelessWidget {
+  const _StudioSegmentRow({
+    required this.emblem,
+    required this.name,
+    required this.tagline,
+    required this.onTap,
+  });
+
+  final String emblem;
+  final String name;
+  final String tagline;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        child: Row(
+          children: <Widget>[
+            ChromeEmblem(kind: emblem, size: 40),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    tagline,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                gradient: VydraColors.glassSheen,
+                color: VydraColors.glassSurface,
+                shape: BoxShape.circle,
+                border: Border.all(color: VydraColors.border),
+              ),
+              child: const Icon(
+                Icons.arrow_forward,
+                size: 14,
+                color: VydraColors.silver,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// One of the two big square creation entries on Home: a large icon
 /// over a label on a sheened raised surface. Square via [AspectRatio].
 class _CreateOptionCard extends StatelessWidget {
@@ -2476,8 +2622,8 @@ class _ProjectCard extends StatelessWidget {
     final Widget thumb = thumbPath != null
         ? Image.file(
             File(thumbPath!),
-            width: 92,
-            height: 66,
+            width: 124,
+            height: 70,
             fit: BoxFit.cover,
             errorBuilder: (BuildContext context, Object error,
                 StackTrace? stack) {
@@ -2492,14 +2638,14 @@ class _ProjectCard extends StatelessWidget {
         decoration: BoxDecoration(
           gradient: VydraColors.glassSheen,
           color: VydraColors.glassSurface,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(20),
           border: Border.all(color: VydraColors.border),
         ),
         child: Material(
           color: Colors.transparent,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(20),
           child: InkWell(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(20),
             onTap: onTap,
             onLongPress: onDelete,
             child: Padding(
@@ -2507,8 +2653,8 @@ class _ProjectCard extends StatelessWidget {
               child: Row(
                 children: <Widget>[
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(10),
-                    child: SizedBox(width: 92, height: 66, child: thumb),
+                    borderRadius: BorderRadius.circular(12),
+                    child: SizedBox(width: 124, height: 70, child: thumb),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -2520,8 +2666,8 @@ class _ProjectCard extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
                             color: VydraColors.textPrimary,
                           ),
                         ),
@@ -2633,8 +2779,8 @@ class _ProjectCard extends StatelessWidget {
 
   Widget _thumbPlaceholder() {
     return Container(
-      width: 92,
-      height: 66,
+      width: 124,
+      height: 70,
       color: VydraColors.surfaceFrosted,
       child: Center(
         child: ChromeEmblem(
@@ -9571,9 +9717,10 @@ class _EditorScreenState extends State<EditorScreen> {
       flex: expanded ? 3 : 9,
       fit: FlexFit.loose,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
         child: _PanelShell(
           key: ValueKey<String>('panel-$id'),
+          title: _sheetTitleForPanel(id),
           expanded: expanded,
           onToggleExpand: () {
             setState(() {
@@ -9593,7 +9740,7 @@ class _EditorScreenState extends State<EditorScreen> {
         children: <Widget>[
           _buildEditorHeader(),
           _buildStudioSwitcher(),
-          _buildPreview(),
+          _buildPreview(fullBleed: true),
           _buildStageInfoRow(),
           Expanded(child: _buildExportStage()),
         ],
@@ -9678,7 +9825,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 children: <Widget>[
                   Expanded(
                     flex: panelExpanded ? 1 : 11,
-                    child: _buildPreview(fill: true),
+                    child: _buildPreview(fill: true, fullBleed: true),
                   ),
                   _buildStageInfoRow(),
                   if (active != null)
@@ -9799,16 +9946,16 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The bottom bar as a floating glass pill (reference look): a
   /// rounded translucent bar with side and bottom margins, floating
   /// over the page (the body extends beneath it). Inside, the six
-  /// MODULES.md tabs in a row — icon over always-visible label,
+  /// MODULES.md tabs in a row — icon over an always-visible label,
   /// hairline dividers between them, and the selected tab wrapped
   /// in a lighter rounded pill.
   ///
-  /// Bar geometry (slim-bar round): 5px container padding +
-  /// item (5px vertical padding + 20px icon + the SELECTED
-  /// tab's one 9.5px name line) ≈ 53px, plus the 8px bottom
-  /// margin — a ~64px zone at the screen's bottom edge, which
-  /// the body column's 72px clearance spacer covers. It is
-  /// the editor's ONE permanent bottom bar.
+  /// Bar geometry (Stage & Sheet round, +83): 5px container padding +
+  /// item (4px vertical padding + 20px icon + 2px gap + one 10.5px
+  /// label line) ≈ 52px, plus the 8px bottom margin — a ~60px zone
+  /// at the screen's bottom edge, which the body column's 72px
+  /// clearance spacer covers. It is the editor's ONE permanent
+  /// bottom bar.
   Widget _buildNavBar() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -9842,14 +9989,15 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// One tab in the slim glass bar: a mint line icon, and —
-  /// icons only (Sheroz, 2026-12-07) — the tab's name under
-  /// it ONLY while the tab is selected; the other five are
-  /// icon-only, their names carried by Semantics and the
-  /// long-press tooltip. The selected tab sits on a light
-  /// pill. Unselected icons wear muted slate so
-  /// the bar reads quiet-on-ink at rest, brightening to
-  /// full mint when selected.
+  /// One tab in the glass bar: a mint line icon with its name
+  /// under it — ALWAYS labelled (Stage & Sheet redesign, +83,
+  /// superseding the 2026-12-07 icons-only rule at Sheroz's
+  /// order): every tab shows its name in 10.5px, secondary
+  /// slate at rest and the tab's accent when selected, on the
+  /// selected tab's light pill. The three names too long for
+  /// a ~53dp slot wear their short form (see
+  /// [kTabBarShortLabels]); the full name stays in the
+  /// Semantics label and the long-press tooltip above.
   Widget _buildTabItem(int index) {
     final EditorTab tab = _activeTabs[index];
     final bool selected = index == _tab;
@@ -9878,32 +10026,25 @@ class _EditorScreenState extends State<EditorScreen> {
             color: selected ? VydraColors.glassSelected : Colors.transparent,
             borderRadius: BorderRadius.circular(18),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               Icon(tab.icon, size: 20, color: iconColor),
-              // ICONS ONLY (Sheroz, 2026-12-07): no permanent
-              // labels in the slim bar — the selected tab
-              // alone shows its name, one line, under its
-              // icon; the other five are icon-only (their
-              // names live in the Semantics label and the
-              // long-press tooltip).
-              if (selected) ...<Widget>[
-                const SizedBox(height: 2),
-                Text(
-                  tab.label,
-                  maxLines: 1,
-                  textAlign: TextAlign.center,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    height: 1.1,
-                    fontWeight: FontWeight.w600,
-                    color: foreground,
-                  ),
+              const SizedBox(height: 2),
+              Text(
+                kTabBarShortLabels[tab.label] ?? tab.label,
+                maxLines: 1,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  height: 1.15,
+                  fontWeight:
+                      selected ? FontWeight.w600 : FontWeight.w500,
+                  color: foreground,
                 ),
-              ],
+              ),
             ],
           ),
         ),
@@ -14273,38 +14414,17 @@ class _EditorScreenState extends State<EditorScreen> {
     String valueText,
     ValueChanged<double> onChanged,
   ) {
-    return Row(
-      children: <Widget>[
-        SizedBox(
-          width: 92,
-          child: Text(
-            label,
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textSecondary,
-            ),
-          ),
-        ),
-        Expanded(
-          child: Slider(
-            value: value.clamp(min, max).toDouble(),
-            min: min,
-            max: max,
-            onChanged: onChanged,
-          ),
-        ),
-        SizedBox(
-          width: 52,
-          child: Text(
-            valueText,
-            textAlign: TextAlign.right,
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textPrimary,
-            ),
-          ),
-        ),
-      ],
+    return _ValueRail(
+      label: label,
+      valueText: valueText,
+      fraction:
+          max > min ? (value.clamp(min, max) - min) / (max - min) : 0.0,
+      slider: Slider(
+        value: value.clamp(min, max).toDouble(),
+        min: min,
+        max: max,
+        onChanged: onChanged,
+      ),
     );
   }
 
@@ -18747,39 +18867,18 @@ class _EditorScreenState extends State<EditorScreen> {
     required ValueChanged<double> onChanged,
     required VoidCallback onChangeEnd,
   }) {
-    return Row(
-      children: <Widget>[
-        SizedBox(
-          width: 52,
-          child: Text(
-            label,
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textSecondary,
-            ),
-          ),
-        ),
-        Expanded(
-          child: Slider(
-            value: value.clamp(min, max).toDouble(),
-            min: min,
-            max: max > min ? max : min + 1,
-            onChanged: onChanged,
-            onChangeEnd: (_) => onChangeEnd(),
-          ),
-        ),
-        SizedBox(
-          width: 40,
-          child: Text(
-            display,
-            textAlign: TextAlign.right,
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textSecondary,
-            ),
-          ),
-        ),
-      ],
+    final double effMax = max > min ? max : min + 1;
+    return _ValueRail(
+      label: label,
+      valueText: display,
+      fraction: (value.clamp(min, max) - min) / (effMax - min),
+      slider: Slider(
+        value: value.clamp(min, max).toDouble(),
+        min: min,
+        max: effMax,
+        onChanged: onChanged,
+        onChangeEnd: (_) => onChangeEnd(),
+      ),
     );
   }
 
@@ -30860,39 +30959,18 @@ class _EditorScreenState extends State<EditorScreen> {
     ValueChanged<double> onChanged, {
     ValueChanged<double>? onChangeEnd,
   }) {
-    return Row(
-      children: <Widget>[
-        SizedBox(
-          width: 92,
-          child: Text(
-            label,
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textSecondary,
-            ),
-          ),
-        ),
-        Expanded(
-          child: Slider(
-            value: value.clamp(min, max).toDouble(),
-            min: min,
-            max: max,
-            onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
-          ),
-        ),
-        SizedBox(
-          width: 52,
-          child: Text(
-            valueText,
-            textAlign: TextAlign.right,
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textPrimary,
-            ),
-          ),
-        ),
-      ],
+    return _ValueRail(
+      label: label,
+      valueText: valueText,
+      fraction:
+          max > min ? (value.clamp(min, max) - min) / (max - min) : 0.0,
+      slider: Slider(
+        value: value.clamp(min, max).toDouble(),
+        min: min,
+        max: max,
+        onChanged: onChanged,
+        onChangeEnd: onChangeEnd,
+      ),
     );
   }
 
@@ -33348,7 +33426,17 @@ class _EditorScreenState extends State<EditorScreen> {
   /// and a small timecode chip at the bottom centre. DISPLAY
   /// ONLY — the transport stays in the timeline block, and
   /// tapping the picture still toggles play/pause.
-  Widget _stageFrameOverlay() {
+  /// The stage's overlay frame. In the framed treatment
+  /// (landscape monitor) it draws the four mint corner
+  /// brackets; in the FULL-BLEED treatment (Stage & Sheet
+  /// redesign, +83 — the portrait editors) the brackets are
+  /// gone and the stage's bottom edge instead carries a soft
+  /// black gradient scrim, so the floating chips that live
+  /// at the frame's foot (the timecode bubble here, the
+  /// photo stage's compare pill in the content) read over
+  /// the picture's own bottom edge. Either way the overlay
+  /// never takes a gesture (IgnorePointer throughout).
+  Widget _stageFrameOverlay({bool fullBleed = false}) {
     Widget corner(bool top, bool left) {
       const BorderSide gold = BorderSide(
         color: VydraColors.silver,
@@ -33378,10 +33466,31 @@ class _EditorScreenState extends State<EditorScreen> {
       child: IgnorePointer(
         child: Stack(
           children: <Widget>[
-            corner(true, true),
-            corner(true, false),
-            corner(false, true),
-            corner(false, false),
+            if (fullBleed)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 76,
+                child: Container(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: <Color>[
+                        Color(0x00000000),
+                        Color(0x99000000),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (!fullBleed) ...<Widget>[
+              corner(true, true),
+              corner(true, false),
+              corner(false, true),
+              corner(false, false),
+            ],
             if (!_photoMode && _controller != null && _videoReady)
               Positioned(
                 left: 0,
@@ -33430,8 +33539,14 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The preview stage: a rounded frame (radius 20) with a thin
-  /// border and the diagonal-gloss surface (reference look).
+  /// The preview stage. Two treatments: FRAMED (the
+  /// landscape program monitor) — a rounded frame (sheet
+  /// radius) with a thin border and the diagonal-gloss
+  /// surface; and FULL-BLEED (the portrait editors, Stage &
+  /// Sheet redesign +83) — the same gloss backdrop with no
+  /// card at all: no side margins, no border, no radius,
+  /// the stage running edge to edge with the scrim overlay
+  /// at its foot (see _stageFrameOverlay).
   ///
   /// With [fill] (the editing tabs) the framed stage expands to
   /// every bit of height its parent offers, down to just above the
@@ -33446,7 +33561,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// not a letterboxed 16:9 one), capped at ~55% of the screen
   /// height and centered; before load — and for photo projects,
   /// which have no controller — the 16:9 placeholder frame stays.
-  Widget _buildPreview({bool fill = false}) {
+  Widget _buildPreview({bool fill = false, bool fullBleed = false}) {
     const BoxDecoration stageDecoration = BoxDecoration(
       gradient: VydraColors.stageGloss,
       borderRadius: VydraRadii.sheetRadius,
@@ -33454,21 +33569,35 @@ class _EditorScreenState extends State<EditorScreen> {
         BorderSide(color: VydraColors.border),
       ),
     );
+    // FULL-BLEED (Stage & Sheet redesign, +83; the portrait
+    // editors pass this): no card, no side margins, no
+    // border, no radius — the stage runs to the screen's
+    // edges, and only the gloss backdrop remains (it is
+    // what letterboxed content sits on). The landscape
+    // monitor keeps the framed treatment (the default).
+    const BoxDecoration fullBleedDecoration = BoxDecoration(
+      gradient: VydraColors.stageGloss,
+    );
+    final BorderRadius stageRadius =
+        fullBleed ? BorderRadius.zero : VydraRadii.sheetRadius;
     if (fill) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        padding: fullBleed
+            ? const EdgeInsets.fromLTRB(0, 10, 0, 0)
+            : const EdgeInsets.fromLTRB(16, 12, 16, 4),
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
             Container(
               width: double.infinity,
-              decoration: stageDecoration,
+              decoration:
+                  fullBleed ? fullBleedDecoration : stageDecoration,
               child: ClipRRect(
-                borderRadius: VydraRadii.sheetRadius,
+                borderRadius: stageRadius,
                 child: _withStageZoom(_buildPreviewContent()),
               ),
             ),
-            _stageFrameOverlay(),
+            _stageFrameOverlay(fullBleed: fullBleed),
           ],
         ),
       );
@@ -33485,7 +33614,9 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final double maxStageHeight = MediaQuery.sizeOf(context).height * 0.55;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      padding: fullBleed
+          ? const EdgeInsets.fromLTRB(0, 10, 0, 0)
+          : const EdgeInsets.fromLTRB(16, 12, 16, 4),
       child: Center(
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxStageHeight),
@@ -33495,13 +33626,14 @@ class _EditorScreenState extends State<EditorScreen> {
               fit: StackFit.expand,
               children: <Widget>[
                 Container(
-                  decoration: stageDecoration,
+                  decoration:
+                      fullBleed ? fullBleedDecoration : stageDecoration,
                   child: ClipRRect(
-                    borderRadius: VydraRadii.sheetRadius,
+                    borderRadius: stageRadius,
                     child: _withStageZoom(_buildPreviewContent()),
                   ),
                 ),
-                _stageFrameOverlay(),
+                _stageFrameOverlay(fullBleed: fullBleed),
               ],
             ),
           ),
@@ -35470,28 +35602,96 @@ class _MaskRegionPainter extends CustomPainter {
 /// parameter name, a −100..+100 slider in the trim rows'
 /// chrome styling, and the signed value. Long-pressing the
 /// label resets just this parameter to neutral.
-/// The internally scrolling shell every open tool panel
-/// sits in (panel layout round, 2026-12-05, from Sheroz's
-/// device test: the Color Tools panel used to take nearly
-/// the whole screen and crush the stage to a sliver). The
-/// shell's HEIGHT comes from the flex split in the center
-/// section (see _panelSlot): the panel takes its share of
-/// the space it shares with the stage — ~45% collapsed,
-/// ~75% expanded via the chevron at the shell's top-right —
-/// and any content past that share scrolls INSIDE the
-/// panel. Because the split is a flex ratio, the stage
-/// always keeps its own share and the column can never
+/// The display name a panel wears in its sheet header
+/// (Stage & Sheet redesign, +83), resolved from the slot id
+/// _activePanel hands _panelSlot ('color-scopes',
+/// 'fx-follow', 'photo-pen'…). The names are the tools' own
+/// user-facing names; an id missing here falls back to its
+/// capitalised suffix, so a future panel still gets a sane
+/// header without touching this map.
+String _sheetTitleForPanel(String id) {
+  const Map<String, String> titles = <String, String>{
+    'trim': 'Trim',
+    'speed': 'Speed & Reverse',
+    'transition': 'Transition',
+    'text': 'Text Editor',
+    'grade': 'Adjust',
+    'color-mask': 'Mask Blur',
+    'color-scopes': 'Color Scopes',
+    'color-motion': 'Motion Blur',
+    'color-stabilize': 'LockSteady',
+    'color-continuity': 'Smart Continuity',
+    'fx-overlays': 'Overlays',
+    'fx-animation': 'Animation',
+    'fx-camera': 'Camera',
+    'fx-chroma': 'Chroma Key',
+    'fx-clipfx': 'Clip FX',
+    'fx-cutout': 'Cutout',
+    'fx-follow': 'Auto Follow',
+    'fx-keyframes': 'Keyframes',
+    'fx-nulls': 'Nulls',
+    'fx-overlayfx': 'Overlay FX',
+    'fx-particles': 'Particles',
+    'fx-shapes': 'Shapes',
+    'fx-split': 'Split Screen',
+    'fx-track': '3D Track',
+    'audio-tools': 'Audio Tools',
+    'audio-envelope': 'Volume Envelope',
+    'audio-grid': 'Beat Grid',
+    'audio-pump': 'Beat Pump',
+    'audio-blend': 'DJ Blend',
+    'audio-voice': 'Voice Enhance',
+    'audio-noise': 'Noise Reduce',
+    'ai-connect': 'Connect AI',
+    'ai-jobs': 'Background Jobs',
+    'ai-match': 'Match This Edit',
+    'ai-session': 'AI Edit Session',
+    'ai-thumb': 'Best Thumbnail',
+    'photo-layers': 'Layers',
+    'photo-adjust': 'Adjust',
+    'photo-mask': 'Mask Brush',
+    'photo-text': 'Text',
+    'photo-canvas': 'Canvas',
+    'photo-double': 'Double Exposure',
+    'photo-pen': 'Pen',
+  };
+  final String? known = titles[id];
+  if (known != null) return known;
+  final int dash = id.indexOf('-');
+  final String tail = dash >= 0 ? id.substring(dash + 1) : id;
+  if (tail.isEmpty) return 'Tools';
+  return tail[0].toUpperCase() + tail.substring(1);
+}
+
+/// The TOOL SHEET every open tool panel sits in (panel
+/// layout round, 2026-12-05; restyled as a sheet in the
+/// Stage & Sheet redesign, +83): a raised ink surface with
+/// the sheet radius on every corner (the sheet floats above
+/// the timeline/bar zone rather than docking to the screen
+/// edge), a centred drag-handle pill at its top, and a
+/// header row carrying the tool's name and the
+/// expand/collapse chevron. The panel content below the
+/// header is the panel's own, unchanged. The shell's HEIGHT
+/// still comes from the flex split in the center section
+/// (see _panelSlot): the panel takes its share of the space
+/// it shares with the stage — ~45% collapsed, ~75% expanded
+/// via the chevron — and any content past that share scrolls
+/// INSIDE the sheet. Because the split is a flex ratio, the
+/// stage always keeps its own share and the column can never
 /// overflow, on any screen, in any state. Each panel
 /// identity gets its own shell state (keyed by the caller),
 /// so a panel always opens scrolled to the top.
 class _PanelShell extends StatefulWidget {
   const _PanelShell({
     super.key,
+    required this.title,
     required this.expanded,
     required this.onToggleExpand,
     required this.child,
   });
 
+  /// The tool's name, shown in the sheet's header row.
+  final String title;
   final bool expanded;
   final VoidCallback onToggleExpand;
   final Widget child;
@@ -35511,35 +35711,83 @@ class _PanelShellState extends State<_PanelShell> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Align(
-          alignment: Alignment.centerRight,
-          child: IconButton(
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(
-              minWidth: 32,
-              minHeight: 24,
+    return Container(
+      decoration: BoxDecoration(
+        color: VydraColors.surface,
+        borderRadius: BorderRadius.circular(VydraRadii.sheet),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(VydraRadii.sheet),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            // The sheet's drag handle: a quiet centred pill.
+            // It is the sheet's visual signature only — the
+            // sheet's height is governed by the flex split
+            // and the chevron, exactly as before.
+            Center(
+              child: Container(
+                margin: const EdgeInsets.only(top: 8),
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0x3DFFFFFF),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
             ),
-            iconSize: 20,
-            tooltip: widget.expanded ? 'Collapse panel' : 'Expand panel',
-            icon: Icon(
-              widget.expanded ? Icons.expand_more : Icons.expand_less,
-              color: VydraColors.textSecondary,
+            // The sheet header: the tool's name, and the
+            // expand/collapse chevron the shell has always
+            // carried, now at the header row's right edge.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 6, 2),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: VydraColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 24,
+                    ),
+                    iconSize: 20,
+                    tooltip: widget.expanded
+                        ? 'Collapse panel'
+                        : 'Expand panel',
+                    icon: Icon(
+                      widget.expanded
+                          ? Icons.expand_more
+                          : Icons.expand_less,
+                      color: VydraColors.textSecondary,
+                    ),
+                    onPressed: widget.onToggleExpand,
+                  ),
+                ],
+              ),
             ),
-            onPressed: widget.onToggleExpand,
-          ),
+            Flexible(
+              child: SingleChildScrollView(
+                controller: _scroll,
+                child: widget.child,
+              ),
+            ),
+          ],
         ),
-        Flexible(
-          child: SingleChildScrollView(
-            controller: _scroll,
-            child: widget.child,
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
@@ -35597,6 +35845,140 @@ const List<Color> kGradVignette = <Color>[
   Color(0xFFEDEDED),
   Color(0xFF000000),
 ];
+
+/// The VALUE RAIL (Stage & Sheet redesign, +83): the one
+/// presentation every shared slider row renders through —
+/// _GradeSliderRow, _photoSliderRow, _fxSliderRow,
+/// _audioSliderRow and _TrimSliderRow all build their
+/// slider exactly as before and hand it here. The label
+/// sits on its own line (small, secondary), the track runs
+/// the FULL width beneath it, and the value rides in a
+/// small pill ABOVE the track, following the thumb's
+/// fraction along the same travel line the thumb itself
+/// uses — clamped at both ends, so the pill never leaves
+/// the row however extreme the value. Geometry: a ~15px
+/// label line, then a 48px rail zone — the pill in its top
+/// 16px, the slider in the 32px below, which centres the
+/// track on the pill's travel line.
+class _ValueRail extends StatelessWidget {
+  const _ValueRail({
+    required this.label,
+    required this.valueText,
+    required this.fraction,
+    required this.slider,
+    this.onLabelLongPress,
+  });
+
+  final String label;
+
+  /// The value exactly as the row has always formatted it
+  /// ('+40', '71%', '1200 ms'…): the pill shows the same
+  /// text the row's right-hand readout used to.
+  final String valueText;
+
+  /// The thumb's position 0..1 — (value − min) / (max − min)
+  /// computed by the caller with its own clamping, so the
+  /// pill and the thumb can never disagree.
+  final double fraction;
+
+  /// The slider itself, themed and wired by the caller;
+  /// only its placement is the rail's business.
+  final Widget slider;
+
+  /// Long-press on the label (the grade rows' reset).
+  final VoidCallback? onLabelLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget labelText = Text(
+      label,
+      style: const TextStyle(
+        fontSize: 12,
+        color: VydraColors.textSecondary,
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (onLabelLongPress == null)
+          labelText
+        else
+          GestureDetector(
+            onLongPress: onLabelLongPress,
+            behavior: HitTestBehavior.opaque,
+            child: labelText,
+          ),
+        const SizedBox(height: 2),
+        SizedBox(
+          height: 48,
+          child: LayoutBuilder(
+            builder:
+                (BuildContext context, BoxConstraints constraints) {
+              final double w = constraints.maxWidth;
+              // The thumb's travel line: every slider these
+              // rows build insets its track by its overlay
+              // radius (14) at both ends, so the thumb's
+              // centre runs from 14 to w − 14 — the pill
+              // follows the same line.
+              const double inset = 14;
+              final double f = fraction.clamp(0.0, 1.0).toDouble();
+              final double centre = inset + f * (w - inset * 2);
+              // The pill sizes to its text; estimate its
+              // width from the string so the clamp can keep
+              // the whole pill inside the row.
+              final double pillWidth =
+                  (18 + valueText.length * 5.9).clamp(36.0, 76.0);
+              final double maxLeft = math.max(0.0, w - pillWidth);
+              final double left =
+                  (centre - pillWidth / 2).clamp(0.0, maxLeft).toDouble();
+              return Stack(
+                clipBehavior: Clip.none,
+                children: <Widget>[
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 16,
+                    bottom: 0,
+                    child: slider,
+                  ),
+                  Positioned(
+                    left: left,
+                    top: 0,
+                    child: IgnorePointer(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: VydraColors.surfaceRaised,
+                          borderRadius: BorderRadius.circular(999),
+                          border:
+                              Border.all(color: VydraColors.border),
+                        ),
+                        child: Text(
+                          valueText,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: VydraColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 class _GradeSliderRow extends StatelessWidget {
   const _GradeSliderRow({
@@ -35665,55 +36047,30 @@ class _GradeSliderRow extends StatelessWidget {
         onChangeEnd: (_) => onChangeEnd(),
       ),
     );
-    return Row(
-      children: <Widget>[
-        SizedBox(
-          width: 84,
-          child: GestureDetector(
-            onLongPress: onReset,
-            behavior: HitTestBehavior.opaque,
-            child: Text(
-              label,
-              style: const TextStyle(
-                fontSize: 12,
-                color: VydraColors.textSecondary,
-              ),
-            ),
-          ),
-        ),
-        Expanded(
-          child: gradient == null
-              ? slider
-              : Stack(
-                  alignment: Alignment.center,
-                  children: <Widget>[
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      child: Container(
-                        height: 4,
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(colors: gradient!),
-                          borderRadius: BorderRadius.circular(2),
-                        ),
-                      ),
+    return _ValueRail(
+      label: label,
+      valueText: (value > 0 && min < 0) ? '+$value' : '$value',
+      fraction: (value - min) / (100 - min),
+      onLabelLongPress: onReset,
+      slider: gradient == null
+          ? slider
+          : Stack(
+              alignment: Alignment.center,
+              children: <Widget>[
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  child: Container(
+                    height: 4,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(colors: gradient!),
+                      borderRadius: BorderRadius.circular(2),
                     ),
-                    slider,
-                  ],
+                  ),
                 ),
-        ),
-        SizedBox(
-          width: 36,
-          child: Text(
-            (value > 0 && min < 0) ? '+$value' : '$value',
-            textAlign: TextAlign.right,
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textSecondary,
+                slider,
+              ],
             ),
-          ),
-        ),
-      ],
     );
   }
 }
@@ -36540,52 +36897,30 @@ class _TrimSliderRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: <Widget>[
-        SizedBox(
-          width: 38,
-          child: Text(
-            label,
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textSecondary,
-            ),
+    return _ValueRail(
+      label: label,
+      valueText: time,
+      fraction: max > 0 ? value.clamp(0.0, max) / max : 0.0,
+      slider: SliderTheme(
+        data: SliderTheme.of(context).copyWith(
+          activeTrackColor: VydraColors.accent,
+          inactiveTrackColor: const Color(0x3DFFFFFF),
+          thumbColor: VydraColors.accent,
+          trackHeight: 3,
+          thumbShape: const RoundSliderThumbShape(
+            enabledThumbRadius: 7,
+          ),
+          overlayShape: const RoundSliderOverlayShape(
+            overlayRadius: 14,
           ),
         ),
-        Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              activeTrackColor: VydraColors.accent,
-              inactiveTrackColor: const Color(0x3DFFFFFF),
-              thumbColor: VydraColors.accent,
-              trackHeight: 3,
-              thumbShape: const RoundSliderThumbShape(
-                enabledThumbRadius: 7,
-              ),
-              overlayShape: const RoundSliderOverlayShape(
-                overlayRadius: 14,
-              ),
-            ),
-            child: Slider(
-              value: value.clamp(0.0, max).toDouble(),
-              max: max > 0 ? max : 1,
-              onChanged: enabled ? onChanged : null,
-              onChangeEnd: enabled ? (_) => onChangeEnd() : null,
-            ),
-          ),
+        child: Slider(
+          value: value.clamp(0.0, max).toDouble(),
+          max: max > 0 ? max : 1,
+          onChanged: enabled ? onChanged : null,
+          onChangeEnd: enabled ? (_) => onChangeEnd() : null,
         ),
-        SizedBox(
-          width: 36,
-          child: Text(
-            time,
-            textAlign: TextAlign.right,
-            style: const TextStyle(
-              fontSize: 12,
-              color: VydraColors.textSecondary,
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
