@@ -9536,22 +9536,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  String get _importStateLabel {
-    if (widget.project.isPhoto) {
-      if (_videoMissing) return 'Photo file not found';
-      if (widget.project.sourceVideoPath != null) return 'Photo imported';
-      return 'No photo yet';
-    }
-    if (_videoMissing) return 'Video file not found';
-    if (widget.project.sourceVideoPath != null) return 'Video imported';
-    return 'No video yet';
-  }
 
-  Color get _importStateColor {
-    if (_videoMissing) return VydraColors.error;
-    if (widget.project.sourceVideoPath != null) return VydraColors.accent;
-    return VydraColors.textTertiary;
-  }
 
   /// The editor responds to orientation. PORTRAIT is the layout
   /// the app was designed in: header and stage over the timeline
@@ -13170,22 +13155,60 @@ class _EditorScreenState extends State<EditorScreen> {
                   dockHeight = math.max(0, restH);
                 }
               }
+              // +92 PORTRAIT-FIRST photo composition (Sheroz's
+              // mockup + "Looks like old one"): the stage is
+              // sized to the canvas aspect at full width —
+              // no dead letterbox bands inside a tall stage —
+              // and the tool sheet takes the space below it.
+              // 360dp arithmetic: 16:9 canvas -> 202dp stage;
+              // square -> 360dp; 4:5 -> 450dp clamped to 58%
+              // of the slot (canvas then height-fits, centred).
+              final double photoStageH = _photoMode
+                  ? (constraints.maxWidth / _photoDoc!.aspect)
+                      .clamp(180.0, constraints.maxHeight * 0.58)
+                      .toDouble()
+                  : 0;
               return Column(
                 children: <Widget>[
-                  Expanded(
-                    flex: panelExpanded ? 1 : 11,
-                    child: nxPortrait
-                        ? Padding(
-                            padding:
-                                const EdgeInsets.fromLTRB(8, 8, 8, 0),
-                            child:
-                                _buildPreview(fill: true, nexora: true),
-                          )
-                        : _buildPreview(fill: true, fullBleed: true),
-                  ),
+                  if (_photoMode)
+                    SizedBox(
+                      height: photoStageH,
+                      child: _buildPreview(fill: true, fullBleed: true),
+                    )
+                  else
+                    Expanded(
+                      flex: panelExpanded ? 1 : 11,
+                      child: nxPortrait
+                          ? Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(8, 8, 8, 0),
+                              child: _buildPreview(
+                                  fill: true, nexora: true),
+                            )
+                          : _buildPreview(fill: true, fullBleed: true),
+                    ),
                   _buildStageInfoRow(),
                   if (nxPortrait) _buildNxInspectorStrip(),
-                  if (active != null)
+                  if (active != null && _photoMode)
+                    Expanded(
+                      child: Padding(
+                        padding:
+                            const EdgeInsets.fromLTRB(10, 4, 10, 4),
+                        child: _PanelShell(
+                          key: ValueKey<String>('panel-${active.id}'),
+                          title: _sheetTitleForPanel(active.id),
+                          expanded: panelExpanded,
+                          onToggleExpand: () {
+                            setState(() {
+                              _expandedPanelId =
+                                  panelExpanded ? null : active.id;
+                            });
+                          },
+                          child: active.panel,
+                        ),
+                      ),
+                    )
+                  else if (active != null)
                     _panelSlot(active.id, active.panel, panelExpanded)
                   else if (nxPortrait && _nxPortraitInspectorOpen)
                     _panelSlot(
@@ -13214,6 +13237,8 @@ class _EditorScreenState extends State<EditorScreen> {
                       _buildTimeline(slim: slim, mini: mini)
                   else if (nxPortrait)
                     _buildNxEmptyTimeline(),
+                  if (_photoMode && active == null)
+                    const Spacer(),
                   if (tabDockWanted) _buildToolsStrip(),
                   if (dockWanted && active == null)
                     // The dock's hard bound: exactly the
@@ -27377,8 +27402,8 @@ class _EditorScreenState extends State<EditorScreen> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: VydraColors.glassSurface,
-                        borderRadius: BorderRadius.circular(10),
+                        color: VydraColors.surface,
+                        borderRadius: BorderRadius.circular(999),
                         border: Border.all(color: VydraColors.border),
                       ),
                       child: Text(
@@ -30742,13 +30767,15 @@ class _EditorScreenState extends State<EditorScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (nxPortrait)
+          if (nxPortrait || _photoMode)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
               child: Row(
                 children: <Widget>[
                   Text(
-                    _nxFamilyTitle,
+                    _photoMode
+                        ? _activeTabs[_tab].label
+                        : _nxFamilyTitle,
                     style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
@@ -30824,13 +30851,31 @@ class _EditorScreenState extends State<EditorScreen> {
                         child: child,
                       );
                     },
-                    child: ListView(
-                      key: ValueKey<int>(_tab),
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 7, vertical: 4),
-                      children: _stripTiles(),
-                    ),
+                    // +92: photo tiles DISTRIBUTE across the
+                    // full width (mockup icon strip) instead of
+                    // packing left with dead space — a 1-tool
+                    // tab no longer looks empty. 360dp: Canvas
+                    // 5 tiles = 72dp each; Layers 7 = ~51dp.
+                    child: _photoMode
+                        ? Padding(
+                            key: ValueKey<int>(_tab),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 4),
+                            child: Row(
+                              children: <Widget>[
+                                for (final Widget tile
+                                    in _stripTiles())
+                                  Expanded(child: tile),
+                              ],
+                            ),
+                          )
+                        : ListView(
+                            key: ValueKey<int>(_tab),
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 4),
+                            children: _stripTiles(),
+                          ),
                   ),
                 ),
           ),
@@ -32371,7 +32416,12 @@ class _EditorScreenState extends State<EditorScreen> {
         if (src != null) {
           final Size? size = _photoImageSizes[src];
           if (size != null && size.width > 0) {
-            lh = lw * (size.height / size.width) / doc.aspect;
+            // Height as a canvas-height fraction: layer px
+            // height = lw*canvasW*(imgH/imgW); divide by canvasH gives
+          // lw*doc.aspect*(imgH/imgW). (+92: this divided by
+          // doc.aspect, so the frame hung below landscape
+          // photos on portrait canvases — Sheroz's shot.)
+          lh = lw * doc.aspect * (size.height / size.width);
           }
         }
       case 'text':
@@ -32691,7 +32741,7 @@ class _EditorScreenState extends State<EditorScreen> {
                               ),
                               decoration: BoxDecoration(
                                 color: VydraColors.glassSurface,
-                                borderRadius: BorderRadius.circular(16),
+                                borderRadius: BorderRadius.circular(999),
                                 border:
                                     Border.all(color: VydraColors.border),
                               ),
@@ -32714,8 +32764,8 @@ class _EditorScreenState extends State<EditorScreen> {
                                 vertical: 7,
                               ),
                               decoration: BoxDecoration(
-                                color: VydraColors.glassSelected,
-                                borderRadius: BorderRadius.circular(16),
+                                gradient: VydraColors.silverGradient,
+                                borderRadius: BorderRadius.circular(999),
                                 border:
                                     Border.all(color: VydraColors.silver),
                               ),
@@ -32723,8 +32773,8 @@ class _EditorScreenState extends State<EditorScreen> {
                                 'Done',
                                 style: TextStyle(
                                   fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: VydraColors.silver,
+                                  fontWeight: FontWeight.w700,
+                                  color: VydraColors.onAccent,
                                 ),
                               ),
                             ),
@@ -32740,8 +32790,8 @@ class _EditorScreenState extends State<EditorScreen> {
                       !liquifyMode &&
                       !_photoCropArmed)
                     Positioned(
-                      bottom: 8,
-                      right: 8,
+                      top: 8,
+                      left: 8,
                       child: GestureDetector(
                         onTapDown: (_) {
                           setState(() {
@@ -32760,21 +32810,38 @@ class _EditorScreenState extends State<EditorScreen> {
                         },
                         child: Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 7,
+                            horizontal: 10,
+                            vertical: 6,
                           ),
                           decoration: BoxDecoration(
-                            color: VydraColors.glassSurface,
-                            borderRadius: BorderRadius.circular(16),
+                            color: comparing
+                                ? VydraColors.selection
+                                : VydraColors.surface,
+                            borderRadius: BorderRadius.circular(999),
                             border: Border.all(color: VydraColors.border),
                           ),
-                          child: Text(
-                            comparing ? 'Original' : 'Hold to compare',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: VydraColors.textSecondary,
-                            ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                Icons.compare,
+                                size: 13,
+                                color: comparing
+                                    ? Colors.white
+                                    : VydraColors.silver,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                comparing ? 'Original' : 'Hold to compare',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: comparing
+                                      ? Colors.white
+                                      : VydraColors.textSecondary,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -33944,38 +34011,45 @@ class _EditorScreenState extends State<EditorScreen> {
       case 0:
         return <Widget>[
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.layers,
             label: 'Layers',
             selected: _photoPanel == 'layers',
             onTap: () => _togglePhotoPanel('layers'),
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.add_photo_alternate_outlined,
             label: 'Add Photo',
             onTap: _photoAddPhotoLayer,
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.text_fields,
             label: 'Add Text',
             onTap: _photoAddTextLayer,
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.shape_line_outlined,
             label: 'Add Shape',
             onTap: _photoAddShapeLayer,
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.gesture,
             label: 'Pen',
             selected: _photoPanel == 'pen',
             onTap: _openPenTool,
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.format_color_fill,
             label: 'Add Solid',
             onTap: _photoAddSolidLayer,
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.exposure_outlined,
             label: 'Double Exposure',
             selected: _photoPanel == 'double',
@@ -33985,16 +34059,19 @@ class _EditorScreenState extends State<EditorScreen> {
       case 1:
         return <Widget>[
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.tune,
             label: 'Add Adjustment',
             onTap: _photoAddAdjustmentLayer,
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.palette_outlined,
             label: 'Recolour',
             onTap: _photoAddRecolourLayer,
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.opacity,
             label: 'Layer Blend',
             selected: _photoPanel == 'adjust',
@@ -34003,6 +34080,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 : () => _togglePhotoPanel('adjust'),
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.auto_fix_high,
             label: 'Auto Blend',
             selected: _photoPanel == 'adjust' &&
@@ -34031,6 +34109,7 @@ class _EditorScreenState extends State<EditorScreen> {
       case 2:
         return <Widget>[
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.brush,
             label: 'Mask Brush',
             selected: _photoPanel == 'mask',
@@ -34039,12 +34118,14 @@ class _EditorScreenState extends State<EditorScreen> {
                 : () => _togglePhotoPanel('mask'),
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.architecture_outlined,
             label: 'Perspective',
             selected: _photoPanel == 'vanish',
             onTap: _photoOpenVanish,
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.waves,
             label: 'Liquify',
             selected: _photoPanel == 'liquify',
@@ -34054,11 +34135,13 @@ class _EditorScreenState extends State<EditorScreen> {
       case 3:
         return <Widget>[
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.text_fields,
             label: 'Add Text',
             onTap: _photoAddTextLayer,
           ),
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.edit,
             label: 'Edit Text',
             selected: _photoPanel == 'text',
@@ -34068,10 +34151,44 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         ];
       case 4:
+        // +92: the Canvas tab carries its five real tools in
+        // the strip (was one lonely tile — Sheroz's shot).
+        // Size/Background/Rotate/Straighten open the Canvas
+        // panel at its sections; Crop arms the crop overlay
+        // directly on the stage.
         return <Widget>[
           _DockTile(
+            alwaysLabel: true,
             icon: Icons.aspect_ratio,
-            label: 'Canvas',
+            label: 'Size',
+            selected: _photoPanel == 'canvas',
+            onTap: () => _togglePhotoPanel('canvas'),
+          ),
+          _DockTile(
+            alwaysLabel: true,
+            icon: Icons.format_color_fill,
+            label: 'Background',
+            selected: _photoPanel == 'canvas',
+            onTap: () => _togglePhotoPanel('canvas'),
+          ),
+          _DockTile(
+            alwaysLabel: true,
+            icon: Icons.crop,
+            label: 'Crop',
+            selected: _photoCropArmed,
+            onTap: _photoCropArmed ? _cancelCrop : _armCrop,
+          ),
+          _DockTile(
+            alwaysLabel: true,
+            icon: Icons.rotate_right,
+            label: 'Rotate',
+            selected: _photoPanel == 'canvas',
+            onTap: () => _togglePhotoPanel('canvas'),
+          ),
+          _DockTile(
+            alwaysLabel: true,
+            icon: Icons.straighten,
+            label: 'Straighten',
             selected: _photoPanel == 'canvas',
             onTap: () => _togglePhotoPanel('canvas'),
           ),
@@ -38770,7 +38887,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// right, the violet-tinted Export & License / VYDRA Pass
   /// pill (it selects the Export tab, exactly as the old
   /// Export pill did) and the settings gear. The project
-  /// name moved down to the stage (see _buildStageNameRow),
+  /// name lives in the top bar,
   /// and the import state rides the stage meta row.
   Widget _buildEditorHeader() {
     // +90 top bar (mockup anatomy): PHOTO — Cancel pill left,
@@ -38869,155 +38986,8 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The stage's name row (VYDRA STUDIO round): the project
-  /// name centred above the preview, in the mockup's small
-  /// letter-spaced caps.
-  Widget _buildStageNameRow() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-      child: Text(
-        widget.project.name.toUpperCase(),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        textAlign: TextAlign.center,
-        style: const TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 1.8,
-          color: VydraColors.textSecondary,
-        ),
-      ),
-    );
-  }
-
-  /// The stage's meta row (VYDRA STUDIO round): directly
-  /// under the preview — the full timecode pair centred (the
-  /// mockup's "00:09 / 00:14"), and at the right the current
-  /// source's file name with the export frame's aspect icon.
-  /// Without a live controller (empty project, photo mode)
-  /// it carries the import state instead — real information
-  /// either way, nothing decorative.
-  Widget _buildStageMetaRow() {
-    final VideoPlayerController? controller = _controller;
-    if (controller == null || !_videoReady || _photoMode) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 5, 16, 0),
-        child: Row(
-          children: <Widget>[
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                color: _importStateColor,
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              _importStateLabel,
-              style: const TextStyle(
-                fontSize: 11,
-                color: VydraColors.textSecondary,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-    final String fileName = _clips.isEmpty
-        ? ''
-        : _clips[_currentClipIndex]
-            .sourcePath
-            .split('/')
-            .last;
-    final String preset = widget.project.exportPreset;
-    final ({int width, int height})? frame = _presetFrames[preset];
-    final IconData aspectIcon = frame == null
-        ? Icons.crop_free
-        : (frame.width > frame.height
-            ? Icons.crop_landscape
-            : frame.width < frame.height
-                ? Icons.crop_portrait
-                : Icons.crop_square);
-    final String aspectLabel = switch (preset) {
-      'reels' => '9:16',
-      'youtube' => '16:9',
-      'square' => '1:1',
-      _ => 'Source',
-    };
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 5, 16, 0),
-      child: Stack(
-        alignment: Alignment.center,
-        children: <Widget>[
-          ValueListenableBuilder<VideoPlayerValue>(
-            valueListenable: controller,
-            builder: (
-              BuildContext context,
-              VideoPlayerValue value,
-              Widget? child,
-            ) {
-              final bool editClock =
-                  !_previewingExport && _clips.isNotEmpty;
-              final int positionMs = editClock
-                  ? _editPositionMs(value.position.inMilliseconds)
-                  : value.position.inMilliseconds;
-              final int totalMs = editClock
-                  ? _editDurationMs
-                  : value.duration.inMilliseconds;
-              return Text(
-                '${_formatDuration(Duration(milliseconds: positionMs))}'
-                ' / '
-                '${_formatDuration(Duration(milliseconds: totalMs))}',
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: VydraColors.silver,
-                  fontFeatures: <FontFeature>[
-                    FontFeature.tabularFigures(),
-                  ],
-                ),
-              );
-            },
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 90),
-                  child: Text(
-                    fileName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 10,
-                      color: VydraColors.textTertiary,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Icon(aspectIcon, size: 13, color: VydraColors.silver),
-                const SizedBox(width: 2),
-                Text(
-                  aspectLabel,
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: VydraColors.textTertiary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// The stage's ONE info row (layout rescue): project name,
-  /// timecode and source file share a single row directly
+  /// The stage's info row: timecode and source file share a
+  /// single row directly
   /// under the preview. The Phase 1 design stacked a name row
   /// above the preview over the meta row, and the meta row's
   /// centred timecode collided with the right-aligned file
@@ -39028,46 +38998,14 @@ class _EditorScreenState extends State<EditorScreen> {
   /// uses this row; landscape keeps the stacked name + meta
   /// rows (its stage column has the height for both).
   Widget _buildStageInfoRow() {
+    // +92 (Sheroz: "Looks like old one"): the old status row
+    // ("Photo imported / UNTITLED PROJECT") is deleted.
+    // Photo and empty states get a slim spacer; a playing
+    // video keeps only its real timecode + source cluster
+    // (the project name lives in the top bar now).
     final VideoPlayerController? controller = _controller;
     if (controller == null || !_videoReady || _photoMode) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 5, 16, 0),
-        child: Row(
-          children: <Widget>[
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                color: _importStateColor,
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              _importStateLabel,
-              style: const TextStyle(
-                fontSize: 11,
-                color: VydraColors.textSecondary,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                widget.project.name.toUpperCase(),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.right,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 1.6,
-                  color: VydraColors.textTertiary,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
+      return const SizedBox(height: 6);
     }
     final String fileName = _clips.isEmpty
         ? ''
@@ -39091,20 +39029,6 @@ class _EditorScreenState extends State<EditorScreen> {
       padding: const EdgeInsets.fromLTRB(16, 5, 16, 0),
       child: Row(
         children: <Widget>[
-          Expanded(
-            child: Text(
-              widget.project.name.toUpperCase(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 1.6,
-                color: VydraColors.textSecondary,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
           ValueListenableBuilder<VideoPlayerValue>(
             valueListenable: controller,
             builder: (
@@ -39135,9 +39059,9 @@ class _EditorScreenState extends State<EditorScreen> {
               );
             },
           ),
-          const SizedBox(width: 8),
+          const Spacer(),
           ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 108),
+            constraints: const BoxConstraints(maxWidth: 140),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
@@ -39216,25 +39140,6 @@ class _EditorScreenState extends State<EditorScreen> {
       child: IgnorePointer(
         child: Stack(
           children: <Widget>[
-            if (fullBleed)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: 76,
-                child: Container(
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: <Color>[
-                        Color(0x00000000),
-                        Color(0x99000000),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
             if (!fullBleed) ...<Widget>[
               corner(true, true),
               corner(true, false),
@@ -39344,11 +39249,9 @@ class _EditorScreenState extends State<EditorScreen> {
         : (fullBleed ? fullBleedDecoration : stageDecoration);
     if (fill) {
       return Padding(
-        padding: nexora
+        padding: nexora || fullBleed
             ? EdgeInsets.zero
-            : (fullBleed
-                ? const EdgeInsets.fromLTRB(0, 10, 0, 0)
-                : const EdgeInsets.fromLTRB(16, 12, 16, 4)),
+            : const EdgeInsets.fromLTRB(16, 12, 16, 4),
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
@@ -43248,6 +43151,7 @@ class _DockTile extends StatefulWidget {
     this.premium = false,
     this.onTap,
     this.accentColor,
+    this.alwaysLabel = false,
   });
 
   final IconData icon;
@@ -43260,6 +43164,10 @@ class _DockTile extends StatefulWidget {
   /// from [accentColor] when given, else looked up by label
   /// in kToolAccentColors. Null keeps the chrome treatment.
   final Color? accentColor;
+
+  /// +92: photo strip tiles always show their name (mockup
+  /// icon strip); video strip keeps icons-only-at-rest.
+  final bool alwaysLabel;
 
   @override
   State<_DockTile> createState() => _DockTileState();
@@ -43397,7 +43305,7 @@ class _DockTileState extends State<_DockTile> {
               // after a tap — icons only at rest.
               SizedBox(
                 height: 12,
-                child: (selected || _flashLabel)
+                child: (selected || _flashLabel || widget.alwaysLabel)
                     ? Text(
                         widget.label,
                         maxLines: 1,
