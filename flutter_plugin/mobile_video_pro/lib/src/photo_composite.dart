@@ -22,6 +22,8 @@ class PhotoCompositeLayer {
     this.flipV = false,
     this.lutCube,
     this.lutSize,
+    this.qualifier,
+    this.qualifierMatte = false,
   });
 
   /// 'image' | 'solid' | 'adjustment'. Text and shape layers
@@ -60,6 +62,22 @@ class PhotoCompositeLayer {
   final List<int>? lutCube;
   final int? lutSize;
 
+  /// Adjustment layers: the Qualifier (range mask + scoped
+  /// mini-grade, +85) as the flat map QualifierSettings
+  /// .toNativeMap builds. When present, the native pass
+  /// applies the base [lutCube] first, computes the mask
+  /// from the layer's INPUT pixels, blurs the matte, and
+  /// blends the mini-grade by it — per-pixel, so matte blur
+  /// is exact in preview and export alike. The LUT sent
+  /// alongside must therefore EXCLUDE the qualifier (the app
+  /// strips it) or it would apply twice.
+  final Map<String, Object?>? qualifier;
+
+  /// Render the qualifier's selection as a black-and-white
+  /// matte instead of the graded picture (preview only; the
+  /// export spec never sets this).
+  final bool qualifierMatte;
+
   Map<String, Object?> toMap() {
     return <String, Object?>{
       'kind': kind,
@@ -77,6 +95,8 @@ class PhotoCompositeLayer {
       'flipV': flipV,
       if (lutCube != null) 'lutCube': lutCube,
       if (lutSize != null) 'lutSize': lutSize,
+      if (qualifier != null) 'qualifier': qualifier,
+      if (qualifierMatte) 'qualifierMatte': true,
     };
   }
 }

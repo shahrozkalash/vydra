@@ -80,8 +80,33 @@ List<int> buildGradeLut(GradeSettings grade) {
   if (!layer.enabled || layer.strength <= 0 || layer.settings.isNeutral) {
     return (r, g, b);
   }
-  final (double gr, double gg, double gb) =
+  (double, double, double) graded =
       _gradeColour(r, g, b, layer.settings);
+  // Qualifier (+85): the mask is computed from the colour
+  // ENTERING this layer (the original, as color_grade.py
+  // computes it from the original frame), the scoped
+  // mini-grade applies to the base-graded colour, and the
+  // two blend by the mask:
+  //   out = mask*mini(base) + (1-mask)*base.
+  // Matte blur is spatial and cannot bake into a LUT; this
+  // bake renders the unblurred matte. The Photo Editor's
+  // native compositor applies the same maths per-pixel WITH
+  // blur (preview and export), so blur is exact there; the
+  // LUT surfaces (video stills/export) show blur=0 behaviour.
+  final QualifierSettings? q = layer.settings.qualifier;
+  if (q != null && q.hasMiniEffect) {
+    final double mask = rangeMaskWeight(r, g, b, q);
+    if (mask > 0.0) {
+      final (double mr, double mg, double mb) =
+          applyQualifierMini(graded.$1, graded.$2, graded.$3, q);
+      graded = (
+        mask * mr + (1.0 - mask) * graded.$1,
+        mask * mg + (1.0 - mask) * graded.$2,
+        mask * mb + (1.0 - mask) * graded.$3,
+      );
+    }
+  }
+  final (double gr, double gg, double gb) = graded;
   if (layer.strength >= 100) return (gr, gg, gb);
   final double t = layer.strength / 100.0;
   return (
@@ -912,3 +937,131 @@ const List<GradeLook> kGradeLooks = <GradeLook>[
     ),
   ),
 ];
+
+/// Clamped smoothstep 3t^2-2t^3 — color_grade.py's
+/// _smoothstep01.
+double _smoothstep01(double t) {
+  final double tc = _clamp01(t);
+  return tc * tc * (3.0 - 2.0 * tc);
+}
+
+/// Weight 1 inside [lo, hi], smoothstep-feathered OUTSIDE it
+/// over [featherExtent] per side, the extent clamped at the
+/// [0, 1] domain ends (a band set to exclude black reaches 0
+/// AT black). Extent 0 is a hard step. A direct port of
+/// color_grade.py's _band_weight.
+double _bandWeight(
+    double value, double lo, double hi, double featherExtent) {
+  if (featherExtent <= 1e-9) {
+    return (value >= lo && value <= hi) ? 1.0 : 0.0;
+  }
+  final double belowExtent = math.min(featherExtent, lo);
+  final double aboveExtent = math.min(featherExtent, 1.0 - hi);
+  final double below = belowExtent > 1e-9
+      ? _smoothstep01((value - (lo - belowExtent)) / belowExtent)
+      : (value >= lo ? 1.0 : 0.0);
+  final double above = aboveExtent > 1e-9
+      ? _smoothstep01(((hi + aboveExtent) - value) / aboveExtent)
+      : (value <= hi ? 1.0 : 0.0);
+  return math.min(below, above);
+}
+
+/// The Qualifier selection weight (0..1) of one colour — a
+/// direct port of color_grade.py's _compute_range_mask
+/// (audited +85 form), minus the spatial matte blur, which
+/// no per-colour function can express (the native photo
+/// compositor blurs the matte; see QualifierSettings.blur).
+/// Dimension weights multiply; an unconstrained dimension
+/// contributes 1. Hue selection is gated by chroma
+/// (cmax-cmin: 0 at <=0.02, 1 at >=0.10) so neutrals are
+/// never painted by a hue selection. Cross-checked against
+/// the Python engine on a hue x sat x luma grid (max abs
+/// diff at float noise; see the +85 ship report).
+double rangeMaskWeight(
+    double r, double g, double b, QualifierSettings q) {
+  double weight = 1.0;
+  (double, double, double)? hsl;
+  (double, double, double) getHsl() => hsl ??= _rgbToHsl(r, g, b);
+  final double? centre = q.hueCenter;
+  if (centre != null && q.hueWidth < 360.0) {
+    final (double hue, double sat, double lum) = getHsl();
+    final double half = q.hueWidth * 0.5;
+    final double dist =
+        (((hue - centre + 180.0) % 360.0) - 180.0).abs();
+    final double featherDeg = q.feather * 60.0;
+    final double hueW = featherDeg > 1e-9
+        ? _smoothstep01((half + featherDeg - dist) / featherDeg)
+        : (dist <= half ? 1.0 : 0.0);
+    // Chroma exactly as Python derives it from HSL:
+    // sat * (1 - |2*lum - 1|) == cmax - cmin.
+    final double chroma = sat * (1.0 - (2.0 * lum - 1.0).abs());
+    final double chromaGate = _smoothstep01((chroma - 0.02) / 0.08);
+    weight = weight * hueW * chromaGate;
+  }
+  if (q.satMin > 0.0 || q.satMax < 1.0) {
+    final (_, double sat, _) = getHsl();
+    weight = weight * _bandWeight(sat, q.satMin, q.satMax, q.feather * 0.25);
+  }
+  if (q.lumaMin > 0.0 || q.lumaMax < 1.0) {
+    final double luma = _luma(r, g, b);
+    weight =
+        weight * _bandWeight(luma, q.lumaMin, q.lumaMax, q.feather * 0.25);
+  }
+  return weight;
+}
+
+/// The Qualifier's scoped mini-grade on one colour: exposure
+/// (the base grade's linear-light gain + highlight shoulder,
+/// stops = v/50), then saturation (luma mix, multiplier
+/// 1+v/100, as the base grade), then hue shift in degrees
+/// (HSL rotation; neutrals have no hue and do not move).
+/// The native photo compositor carries a Kotlin twin of
+/// exactly this maths for its per-pixel pass.
+(double, double, double) applyQualifierMini(
+    double r, double g, double b, QualifierSettings q) {
+  if (q.exposure != 0) {
+    final double stops = q.exposure / 50.0;
+    final double gain = math.pow(2.0, stops).toDouble();
+    double expose(double c) {
+      double lin = _srgbToLinear(c) * gain;
+      if (stops > 0.0 && lin > 0.70) {
+        lin = 0.70 + 0.30 * (1.0 - math.exp(-(lin - 0.70) / 0.30));
+      }
+      return _clamp01(_linearToSrgb(lin));
+    }
+
+    r = expose(r);
+    g = expose(g);
+    b = expose(b);
+  }
+  if (q.saturation != 0) {
+    final double l = _luma(r, g, b);
+    final double m = 1.0 + q.saturation / 100.0;
+    r = _clamp01(l + (r - l) * m);
+    g = _clamp01(l + (g - l) * m);
+    b = _clamp01(l + (b - l) * m);
+  }
+  if (q.hueShift != 0) {
+    final (double hue, double sat, double lum) = _rgbToHsl(r, g, b);
+    if (sat > 1e-7) {
+      (r, g, b) = _hslToRgb(hue + q.hueShift, sat, lum);
+    }
+  }
+  return (r, g, b);
+}
+
+/// HSL of one colour for the eyedropper seed: hue degrees
+/// 0..360, HSL saturation, Rec.709 luma, and chroma
+/// (cmax-cmin, the hue gate's input — a tapped near-neutral
+/// has no meaningful hue and the panel says so instead of
+/// seeding a random centre).
+({double hue, double sat, double luma, double chroma})
+    qualifierSeedOf(double r, double g, double b) {
+  final (double hue, double sat, double lum) = _rgbToHsl(r, g, b);
+  return (
+    hue: hue,
+    sat: sat,
+    luma: _luma(r, g, b),
+    chroma: sat * (1.0 - (2.0 * lum - 1.0).abs()),
+  );
+}

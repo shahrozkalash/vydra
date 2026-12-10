@@ -1704,7 +1704,21 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         fun audioSequenceFor(
             track: List<AudioClipSpec>
         ): EditedMediaItemSequence? {
+            // forceAudioTrack (+85 bug 7a): an entry placed
+            // after a silent leading gap (separated audio
+            // starting mid-edit) makes the sequence's first
+            // item a Gap, and Media3 refuses to build that
+            // sequence unless the audio track is forced —
+            // the gap is then filled with silence, which is
+            // exactly the entry's placement. Set on every
+            // extra-audio sequence, leading gap or not, so
+            // the track also renders silence where an
+            // entry's source carries no audio of its own.
+            // (The main video sequence needs no flag: its
+            // items are back-to-back, it never opens with
+            // a Gap.)
             val builder = EditedMediaItemSequence.Builder(emptyList())
+                .experimentalSetForceAudioTrack(true)
             var cursorMs = 0L
             var itemCount = 0
             for (entry in track.sortedBy { it.startOffsetMs }) {
@@ -4018,7 +4032,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         for (layer in layers) {
             val kind = layer["kind"] as? String ?: continue
             when (kind) {
-                "adjustment" -> applyAdjustmentLayer(acc, layer)
+                "adjustment" -> applyAdjustmentLayer(acc, w, h, layer)
                 "solid" -> {
                     val color = (layer["colorArgb"] as? Number)
                         ?.toLong()?.toInt() ?: continue
@@ -4184,29 +4198,370 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
      *  stack. Transparent pixels keep their (invisible) colour —
      *  the LUT would force them opaque via lutSample's alpha,
      *  so only pixels with alpha > 0 are graded, and their alpha
-     *  is restored afterwards. */
+     *  is restored afterwards.
+     *
+     *  With a Qualifier map (+85) the pass is per-pixel exact:
+     *  the LUT sent alongside is the BASE grade only (the app
+     *  strips the qualifier from it), the mask is computed
+     *  from the layer's INPUT pixels with color_grade.py's
+     *  range-mask maths, the matte is Gaussian-blurred
+     *  (sigma = blur * 0.01 * short side, replicate borders —
+     *  cv2.GaussianBlur's BORDER_REPLICATE in the toolbox),
+     *  and out = mask*mini(base) + (1-mask)*base. With
+     *  qualifierMatte the selection itself is written as a
+     *  black-and-white matte (preview only). */
     private fun applyAdjustmentLayer(
         acc: IntArray,
+        w: Int,
+        h: Int,
         layer: Map<String, Any?>
     ) {
         @Suppress("UNCHECKED_CAST")
-        val cubeList = layer["lutCube"] as? List<Number> ?: return
-        val size = (layer["lutSize"] as? Number)?.toInt() ?: return
-        if (size < 2 || cubeList.size < size * size * size) return
-        val cube = IntArray(cubeList.size) { cubeList[it].toInt() }
+        val cubeList = layer["lutCube"] as? List<Number>
+        val size = (layer["lutSize"] as? Number)?.toInt() ?: 0
+        val cube: IntArray? =
+            if (cubeList != null && size >= 2 &&
+                cubeList.size >= size * size * size
+            ) {
+                IntArray(cubeList.size) { cubeList[it].toInt() }
+            } else {
+                null
+            }
+        @Suppress("UNCHECKED_CAST")
+        val qual = layer["qualifier"] as? Map<String, Any?>
+        if (cube == null && qual == null) return
+        val matte = layer["qualifierMatte"] == true && qual != null
         val span = (size - 1).toDouble()
+        // Base-graded pixels (or the input itself when the
+        // layer carries only a qualifier over a neutral base).
+        val base = IntArray(acc.size)
         for (i in acc.indices) {
             val px = acc[i]
             val a = (px ushr 24) and 0xFF
-            if (a == 0) continue
+            if (a == 0 || cube == null) {
+                base[i] = px
+                continue
+            }
             val graded = lutSample(
                 cube, size,
                 ((px shr 16) and 0xFF) / 255.0 * span,
                 ((px shr 8) and 0xFF) / 255.0 * span,
                 (px and 0xFF) / 255.0 * span
             )
-            acc[i] = (a shl 24) or (graded and 0x00FFFFFF)
+            base[i] = (a shl 24) or (graded and 0x00FFFFFF)
         }
+        if (qual == null) {
+            base.copyInto(acc)
+            return
+        }
+        fun qd(key: String, fallback: Double): Double =
+            (qual[key] as? Number)?.toDouble() ?: fallback
+        val hueCenter = qd("hueCenter", -1.0)
+        val hueWidth = qd("hueWidth", 60.0)
+        val satMin = qd("satMin", 0.0)
+        val satMax = qd("satMax", 1.0)
+        val lumaMin = qd("lumaMin", 0.0)
+        val lumaMax = qd("lumaMax", 1.0)
+        val feather = qd("feather", 0.2)
+        val blur = qd("blur", 0.0)
+        val miniExposure = qd("exposure", 0.0)
+        val miniSaturation = qd("saturation", 0.0)
+        val miniHueShift = qd("hueShift", 0.0)
+        // The matte, from the INPUT pixels (acc, pre-grade).
+        var mask = FloatArray(acc.size)
+        for (i in acc.indices) {
+            val px = acc[i]
+            if (((px ushr 24) and 0xFF) == 0) continue
+            mask[i] = qualifierMaskWeight(
+                ((px shr 16) and 0xFF) / 255.0,
+                ((px shr 8) and 0xFF) / 255.0,
+                (px and 0xFF) / 255.0,
+                hueCenter, hueWidth, satMin, satMax,
+                lumaMin, lumaMax, feather
+            ).toFloat()
+        }
+        val sigma = blur * 0.01 * min(w, h)
+        if (sigma > 0.05) {
+            mask = gaussianBlurMask(mask, w, h, sigma)
+        }
+        for (i in acc.indices) {
+            val px = base[i]
+            val a = (px ushr 24) and 0xFF
+            if (a == 0) {
+                acc[i] = px
+                continue
+            }
+            val m = mask[i].toDouble().coerceIn(0.0, 1.0)
+            if (matte) {
+                val grey = (m * 255.0).roundToInt().coerceIn(0, 255)
+                acc[i] = (a shl 24) or (grey shl 16) or
+                    (grey shl 8) or grey
+                continue
+            }
+            if (m <= 0.0) {
+                acc[i] = px
+                continue
+            }
+            val br = ((px shr 16) and 0xFF) / 255.0
+            val bg = ((px shr 8) and 0xFF) / 255.0
+            val bb = (px and 0xFF) / 255.0
+            val mini = qualifierMini(
+                br, bg, bb, miniExposure, miniSaturation, miniHueShift
+            )
+            val outR = ((m * mini[0] + (1.0 - m) * br) * 255.0)
+                .roundToInt().coerceIn(0, 255)
+            val outG = ((m * mini[1] + (1.0 - m) * bg) * 255.0)
+                .roundToInt().coerceIn(0, 255)
+            val outB = ((m * mini[2] + (1.0 - m) * bb) * 255.0)
+                .roundToInt().coerceIn(0, 255)
+            acc[i] = (a shl 24) or (outR shl 16) or (outG shl 8) or outB
+        }
+    }
+
+    /** Clamped smoothstep — color_grade.py's _smoothstep01. */
+    private fun qualifierSmoothstep(t: Double): Double {
+        val tc = t.coerceIn(0.0, 1.0)
+        return tc * tc * (3.0 - 2.0 * tc)
+    }
+
+    /** Weight 1 inside [lo, hi], smoothstep-feathered outside
+     *  it, extent clamped at the [0, 1] ends — the toolbox's
+     *  _band_weight. */
+    private fun qualifierBandWeight(
+        value: Double,
+        lo: Double,
+        hi: Double,
+        featherExtent: Double
+    ): Double {
+        if (featherExtent <= 1e-9) {
+            return if (value >= lo && value <= hi) 1.0 else 0.0
+        }
+        val belowExtent = min(featherExtent, lo)
+        val aboveExtent = min(featherExtent, 1.0 - hi)
+        val below = if (belowExtent > 1e-9) {
+            qualifierSmoothstep((value - (lo - belowExtent)) / belowExtent)
+        } else {
+            if (value >= lo) 1.0 else 0.0
+        }
+        val above = if (aboveExtent > 1e-9) {
+            qualifierSmoothstep(((hi + aboveExtent) - value) / aboveExtent)
+        } else {
+            if (value <= hi) 1.0 else 0.0
+        }
+        return min(below, above)
+    }
+
+    /** RGB (0..1) to HSL (hue degrees, sat, lum) — the same
+     *  conversion as grade_lut.dart's _rgbToHsl. */
+    private fun qualifierRgbToHsl(
+        r: Double,
+        g: Double,
+        b: Double
+    ): DoubleArray {
+        val cmax = max(r, max(g, b))
+        val cmin = min(r, min(g, b))
+        val delta = cmax - cmin
+        val lum = 0.5 * (cmax + cmin)
+        if (delta <= 1e-7) return doubleArrayOf(0.0, 0.0, lum)
+        val denom = 1.0 - kotlin.math.abs(2.0 * lum - 1.0)
+        val sat = (delta / max(denom, 1e-7)).coerceIn(0.0, 1.0)
+        var hue = when (cmax) {
+            r -> 60.0 * (((g - b) / delta) % 6.0)
+            g -> 60.0 * (((b - r) / delta) + 2.0)
+            else -> 60.0 * (((r - g) / delta) + 4.0)
+        }
+        hue %= 360.0
+        if (hue < 0.0) hue += 360.0
+        return doubleArrayOf(hue, sat, lum)
+    }
+
+    /** HSL to RGB (0..1) — grade_lut.dart's _hslToRgb twin. */
+    private fun qualifierHslToRgb(
+        hue: Double,
+        sat: Double,
+        lum: Double
+    ): DoubleArray {
+        val c = (1.0 - kotlin.math.abs(2.0 * lum - 1.0)) * sat
+        var hp = (hue % 360.0) / 60.0
+        if (hp < 0.0) hp += 6.0
+        val x = c * (1.0 - kotlin.math.abs((hp % 2.0) - 1.0))
+        val m = lum - 0.5 * c
+        var r = 0.0
+        var g = 0.0
+        var b = 0.0
+        when (hp.toInt() % 6) {
+            0 -> { r = c; g = x }
+            1 -> { r = x; g = c }
+            2 -> { g = c; b = x }
+            3 -> { g = x; b = c }
+            4 -> { r = x; b = c }
+            else -> { r = c; b = x }
+        }
+        return doubleArrayOf(
+            (r + m).coerceIn(0.0, 1.0),
+            (g + m).coerceIn(0.0, 1.0),
+            (b + m).coerceIn(0.0, 1.0)
+        )
+    }
+
+    /** The Qualifier selection weight of one colour — a direct
+     *  port of color_grade.py's _compute_range_mask (hueCenter
+     *  < 0 = hue unconstrained; chroma gate so neutrals are
+     *  never painted by a hue selection). */
+    private fun qualifierMaskWeight(
+        r: Double,
+        g: Double,
+        b: Double,
+        hueCenter: Double,
+        hueWidth: Double,
+        satMin: Double,
+        satMax: Double,
+        lumaMin: Double,
+        lumaMax: Double,
+        feather: Double
+    ): Double {
+        var weight = 1.0
+        var hsl: DoubleArray? = null
+        fun getHsl(): DoubleArray {
+            if (hsl == null) hsl = qualifierRgbToHsl(r, g, b)
+            return hsl!!
+        }
+        if (hueCenter >= 0.0 && hueWidth < 360.0) {
+            val h = getHsl()
+            val half = hueWidth * 0.5
+            var dist = kotlin.math.abs(
+                ((h[0] - hueCenter + 180.0) % 360.0) - 180.0
+            )
+            // Kotlin's % keeps the dividend's sign; the toolbox
+            // (numpy) and Dart both return a non-negative
+            // remainder for a positive divisor.
+            if (dist > 180.0) dist = 360.0 - dist
+            val featherDeg = feather * 60.0
+            val hueW = if (featherDeg > 1e-9) {
+                qualifierSmoothstep((half + featherDeg - dist) / featherDeg)
+            } else {
+                if (dist <= half) 1.0 else 0.0
+            }
+            val chroma = h[1] * (1.0 - kotlin.math.abs(2.0 * h[2] - 1.0))
+            val chromaGate = qualifierSmoothstep((chroma - 0.02) / 0.08)
+            weight *= hueW * chromaGate
+        }
+        if (satMin > 0.0 || satMax < 1.0) {
+            weight *= qualifierBandWeight(
+                getHsl()[1], satMin, satMax, feather * 0.25
+            )
+        }
+        if (lumaMin > 0.0 || lumaMax < 1.0) {
+            val luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            weight *= qualifierBandWeight(
+                luma, lumaMin, lumaMax, feather * 0.25
+            )
+        }
+        return weight
+    }
+
+    /** The scoped mini-grade — grade_lut.dart's
+     *  applyQualifierMini twin: exposure (linear-light gain +
+     *  highlight shoulder), saturation (luma mix), hue shift. */
+    private fun qualifierMini(
+        r0: Double,
+        g0: Double,
+        b0: Double,
+        exposure: Double,
+        saturation: Double,
+        hueShift: Double
+    ): DoubleArray {
+        var r = r0
+        var g = g0
+        var b = b0
+        if (exposure != 0.0) {
+            val stops = exposure / 50.0
+            val gain = Math.pow(2.0, stops)
+            fun expose(c: Double): Double {
+                var lin = (if (c <= 0.04045) {
+                    c / 12.92
+                } else {
+                    Math.pow((c + 0.055) / 1.055, 2.4)
+                }) * gain
+                if (stops > 0.0 && lin > 0.70) {
+                    lin = 0.70 + 0.30 *
+                        (1.0 - Math.exp(-(lin - 0.70) / 0.30))
+                }
+                val enc = if (lin <= 0.0031308) {
+                    12.92 * lin
+                } else {
+                    1.055 * Math.pow(max(lin, 0.0), 1.0 / 2.4) - 0.055
+                }
+                return enc.coerceIn(0.0, 1.0)
+            }
+            r = expose(r)
+            g = expose(g)
+            b = expose(b)
+        }
+        if (saturation != 0.0) {
+            val l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            val m = 1.0 + saturation / 100.0
+            r = (l + (r - l) * m).coerceIn(0.0, 1.0)
+            g = (l + (g - l) * m).coerceIn(0.0, 1.0)
+            b = (l + (b - l) * m).coerceIn(0.0, 1.0)
+        }
+        if (hueShift != 0.0) {
+            val hsl = qualifierRgbToHsl(r, g, b)
+            if (hsl[1] > 1e-7) {
+                val rgb = qualifierHslToRgb(
+                    hsl[0] + hueShift, hsl[1], hsl[2]
+                )
+                r = rgb[0]
+                g = rgb[1]
+                b = rgb[2]
+            }
+        }
+        return doubleArrayOf(r, g, b)
+    }
+
+    /** Separable Gaussian blur of the matte, replicate borders
+     *  (cv2.GaussianBlur BORDER_REPLICATE parity), kernel
+     *  radius ceil(3*sigma) like OpenCV's auto kernel. */
+    private fun gaussianBlurMask(
+        src: FloatArray,
+        w: Int,
+        h: Int,
+        sigma: Double
+    ): FloatArray {
+        val radius = max(1, kotlin.math.ceil(3.0 * sigma).toInt())
+        val kernel = DoubleArray(2 * radius + 1)
+        var kSum = 0.0
+        for (i in kernel.indices) {
+            val x = (i - radius).toDouble()
+            kernel[i] = Math.exp(-(x * x) / (2.0 * sigma * sigma))
+            kSum += kernel[i]
+        }
+        for (i in kernel.indices) kernel[i] /= kSum
+        val tmp = FloatArray(src.size)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var accV = 0.0
+                for (k in kernel.indices) {
+                    val sx = (x + k - radius).coerceIn(0, w - 1)
+                    accV += kernel[k] * src[row + sx]
+                }
+                tmp[row + x] = accV.toFloat()
+            }
+        }
+        val out = FloatArray(src.size)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var accV = 0.0
+                for (k in kernel.indices) {
+                    val sy = (y + k - radius).coerceIn(0, h - 1)
+                    accV += kernel[k] * tmp[sy * w + x]
+                }
+                out[y * w + x] =
+                    accV.toFloat().coerceIn(0f, 1f)
+            }
+        }
+        return out
     }
 
     /** Draws one bitmap (or 1x1 solid) layer over [acc] with

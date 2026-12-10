@@ -3337,6 +3337,177 @@ int pickNrDetail(List<GradeLayer> layers) {
   return v;
 }
 
+/// The Qualifier (range mask, +85): a DaVinci-style colour
+/// selection plus the mini-grade that applies inside it. The
+/// selection half mirrors color_grade.py's `range_mask`
+/// exactly (RANGE_MASK_RANGES / RANGE_MASK_DEFAULTS, audited
+/// 2026-12-10): [hueCenter] null = hue unconstrained (circular,
+/// reds wrap), [hueWidth] is the FULL width in degrees of the
+/// weight-1 plateau, [satMin]/[satMax] and [lumaMin]/[lumaMax]
+/// are weight-1 bands, [feather] is the shared softness
+/// extending every band OUTSIDE its plateau, and [blur] is the
+/// spatial matte blur. The mask is computed from the colour
+/// ENTERING the grade layer; the mini-grade ([exposure],
+/// [saturation], [hueShift]) is applied to the base-graded
+/// colour and blended by the mask:
+/// out = mask*mini(base) + (1-mask)*base. A null qualifier on
+/// [GradeSettings] is OFF (the panel never sends an empty
+/// selection, which would select everything).
+class QualifierSettings {
+  const QualifierSettings({
+    this.hueCenter,
+    this.hueWidth = 60.0,
+    this.satMin = 0.0,
+    this.satMax = 1.0,
+    this.lumaMin = 0.0,
+    this.lumaMax = 1.0,
+    this.feather = 0.2,
+    this.blur = 0.0,
+    this.exposure = 0,
+    this.saturation = 0,
+    this.hueShift = 0,
+  });
+
+  factory QualifierSettings.fromJson(Map<String, dynamic> json) {
+    double readD(String key, double fallback, double lo, double hi) =>
+        (((json[key] as num?)?.toDouble() ?? fallback).clamp(lo, hi))
+            .toDouble();
+    final double satMin = readD('satMin', 0.0, 0.0, 1.0);
+    final double satMax = readD('satMax', 1.0, 0.0, 1.0);
+    final double lumaMin = readD('lumaMin', 0.0, 0.0, 1.0);
+    final double lumaMax = readD('lumaMax', 1.0, 0.0, 1.0);
+    return QualifierSettings(
+      hueCenter: json['hueCenter'] == null
+          ? null
+          : readD('hueCenter', 0.0, 0.0, 360.0),
+      hueWidth: readD('hueWidth', 60.0, 0.0, 360.0),
+      // An inverted band in a hand-edited file collapses to
+      // its midpoint rather than selecting nothing silently.
+      satMin: satMin <= satMax ? satMin : (satMin + satMax) / 2,
+      satMax: satMin <= satMax ? satMax : (satMin + satMax) / 2,
+      lumaMin: lumaMin <= lumaMax ? lumaMin : (lumaMin + lumaMax) / 2,
+      lumaMax: lumaMin <= lumaMax ? lumaMax : (lumaMin + lumaMax) / 2,
+      feather: readD('feather', 0.2, 0.0, 1.0),
+      blur: readD('blur', 0.0, 0.0, 1.0),
+      exposure: ((json['exposure'] as num?)?.toInt() ?? 0)
+          .clamp(-100, 100),
+      saturation: ((json['saturation'] as num?)?.toInt() ?? 0)
+          .clamp(-100, 100),
+      hueShift: ((json['hueShift'] as num?)?.toInt() ?? 0)
+          .clamp(-180, 180),
+    );
+  }
+
+  /// Selection centre in degrees 0..360, or null when the hue
+  /// dimension is unconstrained (the way to select neutrals,
+  /// via a low [satMax]).
+  final double? hueCenter;
+
+  /// Full width in degrees of the weight-1 hue plateau.
+  final double hueWidth;
+
+  /// HSL-saturation weight-1 band.
+  final double satMin;
+  final double satMax;
+
+  /// Rec.709 luma weight-1 band.
+  final double lumaMin;
+  final double lumaMax;
+
+  /// Shared softness 0..1 (hue ramp feather*60°/side, sat/luma
+  /// ramp feather*0.25/side, smoothstep, clamped at domain ends).
+  final double feather;
+
+  /// Matte Gaussian blur 0..1 (sigma = blur*0.01*short side).
+  /// Spatial: honoured by the native photo compositor; the
+  /// LUT bake (video stills/export) cannot express it and
+  /// renders the unblurred matte.
+  final double blur;
+
+  /// The scoped mini-grade, in the grade sliders' own units:
+  /// exposure -100..100 (stops = v/50, as the base grade),
+  /// saturation -100..100 (multiplier 1+v/100), hue shift in
+  /// degrees -180..180.
+  final int exposure;
+  final int saturation;
+  final int hueShift;
+
+  /// True when the mini-grade can change the picture. A
+  /// qualifier with a zero mini-grade is a bit-exact no-op
+  /// (the matte view still shows its selection).
+  bool get hasMiniEffect =>
+      exposure != 0 || saturation != 0 || hueShift != 0;
+
+  QualifierSettings copyWith({
+    double? hueCenter,
+    bool clearHueCenter = false,
+    double? hueWidth,
+    double? satMin,
+    double? satMax,
+    double? lumaMin,
+    double? lumaMax,
+    double? feather,
+    double? blur,
+    int? exposure,
+    int? saturation,
+    int? hueShift,
+  }) {
+    return QualifierSettings(
+      hueCenter: clearHueCenter ? null : (hueCenter ?? this.hueCenter),
+      hueWidth: hueWidth ?? this.hueWidth,
+      satMin: satMin ?? this.satMin,
+      satMax: satMax ?? this.satMax,
+      lumaMin: lumaMin ?? this.lumaMin,
+      lumaMax: lumaMax ?? this.lumaMax,
+      feather: feather ?? this.feather,
+      blur: blur ?? this.blur,
+      exposure: exposure ?? this.exposure,
+      saturation: saturation ?? this.saturation,
+      hueShift: hueShift ?? this.hueShift,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      if (hueCenter != null) 'hueCenter': hueCenter,
+      'hueWidth': hueWidth,
+      'satMin': satMin,
+      'satMax': satMax,
+      'lumaMin': lumaMin,
+      'lumaMax': lumaMax,
+      'feather': feather,
+      'blur': blur,
+      'exposure': exposure,
+      'saturation': saturation,
+      'hueShift': hueShift,
+    };
+  }
+
+  /// The flat map the native photo compositor consumes
+  /// (hueCenter -1 = unconstrained, so the native side needs
+  /// no null handling).
+  Map<String, Object?> toNativeMap() {
+    return <String, Object?>{
+      'hueCenter': hueCenter ?? -1.0,
+      'hueWidth': hueWidth,
+      'satMin': satMin,
+      'satMax': satMax,
+      'lumaMin': lumaMin,
+      'lumaMax': lumaMax,
+      'feather': feather,
+      'blur': blur,
+      'exposure': exposure.toDouble(),
+      'saturation': saturation.toDouble(),
+      'hueShift': hueShift.toDouble(),
+    };
+  }
+
+  String get signature =>
+      'q:${hueCenter ?? -1},$hueWidth,$satMin,$satMax,'
+      '$lumaMin,$lumaMax,$feather,$blur,'
+      '$exposure,$saturation,$hueShift';
+}
+
 class GradeSettings {
   const GradeSettings({
     this.exposure = 0,
@@ -3364,6 +3535,7 @@ class GradeSettings {
     this.hsl = const <int>[],
     this.curves = const <int>[],
     this.wheels = const <double>[],
+    this.qualifier,
   });
 
   factory GradeSettings.fromJson(Map<String, dynamic>? json) {
@@ -3422,6 +3594,10 @@ class GradeSettings {
       hsl: readList('hsl', 24),
       curves: readList('curves', 12),
       wheels: readWheels(),
+      qualifier: json['qualifier'] is Map<String, dynamic>
+          ? QualifierSettings.fromJson(
+              json['qualifier'] as Map<String, dynamic>)
+          : null,
     );
   }
 
@@ -3504,6 +3680,12 @@ class GradeSettings {
   /// exposes exactly the three band wheels). Empty reads as
   /// all-zero via [wheelAt].
   final List<double> wheels;
+
+  /// The Qualifier (range mask + scoped mini-grade, +85), or
+  /// null when off. See [QualifierSettings]. Applied after the
+  /// base grade in the LUT bake, and per-pixel (with matte
+  /// blur) by the native photo compositor.
+  final QualifierSettings? qualifier;
 
   /// One HSL mixer value: [band] 0..7, [component] 0 = hue,
   /// 1 = saturation, 2 = luminance.
@@ -3610,7 +3792,8 @@ class GradeSettings {
       perspectiveV == 0 &&
       _hslNeutral &&
       _curvesNeutral &&
-      _wheelsNeutral;
+      _wheelsNeutral &&
+      !(qualifier?.hasMiniEffect ?? false);
 
   /// True when a LUT-expressible parameter is set (the point
   /// ops, the HSL mixer, or the tone curves).
@@ -3629,7 +3812,8 @@ class GradeSettings {
       tint != 0 ||
       !_hslNeutral ||
       !_curvesNeutral ||
-      !_wheelsNeutral;
+      !_wheelsNeutral ||
+      (qualifier?.hasMiniEffect ?? false);
 
   /// True when a spatial Effect is set (vignette / grain /
   /// clarity / noise reduction / sharpen) — these need the
@@ -3671,6 +3855,7 @@ class GradeSettings {
         b.write('${wheelAt(i, c)},');
       }
     }
+    b.write('|${qualifier?.signature ?? 'q:off'}');
     return b.toString();
   }
 
@@ -3733,6 +3918,8 @@ class GradeSettings {
     List<int>? hsl,
     List<int>? curves,
     List<double>? wheels,
+    QualifierSettings? qualifier,
+    bool clearQualifier = false,
   }) {
     return GradeSettings(
       exposure: exposure ?? this.exposure,
@@ -3760,6 +3947,7 @@ class GradeSettings {
       hsl: hsl ?? this.hsl,
       curves: curves ?? this.curves,
       wheels: wheels ?? this.wheels,
+      qualifier: clearQualifier ? null : (qualifier ?? this.qualifier),
     );
   }
 
@@ -3804,6 +3992,7 @@ class GradeSettings {
           for (int b = 0; b < 3; b++)
             for (int c = 0; c < 3; c++) wheelAt(b, c),
         ],
+      if (qualifier != null) 'qualifier': qualifier!.toJson(),
     };
   }
 }

@@ -2856,7 +2856,13 @@ typedef _LaneSpec = ({
   void Function(double fraction) onTap,
   void Function(double fraction) onTapUp,
   VoidCallback? onLongPress,
-  VoidCallback? onHeaderTap
+  VoidCallback? onHeaderTap,
+  // Entry move-drag (extra tracks only, +85 bug 5):
+  // onDragStart returns true when the drag grabbed an
+  // entry, so the lane moves it instead of seeking.
+  bool Function(double fraction)? onDragStart,
+  void Function(double fraction)? onDragUpdate,
+  VoidCallback? onDragEnd
 });
 
 class EditorScreen extends StatefulWidget {
@@ -3596,6 +3602,19 @@ class _EditorScreenState extends State<EditorScreen> {
   /// index in that track's clip list.
   ({bool video, int track, int index})? _selectedOverlay;
 
+  /// The extra-track entry being move-dragged on the
+  /// timeline (+85 bug 5), with the grab point's offset
+  /// inside the entry and the entry's start when the drag
+  /// began (neighbour clamping keys off the original span,
+  /// so the entry cannot leapfrog its neighbours).
+  ({
+    bool video,
+    int track,
+    int index,
+    int grabOffsetMs,
+    int origStartMs,
+  })? _entryDrag;
+
   /// The A1 audio-segment selection: (clip index, segment index
   /// into the clip's resolvedAudioSegs). A1 is a first-class
   /// AUDIO lane — selecting here targets the clip's SOUND only:
@@ -4051,7 +4070,19 @@ class _EditorScreenState extends State<EditorScreen> {
       });
       return;
     }
-    final VideoPlayerController controller = VideoPlayerController.file(file);
+    final VideoPlayerController controller = VideoPlayerController.file(
+      file,
+      // mixWithOthers (+85 bug 6): the preview runs several
+      // players at once — the V1 master plus one follower
+      // per extra track. Without this, video_player's
+      // Android player handles audio focus, so a follower
+      // starting (an A2 entry after a silent gap) STEALS
+      // focus and the system pauses the master: playback
+      // halted at every audio gap's end and at entry starts
+      // mid-content. The video is the master clock; no
+      // preview player may pause another.
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
     try {
       await controller.initialize();
     } catch (_) {
@@ -4144,7 +4175,19 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     final VideoPlayerController controller =
-        VideoPlayerController.file(file);
+        VideoPlayerController.file(
+      file,
+      // mixWithOthers (+85 bug 6): the preview runs several
+      // players at once — the V1 master plus one follower
+      // per extra track. Without this, video_player's
+      // Android player handles audio focus, so a follower
+      // starting (an A2 entry after a silent gap) STEALS
+      // focus and the system pauses the master: playback
+      // halted at every audio gap's end and at entry starts
+      // mid-content. The video is the master clock; no
+      // preview player may pause another.
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
     try {
       await controller.initialize();
     } catch (_) {
@@ -4209,7 +4252,19 @@ class _EditorScreenState extends State<EditorScreen> {
     final File file = File(path);
     if (!await file.exists()) return null;
     final VideoPlayerController controller =
-        VideoPlayerController.file(file);
+        VideoPlayerController.file(
+      file,
+      // mixWithOthers (+85 bug 6): the preview runs several
+      // players at once — the V1 master plus one follower
+      // per extra track. Without this, video_player's
+      // Android player handles audio focus, so a follower
+      // starting (an A2 entry after a silent gap) STEALS
+      // focus and the system pauses the master: playback
+      // halted at every audio gap's end and at entry starts
+      // mid-content. The video is the master clock; no
+      // preview player may pause another.
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
     try {
       await controller.initialize();
     } catch (_) {
@@ -4487,12 +4542,23 @@ class _EditorScreenState extends State<EditorScreen> {
     if (!value.isInitialized) return;
     _syncOverlayPlayers();
     _applyMainVolume();
-    if (!value.isPlaying) return;
     // The controller's position runs on the EFFECTIVE source's
     // clock, so the bounds are the effective in/out points (for
     // a reversed clip: 0 and the span length).
     final int positionMs = value.position.inMilliseconds;
     final EditClip clip = _clips[_currentClipIndex];
+    // The boundary check runs BEFORE the isPlaying gate
+    // (+85 bug 6): a clip whose out-point is its source's
+    // end COMPLETES — the player flips isPlaying to false
+    // at the end — and gating on isPlaying first meant
+    // that tick returned without ever advancing to the
+    // next clip, halting playback at the join even with
+    // content (and sound) still ahead. A user pause
+    // mid-clip still returns below; only a playing or
+    // completed player at/past the out-point advances.
+    final bool completed = value.duration.inMilliseconds > 0 &&
+        positionMs >= value.duration.inMilliseconds - 50;
+    if (!value.isPlaying && !completed) return;
     _sampleCurvePreview(controller, clip, positionMs);
     if (positionMs >= clip.effectiveStartMs &&
         positionMs < clip.effectiveEndMs) {
@@ -4600,7 +4666,18 @@ class _EditorScreenState extends State<EditorScreen> {
       controller.setVolume(vol);
     }
     final bool mainPlaying = main.value.isPlaying;
-    if (mainPlaying && !controller.value.isPlaying) {
+    // A follower that reached its entry's end stays parked:
+    // re-playing it would restart its sound from the top
+    // while the master (the clock) has moved on. It joins
+    // again only when the playhead re-enters its window
+    // (activeIndex changes / a seek re-aligns it below).
+    final OverlayClip activeEntry2 = entries[active];
+    final int followerEndMs = activeEntry2.hasAudioRender
+        ? activeEntry2.durationMs
+        : activeEntry2.sourceInMs + activeEntry2.durationMs;
+    final bool followerAtEnd =
+        controller.value.position.inMilliseconds >= followerEndMs - 50;
+    if (mainPlaying && !controller.value.isPlaying && !followerAtEnd) {
       controller.play();
     } else if (!mainPlaying && controller.value.isPlaying) {
       controller.pause();
@@ -4642,7 +4719,19 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     final VideoPlayerController controller =
-        VideoPlayerController.file(file);
+        VideoPlayerController.file(
+      file,
+      // mixWithOthers (+85 bug 6): the preview runs several
+      // players at once — the V1 master plus one follower
+      // per extra track. Without this, video_player's
+      // Android player handles audio focus, so a follower
+      // starting (an A2 entry after a silent gap) STEALS
+      // focus and the system pauses the master: playback
+      // halted at every audio gap's end and at entry starts
+      // mid-content. The video is the master clock; no
+      // preview player may pause another.
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
     try {
       await controller.initialize();
     } catch (_) {
@@ -5125,6 +5214,15 @@ class _EditorScreenState extends State<EditorScreen> {
             positionMs >= clip.effectiveEndMs;
         if (atEditEnd) {
           _loadClipAt(0, _clips[0].startMs, playAfter: true);
+          return;
+        }
+        if (positionMs >= clip.effectiveEndMs &&
+            _currentClipIndex < _clips.length - 1) {
+          // Parked exactly on a join: play continues into
+          // the NEXT clip (the video is the master clock),
+          // it does not replay the clip just finished.
+          final int next = _currentClipIndex + 1;
+          _loadClipAt(next, _clips[next].startMs, playAfter: true);
           return;
         }
         controller.seekTo(
@@ -8996,16 +9094,24 @@ class _EditorScreenState extends State<EditorScreen> {
         jobError = _exportError;
       }
     } on PlatformException catch (err) {
+      // Never surface the raw engine string (+85 bug 7b):
+      // Media3's "If the first item in the sequence is a
+      // Gap, then forceAudioTrack..." reached the Export
+      // panel verbatim. The raw error goes to the debug
+      // log; the panel (and the background-job record)
+      // get a human message.
+      debugPrint('Export failed [${err.code}]: ${err.message}');
       if (mounted) {
         setState(() {
-          _exportError = err.message ?? 'Export failed (${err.code}).';
+          _exportError = _humanExportError(err);
         });
         jobError = _exportError;
       }
     } catch (err) {
+      debugPrint('Export failed: $err');
       if (mounted) {
         setState(() {
-          _exportError = 'Export failed: $err';
+          _exportError = _humanExportError(err);
         });
         jobError = _exportError;
       }
@@ -9069,6 +9175,46 @@ class _EditorScreenState extends State<EditorScreen> {
         });
       }
     }
+  }
+
+  /// Maps a raw export failure to the message the Export
+  /// panel shows (+85 bug 7b). Engine internals (Media3
+  /// sequence/gap/flag wording, codec class names, file
+  /// paths) never reach the UI; callers log the raw error
+  /// with debugPrint first. Validation issues are already
+  /// human and bypass this (see ExportValidationException
+  /// handling in the export path).
+  String _humanExportError(Object err) {
+    final String raw = err is PlatformException
+        ? (err.message ?? err.code)
+        : err.toString();
+    final String lower = raw.toLowerCase();
+    if (err is PlatformException && err.code == 'export_cancelled') {
+      return 'Export was cancelled.';
+    }
+    if (lower.contains('no space') ||
+        lower.contains('enospc') ||
+        lower.contains('storage')) {
+      return 'Export failed: there is not enough free '
+          'storage on this device. Free some space and '
+          'try again.';
+    }
+    if (lower.contains('codec') || lower.contains('encoder')) {
+      return 'Export failed: this device could not encode '
+          'the video in the chosen format. Try a different '
+          'export size and export again.';
+    }
+    if (lower.contains('not found') ||
+        lower.contains('no such file') ||
+        lower.contains('missing')) {
+      return 'Export failed: a clip in this edit could '
+          'not be found on the device. Re-import it and '
+          'export again.';
+    }
+    return 'Export failed: the edit could not be rendered. '
+        'Try again — if it keeps failing, simplify the '
+        'edit (fewer tracks or effects) and export once '
+        'more.';
   }
 
   /// Switches the preview between the source clip and the exported file.
@@ -12036,7 +12182,18 @@ class _EditorScreenState extends State<EditorScreen> {
   /// this is the structural backstop that makes stacking
   /// impossible even if a future toggle forgets.
   ({String id, Widget panel})? _activePanel() {
-    if (_photoMode && _photoPanel != null) {
+    // A panel id the builders don't know must resolve to NO
+    // panel, never to an empty sheet: _buildPhotoPanel /
+    // _buildColorPanel / _buildFxPanel fall through to
+    // SizedBox.shrink for unknown ids, and an empty sheet
+    // still occupies the panel slot and hides the tools
+    // strip — the "big empty black void" a stale panel id
+    // left on the Color tab (+85 bug 4). Validating here
+    // makes the strip (the tab's tools) show instead.
+    if (_photoMode &&
+        const <String>{
+          'layers', 'adjust', 'mask', 'text', 'canvas', 'double', 'pen',
+        }.contains(_photoPanel)) {
       return (id: 'photo-$_photoPanel', panel: _buildPhotoPanel());
     }
     if (_tab == 0 && _canTrim) {
@@ -12048,12 +12205,19 @@ class _EditorScreenState extends State<EditorScreen> {
       if (_textOpen) return (id: 'text', panel: _buildTextCard());
     }
     if (_tab == 1) {
-      if (_colorPanel != null) {
+      if (const <String>{
+        'mask', 'scopes', 'motion', 'stabilize', 'continuity',
+      }.contains(_colorPanel)) {
         return (id: 'color-$_colorPanel', panel: _buildColorPanel());
       }
       if (_gradeOpen) return (id: 'grade', panel: _buildGradeCard());
     }
-    if (_tab == 2 && _fxPanel != null) {
+    if (_tab == 2 &&
+        const <String>{
+          'follow', 'track', 'overlays', 'animation', 'keyframes',
+          'nulls', 'camera', 'shapes', 'cutout', 'particles',
+          'chroma', 'overlayfx', 'clipfx', 'split',
+        }.contains(_fxPanel)) {
       return (id: 'fx-$_fxPanel', panel: _buildFxPanel());
     }
     if (_tab == 3 && _audioPanel != null) {
@@ -12513,14 +12677,95 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// True while any video-editor tool panel is open, on any
+  /// tab. Panel state is per-tool flags, independent of
+  /// [_tab] — a tab switch has to reconcile the two (see
+  /// [_onTabSelected]).
+  bool get _anyVideoPanelOpen =>
+      _trimOpen ||
+      _speedOpen ||
+      _transitionOpen ||
+      _textOpen ||
+      _gradeOpen ||
+      _colorPanel != null ||
+      _fxPanel != null ||
+      _audioPanel != null ||
+      _aiPanel != null;
+
   void _onTabSelected(int index) {
-    if (index == _tab) return;
+    if (index == _tab) {
+      // Tapping the current tab again closes its open panel
+      // and brings the tab's tools strip back — while a
+      // panel is open the strip is hidden, so without this
+      // there is no way back to the strip from the bar.
+      final bool hadPanel = _photoMode
+          ? _photoPanel != null
+          : _anyVideoPanelOpen;
+      if (!hadPanel) return;
+      HapticFeedback.selectionClick();
+      setState(() {
+        _expandedPanelId = null;
+        if (_photoMode) {
+          if (_photoPanel == 'pen') _clearPenSession();
+          _photoPanel = null;
+        } else if (index == 0) {
+          _trimOpen = false;
+          _speedOpen = false;
+          _transitionOpen = false;
+          _textOpen = false;
+        } else if (index == 1) {
+          _gradeOpen = false;
+          _colorPanel = null;
+          _maskDrawMode = false;
+        } else if (index == 2) {
+          _fxPanel = null;
+        } else if (index == 3) {
+          _audioPanel = null;
+        } else if (index == 4) {
+          _aiPanel = null;
+        }
+      });
+      return;
+    }
     HapticFeedback.selectionClick();
     // Don't leave audio running behind a tab switch.
     if (index != 0) _controller?.pause();
+    // The panel must FOLLOW the tab (+85 bugs 1 and 4).
+    // Panel state used to be left untouched by a tab
+    // switch, so the previous tab's panel stayed on screen
+    // under the new tab's lit bar item (photo: Adjust panel
+    // under Text/Mask/Canvas), or no panel of the new tab
+    // was open and its slot collapsed to an empty void
+    // (video: Speed open, tap Color & Image). When a panel
+    // is open, switching tabs now opens the NEW tab's
+    // panel in its place; when none is open, the new tab's
+    // tools strip shows, exactly as before.
+    final bool panelWasOpen =
+        _photoMode ? _photoPanel != null : _anyVideoPanelOpen;
     setState(() {
       _tab = index;
       _expandedPanelId = null;
+      if (_photoMode) {
+        if (_photoPanel != null) {
+          if (_photoPanel == 'pen') _clearPenSession();
+          _photoPanel = switch (index) {
+            0 => 'layers',
+            1 => 'adjust',
+            2 => 'mask',
+            3 => 'text',
+            4 => 'canvas',
+            _ => null,
+          };
+        }
+      } else if (index == 1 &&
+          panelWasOpen &&
+          _colorPanel == null &&
+          widget.project.sourceVideoPath != null &&
+          !_videoMissing) {
+        // Colour tools, not a void: the Adjust panel is the
+        // Color tab's home panel.
+        _gradeOpen = true;
+      }
     });
     if (index == 1) {
       // Entering the Color tab: bring the graded still up for
@@ -12530,6 +12775,7 @@ class _EditorScreenState extends State<EditorScreen> {
       for (final List<String?> frames in _filmstripFrames.values) {
         _ensureGradedFilmstripFrames(frames);
       }
+      if (_gradeOpen) _ensureLookThumbs();
     }
   }
 
@@ -12729,6 +12975,16 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _maskErase = false;
   bool _showMask = false;
   List<double>? _maskStrokePoints;
+
+  /// Qualifier (+85): matte view (the selected adjustment
+  /// layer's selection as black-and-white over the stack
+  /// below it), the eyedropper arm, and the per-layer stash
+  /// so toggling the qualifier off to compare and back on
+  /// restores the exact settings instead of defaults.
+  bool _qualifierMatte = false;
+  bool _qualifierPickArmed = false;
+  final Map<String, QualifierSettings> _qualifierStash =
+      <String, QualifierSettings>{};
 
   /// Double Exposure (Phase 6c): the layer the guided flow is
   /// blending in.
@@ -19199,8 +19455,16 @@ class _EditorScreenState extends State<EditorScreen> {
           },
         ),
         const SizedBox(height: 6),
+        // The hint row (+85 bug 3, 134px overflow at 360dp):
+        // three bare Texts in a Row cannot shrink, and their
+        // natural width (~442) exceeds the panel's inner
+        // width (360 - 20 panel-slot padding - 32 card
+        // padding = 308). The middle hint is Expanded and
+        // centred, so it wraps inside the space the two
+        // scale labels leave (~308 - 48 - 42 - 16 gaps =
+        // ~202) instead of overflowing; the preset chips
+        // below already Wrap.
         const Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
             Text(
               '0.1× slow',
@@ -19209,14 +19473,19 @@ class _EditorScreenState extends State<EditorScreen> {
                 color: VydraColors.textTertiary,
               ),
             ),
-            Text(
-              'Drag points · tap empty space to add · '
-              'long-press a point to delete',
-              style: TextStyle(
-                fontSize: 11,
-                color: VydraColors.textTertiary,
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Drag points · tap empty space to add · '
+                'long-press a point to delete',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: VydraColors.textTertiary,
+                ),
               ),
             ),
+            SizedBox(width: 8),
             Text(
               '10× fast',
               style: TextStyle(
@@ -26447,6 +26716,115 @@ class _EditorScreenState extends State<EditorScreen> {
     _ensureFractionVisible(fraction);
   }
 
+  /// Entry move-drag start (+85 bug 5): a horizontal drag
+  /// that begins ON an extra-track entry grabs it — audio
+  /// (A2…) and overlay video (V2…) alike, they share this
+  /// lane machinery. Before this, every lane drag only
+  /// SEEKED, so a separated A2 clip could be selected but
+  /// never slid along the timeline. Returns true when an
+  /// entry was grabbed (the lane then moves it instead of
+  /// seeking); a drag starting on empty lane space returns
+  /// false and keeps the seek behaviour. A1 stays linked
+  /// to V1 (its segments partition the clip's span), so
+  /// the A1/V1/Text lanes pass no drag handlers.
+  bool _onEntryDragStart(bool video, int track, double fraction) {
+    if (_timelinePinching || _previewingExport) return false;
+    if (_editDurationMs <= 0) return false;
+    final List<List<OverlayClip>> tracks = video ? _vTracks : _aTracks;
+    if (track < 0 || track >= tracks.length) return false;
+    final int editMs =
+        (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
+    final List<OverlayClip> entries = tracks[track];
+    int? found;
+    for (int i = 0; i < entries.length; i++) {
+      if (editMs >= entries[i].startOffsetMs &&
+          editMs < entries[i].endOffsetMs) {
+        found = i;
+      }
+    }
+    if (found == null) return false;
+    final OverlayClip entry = entries[found];
+    _entryDrag = (
+      video: video,
+      track: track,
+      index: found,
+      grabOffsetMs: editMs - entry.startOffsetMs,
+      origStartMs: entry.startOffsetMs,
+    );
+    setState(() {
+      _selectedOverlay = (video: video, track: track, index: found!);
+      _selectedClip = null;
+      _a1Sel = null;
+    });
+    return true;
+  }
+
+  /// Entry move-drag update: the entry follows the finger
+  /// on the edit clock, clamped to the timeline and to its
+  /// neighbours' spans (it can close a gap to zero but
+  /// never overlap or leapfrog the entry beside it).
+  void _onEntryDragUpdate(double fraction) {
+    final ({
+      bool video,
+      int track,
+      int index,
+      int grabOffsetMs,
+      int origStartMs,
+    })? drag = _entryDrag;
+    if (drag == null || _editDurationMs <= 0) return;
+    final List<List<OverlayClip>> tracks =
+        drag.video ? _vTracks : _aTracks;
+    if (drag.track < 0 || drag.track >= tracks.length) return;
+    final List<OverlayClip> entries = tracks[drag.track];
+    if (drag.index < 0 || drag.index >= entries.length) return;
+    final OverlayClip entry = entries[drag.index];
+    final int editMs =
+        (fraction.clamp(0.0, 1.0) * _editDurationMs).round();
+    int lower = 0;
+    int upper = _editDurationMs - entry.durationMs;
+    if (upper < lower) upper = lower;
+    final int origEndMs = drag.origStartMs + entry.durationMs;
+    for (int i = 0; i < entries.length; i++) {
+      if (i == drag.index) continue;
+      final OverlayClip other = entries[i];
+      if (other.endOffsetMs <= drag.origStartMs) {
+        if (other.endOffsetMs > lower) lower = other.endOffsetMs;
+      } else if (other.startOffsetMs >= origEndMs) {
+        final int bound = other.startOffsetMs - entry.durationMs;
+        if (bound < upper) upper = bound;
+      }
+    }
+    if (upper < lower) upper = lower;
+    final int startMs =
+        (editMs - drag.grabOffsetMs).clamp(lower, upper).toInt();
+    if (startMs == entry.startOffsetMs) return;
+    setState(() {
+      final List<OverlayClip> next = List<OverlayClip>.of(entries);
+      next[drag.index] = entry.copyWith(startOffsetMs: startMs);
+      if (drag.video) {
+        _vTracks = <List<OverlayClip>>[
+          for (int t = 0; t < _vTracks.length; t++)
+            t == drag.track ? next : _vTracks[t],
+        ];
+      } else {
+        _aTracks = <List<OverlayClip>>[
+          for (int t = 0; t < _aTracks.length; t++)
+            t == drag.track ? next : _aTracks[t],
+        ];
+      }
+    });
+    _syncOverlayPlayers();
+  }
+
+  /// Entry move-drag end: persist once (one undo step for
+  /// the whole slide, however many updates it took).
+  void _onEntryDragEnd() {
+    if (_entryDrag == null) return;
+    _entryDrag = null;
+    _persistOverlays();
+    _syncOverlayPlayers();
+  }
+
   /// The timeline's action row, shown while anything is selected
   /// or the edit holds several clips: the selection's description
   /// with the delete (dustbin) button, a per-part speaker toggle
@@ -26500,7 +26878,7 @@ class _EditorScreenState extends State<EditorScreen> {
       tooltip: tooltip,
       onPressed: onPressed,
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+      constraints: const BoxConstraints(minWidth: 30, minHeight: 34),
       visualDensity: VisualDensity.compact,
     );
   }
@@ -26568,7 +26946,21 @@ class _EditorScreenState extends State<EditorScreen> {
     } else {
       label = '${_clips.length} clips — tap a clip to select it';
     }
-    return Container(
+    // Width budget (+85 bug 8, 38px right overflow at
+    // 360dp): the bar's slot is 360 - 32 timeline padding
+    // - 36 lane-header offset = 292, its inner row 292 -
+    // 16 padding = 276. The widest action set (a V1 clip:
+    // Split, Separate, Speed, Keyframes, Reverse, Mute,
+    // Zoom = 7 actions, plus Delete, plus Reset) at the
+    // old 34px actions + text Reset measured ~332 — the
+    // overflow. Now actions are 30px, and under a 340px
+    // slot the label hides and Reset is an icon action:
+    // 7*30 + 32 Delete + 30 Reset = 272 <= 276. Wider
+    // slots (landscape) keep the label and text Reset.
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final bool narrow = constraints.maxWidth < 340;
+        return Container(
       padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
       decoration: BoxDecoration(
         gradient: VydraColors.glassSheen,
@@ -26584,18 +26976,21 @@ class _EditorScreenState extends State<EditorScreen> {
         ],
       ),
         child: Row(
+          mainAxisAlignment:
+              narrow ? MainAxisAlignment.center : MainAxisAlignment.start,
           children: <Widget>[
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: VydraColors.textSecondary,
+            if (!narrow)
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary,
+                  ),
                 ),
               ),
-            ),
             if (a1 != null && a1Seg != null) ...<Widget>[
               // A1 segment actions: Split cuts the segment at
               // the playhead (the split action routes to the
@@ -26692,12 +27087,17 @@ class _EditorScreenState extends State<EditorScreen> {
               _DeleteIconButton(onPressed: _deleteSelectedClip),
             ],
             if (_hasCuts)
-              TextButton(
-                onPressed: _resetClips,
-                child: const Text('Reset'),
-              ),
+              if (narrow)
+                _barAction(Icons.restart_alt, 'Reset', _resetClips)
+              else
+                TextButton(
+                  onPressed: _resetClips,
+                  child: const Text('Reset'),
+                ),
           ],
         ),
+        );
+      },
     );
   }
 
@@ -27644,6 +28044,10 @@ class _EditorScreenState extends State<EditorScreen> {
                     onLongPress: () =>
                         _removeTrack(video: true, track: t),
                     onHeaderTap: null,
+                    onDragStart: (double fraction) =>
+                        _onEntryDragStart(true, t, fraction),
+                    onDragUpdate: _onEntryDragUpdate,
+                    onDragEnd: _onEntryDragEnd,
                   ));
                 }
               }
@@ -27661,6 +28065,9 @@ class _EditorScreenState extends State<EditorScreen> {
                 onTapUp: _onTimelineTapUp,
                 onLongPress: null,
                 onHeaderTap: null,
+                onDragStart: null,
+                onDragUpdate: null,
+                onDragEnd: null,
               ));
               if (!_previewingExport)
                 lanes.add((
@@ -27677,6 +28084,9 @@ class _EditorScreenState extends State<EditorScreen> {
                   onTapUp: _onTextLaneTapUp,
                   onLongPress: null,
                   onHeaderTap: null,
+                  onDragStart: null,
+                  onDragUpdate: null,
+                  onDragEnd: null,
                 ));
               lanes.add((
                 label: 'A1',
@@ -27693,6 +28103,9 @@ class _EditorScreenState extends State<EditorScreen> {
                 onTapUp: _onA1LaneTapUp,
                 onLongPress: null,
                 onHeaderTap: _toggleMute,
+                onDragStart: null,
+                onDragUpdate: null,
+                onDragEnd: null,
               ));
               if (!_previewingExport) {
                 for (int t = 0; t < _aTracks.length; t++) {
@@ -27721,6 +28134,10 @@ class _EditorScreenState extends State<EditorScreen> {
                     onLongPress: () =>
                         _removeTrack(video: false, track: t),
                     onHeaderTap: () => _toggleTrackMute(t),
+                    onDragStart: (double fraction) =>
+                        _onEntryDragStart(false, t, fraction),
+                    onDragUpdate: _onEntryDragUpdate,
+                    onDragEnd: _onEntryDragEnd,
                   ));
                 }
               }
@@ -27825,20 +28242,51 @@ class _EditorScreenState extends State<EditorScreen> {
                                                 ),
                                             onHorizontalDragStart:
                                                 (DragStartDetails
-                                                        details) =>
-                                                    lanes[i].onTap(
-                                                      details.localPosition
-                                                              .dx /
-                                                          contentWidth,
-                                                    ),
+                                                        details) {
+                                              final double fraction =
+                                                  details.localPosition
+                                                          .dx /
+                                                      contentWidth;
+                                              // A drag that grabs
+                                              // an extra-track
+                                              // entry moves it
+                                              // (+85 bug 5);
+                                              // anything else
+                                              // selects + seeks,
+                                              // as before.
+                                              final bool grabbed =
+                                                  lanes[i]
+                                                          .onDragStart
+                                                          ?.call(
+                                                            fraction,
+                                                          ) ??
+                                                      false;
+                                              if (!grabbed) {
+                                                lanes[i].onTap(fraction);
+                                              }
+                                            },
                                             onHorizontalDragUpdate:
                                                 (DragUpdateDetails
-                                                        details) =>
-                                                    _seekToFraction(
-                                                      details.localPosition
-                                                              .dx /
-                                                          contentWidth,
-                                                    ),
+                                                        details) {
+                                              final double fraction =
+                                                  details.localPosition
+                                                          .dx /
+                                                      contentWidth;
+                                              if (_entryDrag != null &&
+                                                  lanes[i].onDragUpdate !=
+                                                      null) {
+                                                lanes[i]
+                                                    .onDragUpdate!(fraction);
+                                              } else {
+                                                _seekToFraction(fraction);
+                                              }
+                                            },
+                                            onHorizontalDragEnd:
+                                                (DragEndDetails details) =>
+                                                    lanes[i].onDragEnd
+                                                        ?.call(),
+                                            onHorizontalDragCancel: () =>
+                                                lanes[i].onDragEnd?.call(),
                                             child: lanes[i].track,
                                           ),
                                         ),
@@ -30114,7 +30562,12 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _renderPhotoPreview() async {
     final PhotoDoc? doc = _photoDoc;
     if (doc == null || !mounted) return;
-    final String key = jsonEncode(doc.toJson());
+    // The matte view is a preview-only render of the same
+    // document, so its flag (and the layer it mattes) ride
+    // in the render key; the export never sees them.
+    final PhotoLayer? matteLayer = _qualifierMatteLayer(doc);
+    final String key = jsonEncode(doc.toJson()) +
+        (matteLayer == null ? '' : '|matte:${matteLayer.id}');
     if (key == _photoPreviewKey && _photoPreviewPath != null) return;
     final int seq = ++_photoRenderSeq;
     final double scale = math.min(
@@ -30127,8 +30580,12 @@ class _EditorScreenState extends State<EditorScreen> {
       _photoPreviewBusy = true;
     });
     try {
-      final List<PhotoCompositeLayer> spec =
-          await _photoSpecLayers(doc, w, h);
+      final List<PhotoCompositeLayer> spec = await _photoSpecLayers(
+        doc,
+        w,
+        h,
+        matteLayerId: matteLayer?.id,
+      );
       final Directory tmp = await getTemporaryDirectory();
       // A UNIQUE path per render is load-bearing: the stage's
       // Image.file is served by Flutter's path-keyed image
@@ -30185,11 +30642,23 @@ class _EditorScreenState extends State<EditorScreen> {
   /// A layer with clipBelow set lends its raster alpha as a
   /// mask to the layer below instead of drawing (the clip
   /// pass at the end of this method).
+  /// The adjustment layer whose qualifier matte is showing,
+  /// or null: matte view needs the toggle on, an adjustment
+  /// layer selected, and a qualifier on it.
+  PhotoLayer? _qualifierMatteLayer(PhotoDoc doc) {
+    if (!_qualifierMatte) return null;
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    if (selected == null || selected.type != 'adjustment') return null;
+    if (selected.grade?.qualifier == null) return null;
+    return selected;
+  }
+
   Future<List<PhotoCompositeLayer>> _photoSpecLayers(
     PhotoDoc doc,
     int w,
-    int h,
-  ) async {
+    int h, {
+    String? matteLayerId,
+  }) async {
     final List<PhotoCompositeLayer> spec = <PhotoCompositeLayer>[];
     // Doc index of each spec entry, parallel to [spec]: the
     // clip pass below needs the entry a given stack layer
@@ -30232,13 +30701,35 @@ class _EditorScreenState extends State<EditorScreen> {
           specDocIndex.add(di);
         case 'adjustment':
           final GradeSettings grade = layer.grade ?? const GradeSettings();
-          if (grade.isNeutral) continue;
+          final QualifierSettings? qual = grade.qualifier;
+          final bool isMatte = matteLayerId != null &&
+              layer.id == matteLayerId &&
+              qual != null;
+          // A zero mini-grade qualifier changes nothing, so
+          // it rides only for the matte view; a live one
+          // always rides, even over a neutral base grade.
+          final bool qualLive =
+              qual != null && (qual.hasMiniEffect || isMatte);
+          if (grade.isNeutral && !qualLive) continue;
           spec.add(PhotoCompositeLayer(
             kind: 'adjustment',
-            lutCube: buildGradeLut(grade),
+            // The native qualifier pass applies the mini-grade
+            // itself, per-pixel with matte blur, so the LUT
+            // carries the BASE grade only (qualifier stripped)
+            // or it would apply twice — once baked, once live.
+            lutCube: buildGradeLut(
+              qualLive ? grade.copyWith(clearQualifier: true) : grade,
+            ),
             lutSize: kGradeLutSize,
+            qualifier: qualLive ? qual.toNativeMap() : null,
+            qualifierMatte: isMatte,
           ));
           specDocIndex.add(di);
+          if (isMatte) {
+            // The matte replaces the picture: layers above
+            // the qualifier layer do not draw over it.
+            return spec;
+          }
         case 'text':
         case 'shape':
         case 'path':
@@ -31003,6 +31494,15 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool penMode = _photoPanel == 'pen' &&
         selected != null &&
         selected.type == 'path';
+    // Qualifier eyedropper (+85): while armed, a tap on the
+    // canvas picks the colour under the finger into the
+    // selected adjustment layer's qualifier. It owns the
+    // stage ahead of pen/mask/transform (the panel that arms
+    // it is the Adjust panel, where none of those run).
+    final bool pickMode = _qualifierPickArmed &&
+        _photoPanel == 'adjust' &&
+        selected != null &&
+        selected.type == 'adjustment';
     final bool transformable = selected != null &&
         !selected.locked &&
         selected.visible &&
@@ -31116,7 +31616,16 @@ class _EditorScreenState extends State<EditorScreen> {
                               ),
                             ),
                           ),
-                        if (penMode)
+                        if (pickMode)
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTapUp: (TapUpDetails details) =>
+                                  _qualifierPickTap(
+                                      details, rect.size),
+                            ),
+                          )
+                        else if (penMode)
                           Positioned.fill(
                             child: GestureDetector(
                               behavior: HitTestBehavior.opaque,
@@ -31236,6 +31745,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   ],
                   if (bottomImagePath != null &&
                       !maskMode &&
+                      !pickMode &&
                       !_photoCropArmed)
                     Positioned(
                       bottom: 8,
@@ -31920,9 +32430,13 @@ class _EditorScreenState extends State<EditorScreen> {
     final String? mode = _cropDragMode;
     if (base == null || mode == null || canvasPx.width <= 0) return;
     final double x =
-        (details.localPosition.dx / canvasPx.width).clamp(0.0, 1.0);
+        (details.localPosition.dx / canvasPx.width)
+            .clamp(0.0, 1.0)
+            .toDouble();
     final double y =
-        (details.localPosition.dy / canvasPx.height).clamp(0.0, 1.0);
+        (details.localPosition.dy / canvasPx.height)
+            .clamp(0.0, 1.0)
+            .toDouble();
     setState(() {
       switch (mode) {
         case 'resize':
@@ -34144,7 +34658,448 @@ class _EditorScreenState extends State<EditorScreen> {
           (GradeSettings g, int v) => g.withHsl(_hslBand, 1, v)),
       slider('Luminance', grade.hslAt(_hslBand, 2),
           (GradeSettings g, int v) => g.withHsl(_hslBand, 2, v)),
+      ..._qualifierControls(layer, grade),
     ];
+  }
+
+  /// The Qualifier section of the Adjust panel (+85): select
+  /// one colour range (hue / saturation / luma, with shared
+  /// softness and matte blur) and correct only inside it
+  /// (exposure / saturation / hue shift). The selection
+  /// maths is color_grade.py's audited range_mask; the
+  /// native compositor applies it per-pixel in preview and
+  /// export alike. Off is a true null — no selection object
+  /// at all — so an untouched grade renders bit-identically
+  /// to before the qualifier existed.
+  List<Widget> _qualifierControls(PhotoLayer layer, GradeSettings grade) {
+    final QualifierSettings? qual = grade.qualifier;
+
+    void apply(QualifierSettings? next, {bool commit = true}) {
+      setState(() {
+        _setPhotoLayer(
+          layer.copyWith(
+            grade: next == null
+                ? grade.copyWith(clearQualifier: true)
+                : grade.copyWith(qualifier: next),
+          ),
+        );
+      });
+      if (commit) {
+        _commitPhotoDoc();
+      } else {
+        _schedulePhotoPreview();
+      }
+    }
+
+    Widget chip(String label, IconData icon, bool selected,
+        VoidCallback onTap) {
+      return GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? VydraColors.glassSelected
+                : VydraColors.surfaceFrosted,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selected
+                  ? VydraColors.silver
+                  : VydraColors.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                icon,
+                size: 14,
+                color: selected
+                    ? VydraColors.silver
+                    : VydraColors.textSecondary,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: selected
+                      ? VydraColors.silver
+                      : VydraColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final List<Widget> out = <Widget>[
+      const SizedBox(height: 10),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Qualifier',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          Switch(
+            value: qual != null,
+            onChanged: (bool v) {
+              if (v) {
+                apply(_qualifierStash[layer.id] ??
+                    const QualifierSettings(hueCenter: 0));
+              } else {
+                if (qual != null) _qualifierStash[layer.id] = qual;
+                setState(() {
+                  _qualifierMatte = false;
+                  _qualifierPickArmed = false;
+                });
+                apply(null);
+              }
+            },
+          ),
+        ],
+      ),
+      const Text(
+        'Pick one colour range and correct only inside it — '
+        'the rest of the photo keeps the grade above.',
+        style: TextStyle(
+          fontSize: 12,
+          color: VydraColors.textTertiary,
+        ),
+      ),
+    ];
+    if (qual == null) return out;
+    final QualifierSettings q = qual;
+
+    Widget qSlider(
+      String label,
+      double value,
+      double min,
+      double max,
+      String valueText,
+      QualifierSettings Function(QualifierSettings q, double v) set,
+    ) {
+      return _photoSliderRow(
+        label,
+        value,
+        min,
+        max,
+        valueText,
+        (double v) => apply(set(q, v), commit: false),
+        onChangeEnd: (_) => _commitPhotoDoc(),
+      );
+    }
+
+    String pct(double v) => '${(v * 100).round()}%';
+    out.addAll(<Widget>[
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: <Widget>[
+          chip(
+            _qualifierPickArmed ? 'Tap the photo…' : 'Pick colour',
+            Icons.colorize,
+            _qualifierPickArmed,
+            () => setState(() {
+              _qualifierPickArmed = !_qualifierPickArmed;
+            }),
+          ),
+          chip(
+            'Matte view',
+            Icons.contrast,
+            _qualifierMatte,
+            () {
+              setState(() {
+                _qualifierMatte = !_qualifierMatte;
+              });
+              _schedulePhotoPreview();
+            },
+          ),
+          chip(
+            'Reset',
+            Icons.restart_alt,
+            false,
+            () {
+              _qualifierStash.remove(layer.id);
+              apply(const QualifierSettings(hueCenter: 0));
+            },
+          ),
+        ],
+      ),
+      const SizedBox(height: 4),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Select by hue',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          Switch(
+            value: q.hueCenter != null,
+            onChanged: (bool v) => apply(
+              v
+                  ? qual.copyWith(hueCenter: q.hueCenter ?? 0)
+                  : q.copyWith(clearHueCenter: true),
+            ),
+          ),
+        ],
+      ),
+      if (q.hueCenter != null) ...<Widget>[
+        qSlider(
+          'Hue centre',
+          q.hueCenter!,
+          0,
+          360,
+          '${q.hueCenter!.round()}°',
+          (QualifierSettings q, double v) =>
+              q.copyWith(hueCenter: v % 360.0),
+        ),
+        qSlider(
+          'Hue width',
+          q.hueWidth,
+          0,
+          360,
+          '${q.hueWidth.round()}°',
+          (QualifierSettings q, double v) =>
+              q.copyWith(hueWidth: v),
+        ),
+      ] else
+        const Text(
+          'Hue is open — the saturation and luma ranges below '
+          'make the selection (how greys are picked).',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+      qSlider(
+        'Saturation from',
+        q.satMin,
+        0,
+        1,
+        pct(q.satMin),
+        (QualifierSettings q, double v) =>
+            q.copyWith(satMin: math.min(v, q.satMax)),
+      ),
+      qSlider(
+        'Saturation to',
+        q.satMax,
+        0,
+        1,
+        pct(q.satMax),
+        (QualifierSettings q, double v) =>
+            q.copyWith(satMax: math.max(v, q.satMin)),
+      ),
+      qSlider(
+        'Luma from',
+        q.lumaMin,
+        0,
+        1,
+        pct(q.lumaMin),
+        (QualifierSettings q, double v) =>
+            q.copyWith(lumaMin: math.min(v, q.lumaMax)),
+      ),
+      qSlider(
+        'Luma to',
+        q.lumaMax,
+        0,
+        1,
+        pct(q.lumaMax),
+        (QualifierSettings q, double v) =>
+            q.copyWith(lumaMax: math.max(v, q.lumaMin)),
+      ),
+      qSlider(
+        'Softness',
+        q.feather,
+        0,
+        1,
+        pct(q.feather),
+        (QualifierSettings q, double v) => q.copyWith(feather: v),
+      ),
+      qSlider(
+        'Matte blur',
+        q.blur,
+        0,
+        1,
+        pct(q.blur),
+        (QualifierSettings q, double v) => q.copyWith(blur: v),
+      ),
+      const SizedBox(height: 6),
+      const Text(
+        'Inside the selection',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: VydraColors.textSecondary,
+        ),
+      ),
+      qSlider(
+        'Exposure',
+        q.exposure.toDouble(),
+        -100,
+        100,
+        '${q.exposure}',
+        (QualifierSettings q, double v) =>
+            q.copyWith(exposure: v.round()),
+      ),
+      qSlider(
+        'Saturation',
+        q.saturation.toDouble(),
+        -100,
+        100,
+        '${q.saturation}',
+        (QualifierSettings q, double v) =>
+            q.copyWith(saturation: v.round()),
+      ),
+      qSlider(
+        'Hue shift',
+        q.hueShift.toDouble(),
+        -180,
+        180,
+        '${q.hueShift}°',
+        (QualifierSettings q, double v) =>
+            q.copyWith(hueShift: v.round()),
+      ),
+    ]);
+    return out;
+  }
+
+  /// Eyedropper tap (+85): samples the stack BELOW the
+  /// selected adjustment layer — the exact pixels the mask
+  /// is computed from, before this layer's base grade or
+  /// mini-grade can shift the colour being picked — rendered
+  /// once through the same native compositor at preview
+  /// size, averaged over a 5x5 patch so one noisy pixel
+  /// cannot seed the selection. Seeds: hue centre = tapped
+  /// hue, width 40°; saturation band = tapped sat ±0.25
+  /// (clamped, and never excluding the tap); luma band =
+  /// tapped luma ±0.30. A near-neutral tap (chroma <= 0.02,
+  /// the mask's own hue gate) has no hue to seed: the hue
+  /// dimension opens instead and the sat band caps at
+  /// tapped sat + 0.10, which is how greys are selected.
+  /// The mini-grade, softness and blur are left untouched.
+  Future<void> _qualifierPickTap(
+      TapUpDetails details, Size canvasPx) async {
+    final PhotoDoc? doc = _photoDoc;
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (doc == null || layer == null || canvasPx.width <= 0) return;
+    final int index = _photoLayerIndex(layer.id);
+    if (index < 0) return;
+    final double fx =
+        (details.localPosition.dx / canvasPx.width).clamp(0.0, 1.0);
+    final double fy =
+        (details.localPosition.dy / canvasPx.height).clamp(0.0, 1.0);
+    setState(() {
+      _qualifierPickArmed = false;
+    });
+    try {
+      final double scale = math.min(
+        1.0,
+        1024.0 / math.max(doc.canvasWidth, doc.canvasHeight),
+      );
+      final int w = math.max(2, (doc.canvasWidth * scale).round());
+      final int h = math.max(2, (doc.canvasHeight * scale).round());
+      final PhotoDoc below = doc.copyWith(
+        layers: doc.layers.sublist(0, index),
+      );
+      final List<PhotoCompositeLayer> spec =
+          await _photoSpecLayers(below, w, h);
+      final Directory tmp = await getTemporaryDirectory();
+      final String out = '${tmp.path}/vydra_qualifier_pick_'
+          '${widget.project.id}.png';
+      await compositePhotoNative(
+        canvasWidth: w,
+        canvasHeight: h,
+        backgroundArgb: doc.backgroundArgb,
+        layers: spec,
+        outputPath: out,
+        format: 'png',
+      );
+      final Uint8List bytes = await File(out).readAsBytes();
+      final ui.Codec codec = await ui.instantiateImageCodec(bytes);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      final ByteData? px = await frame.image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      final int iw = frame.image.width;
+      final int ih = frame.image.height;
+      frame.image.dispose();
+      codec.dispose();
+      if (px == null || !mounted) return;
+      final int cx = (fx * (iw - 1)).round();
+      final int cy = (fy * (ih - 1)).round();
+      double sr = 0, sg = 0, sb = 0;
+      int n = 0;
+      for (int dy = -2; dy <= 2; dy++) {
+        for (int dx = -2; dx <= 2; dx++) {
+          final int x = (cx + dx).clamp(0, iw - 1).toInt();
+          final int y = (cy + dy).clamp(0, ih - 1).toInt();
+          final int o = (y * iw + x) * 4;
+          if (px.getUint8(o + 3) == 0) continue;
+          sr += px.getUint8(o) / 255.0;
+          sg += px.getUint8(o + 1) / 255.0;
+          sb += px.getUint8(o + 2) / 255.0;
+          n++;
+        }
+      }
+      if (n == 0) {
+        if (mounted) {
+          _showSnack(context, 'Nothing to pick there — '
+              'that spot is transparent.');
+        }
+        return;
+      }
+      final seed = qualifierSeedOf(sr / n, sg / n, sb / n);
+      final PhotoLayer? current = _selectedPhotoLayer;
+      if (current == null || current.id != layer.id) return;
+      final GradeSettings grade =
+          current.grade ?? const GradeSettings();
+      final QualifierSettings qual =
+          grade.qualifier ?? const QualifierSettings();
+      final QualifierSettings next;
+      if (seed.chroma <= 0.02) {
+        next = qual.copyWith(
+          clearHueCenter: true,
+          satMin: 0.0,
+          satMax: math.min(1.0, seed.sat + 0.10),
+          lumaMin: math.max(0.0, seed.luma - 0.30),
+          lumaMax: math.min(1.0, seed.luma + 0.30),
+        );
+      } else {
+        next = qual.copyWith(
+          hueCenter: seed.hue,
+          hueWidth: 40.0,
+          satMin: math.max(0.0, seed.sat - 0.25),
+          satMax: math.min(1.0, seed.sat + 0.25),
+          lumaMin: math.max(0.0, seed.luma - 0.30),
+          lumaMax: math.min(1.0, seed.luma + 0.30),
+        );
+      }
+      setState(() {
+        _setPhotoLayer(
+          current.copyWith(grade: grade.copyWith(qualifier: next)),
+        );
+      });
+      _commitPhotoDoc();
+    } catch (_) {
+      if (mounted) {
+        _showSnack(context, 'Could not sample that colour.');
+      }
+    }
   }
 
   // ---------------------------------------------------------------
