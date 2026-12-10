@@ -28,6 +28,7 @@ class PhotoCompositeLayer {
     this.vanish,
     this.blendIf,
     this.autoBlend,
+    this.liquify,
   });
 
   /// 'image' | 'solid' | 'adjustment'. Text and shape layers
@@ -116,6 +117,19 @@ class PhotoCompositeLayer {
   /// plain composite, bit-exact.
   final Map<String, Object?>? autoBlend;
 
+  /// Adjustment layers: Liquify / Reshape (+89) as the map
+  /// LiquifySettings.toNativeMap builds (strokes: radius as a
+  /// fraction of canvas width, strength, flat canvas-fraction
+  /// samples [x, y, dx, dy, ...]). The native pass builds the
+  /// forward-warp displacement field from the strokes
+  /// (tools/warp_tools.py liquify maths) and warps the
+  /// accumulated stack below through it — after grade,
+  /// qualifier, recolour and vanish — per-pixel, so preview
+  /// and export agree; this layer's mask then gates the
+  /// warped result against the unwarped stack. Absent = off,
+  /// bit-exact.
+  final Map<String, Object?>? liquify;
+
   Map<String, Object?> toMap() {
     return <String, Object?>{
       'kind': kind,
@@ -139,6 +153,7 @@ class PhotoCompositeLayer {
       if (vanish != null) 'vanish': vanish,
       if (blendIf != null) 'blendIf': blendIf,
       if (autoBlend != null) 'autoBlend': autoBlend,
+      if (liquify != null) 'liquify': liquify,
     };
   }
 }

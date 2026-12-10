@@ -644,6 +644,8 @@ const List<EditorTab> kPhotoTabs = <EditorTab>[
     tagline: 'Paint where a layer shows and hides.',
     tools: <EditorTool>[
       EditorTool('Mask Brush', Icons.brush),
+      EditorTool('Perspective', Icons.architecture_outlined),
+      EditorTool('Liquify', Icons.waves),
     ],
   ),
   EditorTab(
@@ -12999,6 +13001,29 @@ class _EditorScreenState extends State<EditorScreen> {
   /// dragged — 0..3 facade corners (TL, TR, BR, BL), 4 the
   /// extended top edge. Null between drags.
   int? _vanishDragHandle;
+
+  /// Liquify / Reshape (+89): brush diameter as a fraction of
+  /// canvas width (the stroke stores radius = half of this)
+  /// and strength 0..1, captured per stroke; the brush-ring
+  /// position (canvas fractions); the stroke being dragged
+  /// (flat samples + the strokes it sits on top of); and the
+  /// session snapshot Cancel restores (null snapshot + fresh
+  /// flag = the layer was created by this session, so Cancel
+  /// removes it). Preview renders at <=512px long edge while
+  /// a stroke drags and <=1024 on release (see
+  /// _schedulePhotoPreview), so the push tracks the finger on
+  /// the F17 instead of waiting on a full composite.
+  double _liquifyBrushSize = 0.30;
+  double _liquifyStrength = 0.7;
+  Offset? _liquifyBrushPos;
+  List<double>? _liquifyDraftSamples;
+  List<LiquifyStroke> _liquifyBaseStrokes =
+      const <LiquifyStroke>[];
+  Offset? _liquifyLastPos;
+  String? _liquifySessionLayerId;
+  LiquifySettings? _liquifySessionSnapshot;
+  bool _liquifySessionFresh = false;
+  int _photoPreviewMaxEdge = 1024;
   final Map<String, BlendIfSettings> _blendIfStash =
       <String, BlendIfSettings>{};
 
@@ -30568,17 +30593,28 @@ class _EditorScreenState extends State<EditorScreen> {
     _photoDoc = doc.copyWith(layers: layers);
   }
 
-  void _schedulePhotoPreview() {
+  /// Schedules a preview render. [maxEdge] is the long-edge
+  /// cap: 1024 normally, 512 while a Liquify stroke drags
+  /// (the warp field rebuild is the expensive pass; half
+  /// resolution quarters it, and the full render lands on
+  /// release). The cap rides in the render key so a reduced
+  /// render never satisfies a full one or vice versa.
+  void _schedulePhotoPreview({
+    int maxEdge = 1024,
+    int delayMs = 120,
+  }) {
+    _photoPreviewMaxEdge = maxEdge;
     _photoPreviewTimer?.cancel();
-    _photoPreviewTimer = Timer(const Duration(milliseconds: 120), () {
+    _photoPreviewTimer =
+        Timer(Duration(milliseconds: delayMs), () {
       _photoPreviewTimer = null;
       _renderPhotoPreview();
     });
   }
 
-  /// Renders the composite preview at <=1024 px on the long
-  /// edge. A signature of the document gates re-renders, and a
-  /// sequence number drops stale results.
+  /// Renders the composite preview at <=[_photoPreviewMaxEdge]
+  /// px on the long edge. A signature of the document gates
+  /// re-renders, and a sequence number drops stale results.
   Future<void> _renderPhotoPreview() async {
     final PhotoDoc? doc = _photoDoc;
     if (doc == null || !mounted) return;
@@ -30587,12 +30623,14 @@ class _EditorScreenState extends State<EditorScreen> {
     // in the render key; the export never sees them.
     final PhotoLayer? matteLayer = _qualifierMatteLayer(doc);
     final String key = jsonEncode(doc.toJson()) +
-        (matteLayer == null ? '' : '|matte:${matteLayer.id}');
+        (matteLayer == null ? '' : '|matte:${matteLayer.id}') +
+        '|edge:$_photoPreviewMaxEdge';
     if (key == _photoPreviewKey && _photoPreviewPath != null) return;
     final int seq = ++_photoRenderSeq;
     final double scale = math.min(
       1.0,
-      1024.0 / math.max(doc.canvasWidth, doc.canvasHeight),
+      _photoPreviewMaxEdge /
+          math.max(doc.canvasWidth, doc.canvasHeight),
     );
     final int w = math.max(2, (doc.canvasWidth * scale).round());
     final int h = math.max(2, (doc.canvasHeight * scale).round());
@@ -30745,10 +30783,17 @@ class _EditorScreenState extends State<EditorScreen> {
           // zero extension is a no-op and does not ride.
           final VanishSettings? vanish =
               (layer.vanish?.isActive ?? false) ? layer.vanish : null;
+          // Liquify (+89) rides the same pass; no active
+          // stroke is a no-op and does not ride.
+          final LiquifySettings? liquify =
+              (layer.liquify?.isActive ?? false)
+                  ? layer.liquify
+                  : null;
           if (grade.isNeutral &&
               !qualLive &&
               recolour == null &&
-              vanish == null) {
+              vanish == null &&
+              liquify == null) {
             continue;
           }
           // The native qualifier pass applies the mini-grade
@@ -30769,6 +30814,7 @@ class _EditorScreenState extends State<EditorScreen> {
             qualifierMatte: isMatte,
             recolour: recolour?.toNativeMap(),
             vanish: vanish?.toNativeMap(),
+            liquify: liquify?.toNativeMap(),
             blendIf: layer.blendIf?.toNativeMap(),
             maskPath: maskPath,
             maskInverted: layer.maskInverted,
@@ -30881,6 +30927,7 @@ class _EditorScreenState extends State<EditorScreen> {
       vanish: spec.vanish,
       blendIf: spec.blendIf,
       autoBlend: spec.autoBlend,
+      liquify: spec.liquify,
     );
   }
 
@@ -31601,6 +31648,12 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool vanishMode = _photoPanel == 'vanish' &&
         selected != null &&
         selected.vanish != null;
+    // Liquify (+89): the brush owns the stage — drag pushes
+    // pixels through the stroke field. Ahead of mask/
+    // transform, like vanish.
+    final bool liquifyMode = _photoPanel == 'liquify' &&
+        selected != null &&
+        selected.liquify != null;
     // Qualifier eyedropper (+85): while armed, a tap on the
     // canvas picks the colour under the finger into the
     // selected adjustment layer's qualifier. It owns the
@@ -31732,6 +31785,15 @@ class _EditorScreenState extends State<EditorScreen> {
                               ),
                             ),
                           ),
+                        if (liquifyMode && _liquifyBrushPos != null)
+                          Positioned.fill(
+                            child: CustomPaint(
+                              painter: _LiquifyBrushPainter(
+                                centre: _liquifyBrushPos!,
+                                radiusFrac: _liquifyBrushSize / 2,
+                              ),
+                            ),
+                          ),
                         if (pickMode)
                           Positioned.fill(
                             child: GestureDetector(
@@ -31750,6 +31812,21 @@ class _EditorScreenState extends State<EditorScreen> {
                               onPanUpdate: (DragUpdateDetails details) =>
                                   _vanishPanUpdate(details, rect.size),
                               onPanEnd: _vanishPanEnd,
+                            ),
+                          )
+                        else if (liquifyMode)
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onPanStart: (DragStartDetails details) =>
+                                  _liquifyPanStart(
+                                      details, rect.size),
+                              onPanUpdate:
+                                  (DragUpdateDetails details) =>
+                                      _liquifyPanUpdate(
+                                          details, rect.size),
+                              onPanEnd: _liquifyPanEnd,
+                              onPanCancel: _liquifyPanCancel,
                             ),
                           )
                         else if (penMode)
@@ -31874,6 +31951,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       !maskMode &&
                       !pickMode &&
                       !vanishMode &&
+                      !liquifyMode &&
                       !_photoCropArmed)
                     Positioned(
                       bottom: 8,
@@ -31981,6 +32059,13 @@ class _EditorScreenState extends State<EditorScreen> {
     return _photoPanel == 'vanish' && s != null && s.vanish != null;
   }
 
+  bool get _photoViewLiquifyMode {
+    final PhotoLayer? s = _selectedPhotoLayer;
+    return _photoPanel == 'liquify' &&
+        s != null &&
+        s.liquify != null;
+  }
+
   bool get _photoViewTransformable {
     final PhotoLayer? s = _selectedPhotoLayer;
     return s != null &&
@@ -31995,6 +32080,7 @@ class _EditorScreenState extends State<EditorScreen> {
       !_photoViewPenMode &&
       !_photoViewMaskMode &&
       !_photoViewVanishMode &&
+      !_photoViewLiquifyMode &&
       !_photoViewTransformable;
 
   /// Keeps at least ~56 px of the canvas inside the stage on
@@ -33172,6 +33258,12 @@ class _EditorScreenState extends State<EditorScreen> {
             selected: _photoPanel == 'vanish',
             onTap: _photoOpenVanish,
           ),
+          _DockTile(
+            icon: Icons.waves,
+            label: 'Liquify',
+            selected: _photoPanel == 'liquify',
+            onTap: _photoOpenLiquify,
+          ),
         ];
       case 3:
         return <Widget>[
@@ -33221,6 +33313,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildPenPanel();
       case 'vanish':
         return _buildVanishPanel();
+      case 'liquify':
+        return _buildLiquifyPanel();
       default:
         return const SizedBox.shrink();
     }
@@ -33482,6 +33576,7 @@ class _EditorScreenState extends State<EditorScreen> {
       vanish: layer.vanish,
       blendIf: layer.blendIf,
       autoBlend: layer.autoBlend,
+      liquify: layer.liquify,
       maskShiftFrac: layer.maskShiftFrac,
       maskFeatherFrac: layer.maskFeatherFrac,
     );
@@ -33557,6 +33652,7 @@ class _EditorScreenState extends State<EditorScreen> {
       vanish: base.vanish,
       blendIf: base.blendIf,
       autoBlend: base.autoBlend,
+      liquify: base.liquify,
       maskShiftFrac: base.maskShiftFrac,
       maskFeatherFrac: base.maskFeatherFrac,
     );
@@ -33974,6 +34070,360 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// Liquify / Reshape (+89): open the brush panel on the
+  /// selected layer when it already carries strokes, else add
+  /// a fresh Liquify adjustment layer above the stack. The
+  /// layer warps everything below it; its painted mask gates
+  /// the warped result against the unwarped stack, which is
+  /// the double-chin workflow (push the jawline up, paint the
+  /// mask over the jawline, only the reshaped part shows).
+  /// The session snapshot is what Cancel restores; Done keeps
+  /// the strokes (non-destructive, re-editable any time).
+  void _photoOpenLiquify() {
+    if (_photoPanel == 'liquify') {
+      setState(() {
+        _photoPanel = null;
+      });
+      return;
+    }
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    if (selected?.liquify != null) {
+      setState(() {
+        _liquifySessionLayerId = selected!.id;
+        _liquifySessionSnapshot = selected.liquify;
+        _liquifySessionFresh = false;
+        _liquifyBrushPos = const Offset(0.5, 0.5);
+        _photoPanel = 'liquify';
+      });
+      return;
+    }
+    final PhotoLayer layer = PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: 'Liquify',
+      type: 'adjustment',
+      grade: const GradeSettings(),
+      liquify: const LiquifySettings(),
+    );
+    _insertPhotoLayer(layer);
+    setState(() {
+      _liquifySessionLayerId = layer.id;
+      _liquifySessionSnapshot = null;
+      _liquifySessionFresh = true;
+      _liquifyBrushPos = const Offset(0.5, 0.5);
+      _photoPanel = 'liquify';
+    });
+  }
+
+  Offset _liquifyFrac(Offset local, Size stage) {
+    return Offset(
+      (local.dx / stage.width).clamp(-0.25, 1.25).toDouble(),
+      (local.dy / stage.height).clamp(-0.25, 1.25).toDouble(),
+    );
+  }
+
+  void _liquifyPanStart(DragStartDetails details, Size stage) {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (layer?.liquify == null) return;
+    final Offset pos = _liquifyFrac(details.localPosition, stage);
+    setState(() {
+      _liquifyBrushPos = pos;
+      _liquifyLastPos = pos;
+      _liquifyBaseStrokes = layer!.liquify!.strokes;
+      _liquifyDraftSamples = <double>[pos.dx, pos.dy, 0.0, 0.0];
+    });
+  }
+
+  void _liquifyPanUpdate(DragUpdateDetails details, Size stage) {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final List<double>? draft = _liquifyDraftSamples;
+    final Offset? last = _liquifyLastPos;
+    if (layer?.liquify == null || draft == null || last == null) {
+      return;
+    }
+    final Offset pos = _liquifyFrac(details.localPosition, stage);
+    final Offset delta = pos - last;
+    // Thin samples to ~3 stage px: the field subdivides each
+    // sample itself, so denser storage buys nothing and only
+    // grows the project file. The delta accumulates in
+    // _liquifyLastPos until it clears the threshold, so no
+    // movement is lost.
+    final double movedPx = math.sqrt(
+      math.pow(delta.dx * stage.width, 2) +
+          math.pow(delta.dy * stage.height, 2),
+    );
+    setState(() {
+      _liquifyBrushPos = pos;
+    });
+    if (movedPx < 3.0 || draft.length >= 2400) return;
+    draft.addAll(<double>[pos.dx, pos.dy, delta.dx, delta.dy]);
+    setState(() {
+      _liquifyLastPos = pos;
+      _setPhotoLayer(layer!.copyWith(
+        liquify: LiquifySettings(
+          strokes: <LiquifyStroke>[
+            ..._liquifyBaseStrokes,
+            LiquifyStroke(
+              radiusFrac: _liquifyBrushSize / 2,
+              strength: _liquifyStrength,
+              samples: List<double>.of(draft),
+            ),
+          ],
+        ),
+      ));
+    });
+    // Reduced-resolution preview while dragging (512px long
+    // edge, short debounce); full preview on release.
+    _schedulePhotoPreview(maxEdge: 512, delayMs: 30);
+  }
+
+  void _liquifyPanEnd(DragEndDetails details) {
+    _liquifyFinishStroke(commit: true);
+  }
+
+  void _liquifyPanCancel() {
+    _liquifyFinishStroke(commit: true);
+  }
+
+  void _liquifyFinishStroke({required bool commit}) {
+    final List<double>? draft = _liquifyDraftSamples;
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final bool pushed = draft != null &&
+        LiquifyStroke(
+          radiusFrac: _liquifyBrushSize / 2,
+          strength: _liquifyStrength,
+          samples: draft,
+        ).isActive;
+    setState(() {
+      _liquifyDraftSamples = null;
+      _liquifyLastPos = null;
+      if (!pushed && layer?.liquify != null) {
+        // A tap with no drag is not a stroke: restore the
+        // pre-drag stroke list exactly.
+        _setPhotoLayer(layer!.copyWith(
+          liquify: LiquifySettings(strokes: _liquifyBaseStrokes),
+        ));
+      }
+    });
+    if (pushed && commit) {
+      _commitPhotoDoc();
+    } else {
+      _schedulePhotoPreview();
+    }
+  }
+
+  /// Cancel the Liquify session: restore the snapshot taken
+  /// when the panel opened (or remove the layer this session
+  /// created) and close. Done simply closes — strokes commit
+  /// as they land, like the mask brush.
+  void _liquifyCancelSession() {
+    final PhotoDoc? doc = _photoDoc;
+    final String? id = _liquifySessionLayerId;
+    if (doc == null || id == null) {
+      setState(() {
+        _photoPanel = null;
+      });
+      return;
+    }
+    setState(() {
+      if (_liquifySessionFresh) {
+        final List<PhotoLayer> layers =
+            List<PhotoLayer>.of(doc.layers)
+              ..removeWhere((PhotoLayer l) => l.id == id);
+        _photoDoc = doc.copyWith(layers: layers);
+        if (_selectedLayerId == id) {
+          _selectedLayerId =
+              layers.isEmpty ? null : layers.last.id;
+        }
+      } else {
+        final int index = _photoLayerIndex(id);
+        if (index >= 0) {
+          _setPhotoLayer(doc.layers[index].copyWith(
+            liquify: _liquifySessionSnapshot,
+          ));
+        }
+      }
+      _liquifySessionLayerId = null;
+      _liquifySessionSnapshot = null;
+      _liquifySessionFresh = false;
+      _photoPanel = null;
+    });
+    _commitPhotoDoc();
+  }
+
+  /// The reel's duplicate step, in place: copy the topmost
+  /// photo layer below the Liquify layer exactly onto itself
+  /// (the layer menu's Duplicate offsets by 3% for
+  /// visibility, which would misalign a jawline), inserted
+  /// directly under the Liquify layer. The reshaped copy is
+  /// then revealed by the Liquify layer's mask; the original
+  /// stays untouched underneath.
+  void _liquifyDuplicateBelow() {
+    final PhotoDoc? doc = _photoDoc;
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    if (doc == null || layer?.liquify == null) return;
+    final int index = _photoLayerIndex(layer!.id);
+    PhotoLayer? below;
+    for (int i = index - 1; i >= 0; i--) {
+      if (doc.layers[i].type == 'image') {
+        below = doc.layers[i];
+        break;
+      }
+    }
+    if (below == null) {
+      _showSnack(context, 'No photo layer below to duplicate');
+      return;
+    }
+    final Map<String, Object?> json = below.toJson();
+    json['id'] = _newPhotoLayerId();
+    json['name'] = '${below.name} copy';
+    final PhotoLayer copy = PhotoLayer.fromJson(json);
+    setState(() {
+      final List<PhotoLayer> layers =
+          List<PhotoLayer>.of(doc.layers)..insert(index, copy);
+      _photoDoc = doc.copyWith(layers: layers);
+    });
+    _commitPhotoDoc();
+    _showSnack(
+      context,
+      'Duplicated "${below.name}" in place, under Liquify',
+    );
+  }
+
+  /// The Liquify panel (+89): brush size + strength (captured
+  /// per stroke), stroke count with Undo stroke / Reset, the
+  /// mask shortcut for the reveal step, and Done / Cancel.
+  /// Dragging on the stage pushes pixels; preview renders at
+  /// 512px while dragging, 1024 on release.
+  Widget _buildLiquifyPanel() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final LiquifySettings? settings = layer?.liquify;
+    if (layer == null || settings == null) {
+      return _aiCardShell(
+        studio: true,
+        title: 'Liquify',
+        icon: Icons.waves,
+        children: const <Widget>[
+          Text(
+            'Select a Liquify layer, or tap Liquify in the '
+            'strip to reshape with the forward-warp brush.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+    final int strokeCount = settings.strokes.length;
+    return _aiCardShell(
+      studio: true,
+      title: 'Liquify — ${layer.name}',
+      icon: Icons.waves,
+      children: <Widget>[
+        const Text(
+          'Drag on the photo to push pixels — push a chin up '
+          'into a clean jawline, slim a waist, lift a cheek. '
+          'Then Paint mask over the reshaped area so only it '
+          'shows; everything outside the mask stays original.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        _photoSliderRow(
+          'Brush size',
+          _liquifyBrushSize * 100,
+          5,
+          80,
+          '${(_liquifyBrushSize * 100).round()}%',
+          (double value) {
+            setState(() {
+              _liquifyBrushSize = value / 100;
+            });
+          },
+        ),
+        _photoSliderRow(
+          'Strength',
+          _liquifyStrength * 100,
+          1,
+          100,
+          '${(_liquifyStrength * 100).round()}%',
+          (double value) {
+            setState(() {
+              _liquifyStrength = value / 100;
+            });
+          },
+        ),
+        const SizedBox(height: 4),
+        Text(
+          strokeCount == 0
+              ? 'No strokes yet — drag on the photo.'
+              : '$strokeCount stroke${strokeCount == 1 ? '' : 's'} '
+                  'on this layer (non-destructive; undo removes '
+                  'the last one exactly).',
+          style: const TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        // Chips wrap: at 360dp the panel inner width is
+        // ~312dp and the full action set cannot fit one row.
+        Wrap(
+          children: <Widget>[
+            if (strokeCount > 0)
+              _vanishChip('Undo stroke', false, () {
+                setState(() {
+                  _setPhotoLayer(layer.copyWith(
+                    liquify: LiquifySettings(
+                      strokes: settings.strokes
+                          .sublist(0, strokeCount - 1),
+                    ),
+                  ));
+                });
+                _commitPhotoDoc();
+              }),
+            if (strokeCount > 0)
+              _vanishChip('Reset', false, () {
+                setState(() {
+                  _setPhotoLayer(layer.copyWith(
+                    liquify: const LiquifySettings(),
+                  ));
+                });
+                _commitPhotoDoc();
+              }),
+            _vanishChip('Paint mask', false, () {
+              setState(() {
+                _tab = 2;
+                _photoPanel = 'mask';
+              });
+            }),
+            _vanishChip(
+              'Duplicate below',
+              false,
+              _liquifyDuplicateBelow,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            _vanishChip('Cancel', false, _liquifyCancelSession),
+            const Spacer(),
+            _vanishChip('Done', true, () {
+              setState(() {
+                _liquifySessionLayerId = null;
+                _liquifySessionSnapshot = null;
+                _liquifySessionFresh = false;
+                _photoPanel = null;
+              });
+            }),
+          ],
+        ),
+      ],
+    );
+  }
+
   void _photoAddAdjustmentLayer() {
     _insertPhotoLayer(PhotoLayer(
       id: _newPhotoLayerId(),
@@ -34307,6 +34757,7 @@ class _EditorScreenState extends State<EditorScreen> {
       case 'solid':
         return 'Solid';
       case 'adjustment':
+        if (layer.liquify != null) return 'Liquify';
         if (layer.vanish != null) return 'Perspective';
         return layer.recolour != null ? 'Recolour' : 'Adjustment';
       default:
@@ -34439,6 +34890,7 @@ class _EditorScreenState extends State<EditorScreen> {
       vanish: layer.vanish,
       blendIf: layer.blendIf,
       autoBlend: layer.autoBlend,
+      liquify: layer.liquify,
       maskShiftFrac: layer.maskShiftFrac,
       maskFeatherFrac: layer.maskFeatherFrac,
         );
@@ -42494,6 +42946,59 @@ class _MaskStrokePainter extends CustomPainter {
       oldDelegate.points != points ||
       oldDelegate.sizeFrac != sizeFrac ||
       oldDelegate.erase != erase;
+}
+
+
+/// The Liquify brush ring (+89): the brush's true reach on
+/// the stage — radius as a fraction of canvas width, so the
+/// ring is a circle in stage pixels at any canvas aspect
+/// (stage width maps the canvas width). Silver ring with a
+/// dark under-stroke so it reads on skin and sky alike, plus
+/// a centre dot.
+class _LiquifyBrushPainter extends CustomPainter {
+  const _LiquifyBrushPainter({
+    required this.centre,
+    required this.radiusFrac,
+  });
+
+  /// Brush centre, canvas fractions.
+  final Offset centre;
+  final double radiusFrac;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Offset c = Offset(
+      centre.dx * size.width,
+      centre.dy * size.height,
+    );
+    final double r = radiusFrac * size.width;
+    canvas.drawCircle(
+      c,
+      r,
+      Paint()
+        ..color = const Color(0x66000000)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.0,
+    );
+    canvas.drawCircle(
+      c,
+      r,
+      Paint()
+        ..color = const Color(0xE6FFFFFF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+    );
+    canvas.drawCircle(
+      c,
+      2.0,
+      Paint()..color = const Color(0xE6FFFFFF),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_LiquifyBrushPainter oldDelegate) =>
+      oldDelegate.centre != centre ||
+      oldDelegate.radiusFrac != radiusFrac;
 }
 
 /// Pen-tool hit + display geometry, shared by the stage

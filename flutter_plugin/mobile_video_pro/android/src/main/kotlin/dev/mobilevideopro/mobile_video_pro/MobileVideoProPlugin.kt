@@ -4250,10 +4250,12 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val recolour = layer["recolour"] as? Map<String, Any?>
         @Suppress("UNCHECKED_CAST")
         val vanish = layer["vanish"] as? Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val liquify = layer["liquify"] as? Map<String, Any?>
         val blendIf = parseBlendIf(layer)
         val maskPath = layer["maskPath"] as? String
         if (cube == null && qual == null && recolour == null &&
-            vanish == null
+            vanish == null && liquify == null
         ) return
         val matte = layer["qualifierMatte"] == true && qual != null
         val span = (size - 1).toDouble()
@@ -4370,9 +4372,17 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }
         if (vanish != null) {
             // Perspective Stretch (+87) warps the stage
-            // geometry last, so it carries the graded /
-            // recoloured facade up the plane with it.
+            // geometry along the pinned plane, carrying the
+            // graded / recoloured facade up with it.
             stage = applyVanish(stage, w, h, vanish)
+        }
+        if (liquify != null) {
+            // Liquify / Reshape (+89) forward-warps the stage
+            // geometry last; the layer's mask / Blend If below
+            // then gate the warped result against the unwarped
+            // stack (mask over the jawline = only the reshaped
+            // jawline shows, the double-chin workflow).
+            stage = applyLiquify(stage, w, h, liquify)
         }
         if (maskAlpha == null && blendIf == null) {
             stage.copyInto(acc)
@@ -4884,6 +4894,262 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     out[i] = (outA shl 24) or (mix(16) shl 16) or
                         (mix(8) shl 8) or mix(0)
                 }
+            }
+        }
+        return out
+    }
+
+
+    /** Truncated renormalised Gaussian brush falloff
+     *  (tools/warp_tools.py liquify_falloff): t = distance /
+     *  radius, 1 at the centre, exactly 0 at and beyond the
+     *  radius — finite support is what keeps far-field pixels
+     *  byte-identical. */
+    private fun liquifyFalloff(t: Double): Double {
+        if (t >= 1.0) return 0.0
+        val edge = 0.011108996538242306 // exp(-4.5)
+        val wgt = (Math.exp(-4.5 * t * t) - edge) / (1.0 - edge)
+        return if (wgt < 0.0) 0.0 else wgt
+    }
+
+    /** Liquify / Forward Warp (+89): tools/warp_tools.py
+     *  liquify_warp over the accumulated stack, as an
+     *  adjustment stage. Strokes arrive as {radius (fraction
+     *  of canvas width), strength, samples flat canvas
+     *  fractions [x, y, dx, dy, ...]}. The displacement field
+     *  on source pixels is built compositionally — each sample
+     *  subdivides into substeps of at most radius/16 (the fold
+     *  guard: one substep's Jacobian norm <= 0.115 < 1, so no
+     *  drag can tear the mesh), and a point p currently at
+     *  q = p + D(p) gains strength * falloff(|q - c| / radius)
+     *  * d per substep, so pushed points travel with the
+     *  brush. Rendering inverts p + D(p) = q per output pixel
+     *  with the damped iteration p += 0.6 * (q - p - D(p)).
+     *  Only the affected bbox is touched; outside it the stage
+     *  is returned byte-identical. The field lives in a
+     *  bbox-local FloatArray so a full-res export does not
+     *  materialise a whole-canvas double field. */
+    private fun applyLiquify(
+        stage: IntArray,
+        w: Int,
+        h: Int,
+        liquify: Map<String, Any?>
+    ): IntArray {
+        @Suppress("UNCHECKED_CAST")
+        val rawStrokes = liquify["strokes"] as? List<Any?>
+            ?: return stage
+        // Parse + bound: the field's support sits within each
+        // stroke's path bbox expanded by radius + total push.
+        class Stroke(
+            val radius: Double,
+            val strength: Double,
+            val samples: DoubleArray
+        )
+        val strokes = ArrayList<Stroke>()
+        var boundMinX = Double.MAX_VALUE
+        var boundMinY = Double.MAX_VALUE
+        var boundMaxX = -Double.MAX_VALUE
+        var boundMaxY = -Double.MAX_VALUE
+        for (raw in rawStrokes) {
+            @Suppress("UNCHECKED_CAST")
+            val map = raw as? Map<String, Any?> ?: continue
+            val radius = (((map["radius"] as? Number)?.toDouble()
+                ?: 0.0) * w)
+            val strength = ((map["strength"] as? Number)
+                ?.toDouble() ?: 1.0).coerceIn(0.0, 1.0)
+            @Suppress("UNCHECKED_CAST")
+            val rawSamples = map["samples"] as? List<Number>
+                ?: continue
+            if (radius <= 0.0 || strength == 0.0 ||
+                rawSamples.size < 4
+            ) continue
+            val samples = DoubleArray(rawSamples.size) {
+                rawSamples[it].toDouble()
+            }
+            var push = 0.0
+            var sMinX = Double.MAX_VALUE
+            var sMinY = Double.MAX_VALUE
+            var sMaxX = -Double.MAX_VALUE
+            var sMaxY = -Double.MAX_VALUE
+            var i = 0
+            while (i + 3 < samples.size) {
+                val cx = samples[i] * w
+                val cy = samples[i + 1] * h
+                val dx = samples[i + 2] * w
+                val dy = samples[i + 3] * h
+                push += strength *
+                    kotlin.math.sqrt(dx * dx + dy * dy)
+                sMinX = min(sMinX, cx)
+                sMaxX = max(sMaxX, cx)
+                sMinY = min(sMinY, cy)
+                sMaxY = max(sMaxY, cy)
+                i += 4
+            }
+            if (push == 0.0) continue
+            val reach = radius + push + 2.0
+            boundMinX = min(boundMinX, sMinX - reach)
+            boundMaxX = max(boundMaxX, sMaxX + reach)
+            boundMinY = min(boundMinY, sMinY - reach)
+            boundMaxY = max(boundMaxY, sMaxY + reach)
+            strokes.add(Stroke(radius, strength, samples))
+        }
+        if (strokes.isEmpty()) return stage
+        val fx0 = max(0, kotlin.math.floor(boundMinX).toInt())
+        val fy0 = max(0, kotlin.math.floor(boundMinY).toInt())
+        val fx1 = min(w - 1, kotlin.math.ceil(boundMaxX).toInt())
+        val fy1 = min(h - 1, kotlin.math.ceil(boundMaxY).toInt())
+        if (fx1 < fx0 || fy1 < fy0) return stage
+        val fw = fx1 - fx0 + 1
+        val fh = fy1 - fy0 + 1
+        val fieldX = FloatArray(fw * fh)
+        val fieldY = FloatArray(fw * fh)
+        var maxDisp = 0.0
+        for (stroke in strokes) {
+            val radius = stroke.radius
+            val strength = stroke.strength
+            val samples = stroke.samples
+            var i = 0
+            while (i + 3 < samples.size) {
+                val cx = samples[i] * w
+                val cy = samples[i + 1] * h
+                val dx = samples[i + 2] * w
+                val dy = samples[i + 3] * h
+                i += 4
+                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                if (dist == 0.0) continue
+                val n = max(
+                    1,
+                    kotlin.math.ceil(dist / (radius / 16.0)).toInt()
+                )
+                for (k in 0 until n) {
+                    val f = (k + 1).toDouble() / n
+                    val subCx = cx - dx + dx * f
+                    val subCy = cy - dy + dy * f
+                    val subDx = dx / n
+                    val subDy = dy / n
+                    // Source points pushed by this substep sit
+                    // within radius of the brush AFTER
+                    // displacement, so within radius + maxDisp
+                    // of it before. Splat only that bbox.
+                    val reach = radius + maxDisp + 1.0
+                    val x0 = max(
+                        fx0,
+                        kotlin.math.floor(subCx - reach).toInt()
+                    )
+                    val x1 = min(
+                        fx1,
+                        kotlin.math.ceil(subCx + reach).toInt()
+                    )
+                    val y0 = max(
+                        fy0,
+                        kotlin.math.floor(subCy - reach).toInt()
+                    )
+                    val y1 = min(
+                        fy1,
+                        kotlin.math.ceil(subCy + reach).toInt()
+                    )
+                    if (x1 < x0 || y1 < y0) continue
+                    for (y in y0..y1) {
+                        val rowBase = (y - fy0) * fw - fx0
+                        for (x in x0..x1) {
+                            val idx = rowBase + x
+                            val qx = x + fieldX[idx]
+                            val qy = y + fieldY[idx]
+                            val ddx = qx - subCx
+                            val ddy = qy - subCy
+                            val d2 = ddx * ddx + ddy * ddy
+                            if (d2 >= radius * radius) continue
+                            val wgt = strength * liquifyFalloff(
+                                kotlin.math.sqrt(d2) / radius
+                            )
+                            if (wgt == 0.0) continue
+                            fieldX[idx] =
+                                (fieldX[idx] + wgt * subDx).toFloat()
+                            fieldY[idx] =
+                                (fieldY[idx] + wgt * subDy).toFloat()
+                            val mag = kotlin.math.sqrt(
+                                fieldX[idx].toDouble() *
+                                    fieldX[idx] +
+                                    fieldY[idx].toDouble() *
+                                    fieldY[idx]
+                            )
+                            if (mag > maxDisp) maxDisp = mag
+                        }
+                    }
+                }
+            }
+        }
+        if (maxDisp == 0.0) return stage
+        // Support bbox of the field, expanded by the max
+        // displacement: the only region the render may change.
+        var supMinX = Int.MAX_VALUE
+        var supMinY = Int.MAX_VALUE
+        var supMaxX = -1
+        var supMaxY = -1
+        for (y in 0 until fh) {
+            val rowBase = y * fw
+            for (x in 0 until fw) {
+                val idx = rowBase + x
+                if (fieldX[idx] != 0f || fieldY[idx] != 0f) {
+                    if (x < supMinX) supMinX = x
+                    if (x > supMaxX) supMaxX = x
+                    if (y < supMinY) supMinY = y
+                    if (y > supMaxY) supMaxY = y
+                }
+            }
+        }
+        if (supMaxX < 0) return stage
+        val pad = kotlin.math.ceil(maxDisp).toInt() + 2
+        val rx0 = max(0, fx0 + supMinX - pad)
+        val ry0 = max(0, fy0 + supMinY - pad)
+        val rx1 = min(w - 1, fx0 + supMaxX + pad)
+        val ry1 = min(h - 1, fy0 + supMaxY + pad)
+        fun fieldAt(sx: Double, sy: Double): DoubleArray {
+            // Bilinear field sample, 0 outside the field bbox,
+            // edge-clamped inside it (the Python engine's
+            // _bilinear_sample on the cropped field).
+            val lx = (sx - fx0).coerceIn(0.0, (fw - 1).toDouble())
+            val ly = (sy - fy0).coerceIn(0.0, (fh - 1).toDouble())
+            if (sx < fx0 - 1 || sx > fx1 + 1 ||
+                sy < fy0 - 1 || sy > fy1 + 1
+            ) {
+                return doubleArrayOf(0.0, 0.0)
+            }
+            val ix = lx.toInt()
+            val iy = ly.toInt()
+            val jx = min(ix + 1, fw - 1)
+            val jy = min(iy + 1, fh - 1)
+            val tx = lx - ix
+            val ty = ly - iy
+            fun sample(field: FloatArray): Double {
+                val c00 = field[iy * fw + ix].toDouble()
+                val c10 = field[iy * fw + jx].toDouble()
+                val c01 = field[jy * fw + ix].toDouble()
+                val c11 = field[jy * fw + jx].toDouble()
+                val top = c00 * (1 - tx) + c10 * tx
+                val bot = c01 * (1 - tx) + c11 * tx
+                return top * (1 - ty) + bot * ty
+            }
+            return doubleArrayOf(sample(fieldX), sample(fieldY))
+        }
+        val out = stage.copyOf()
+        for (y in ry0..ry1) {
+            for (x in rx0..rx1) {
+                val d0 = fieldAt(x.toDouble(), y.toDouble())
+                var px = x - d0[0]
+                var py = y - d0[1]
+                for (iter in 0 until 40) {
+                    val d = fieldAt(px, py)
+                    val resX = x - px - d[0]
+                    val resY = y - py - d[1]
+                    if (kotlin.math.sqrt(
+                            resX * resX + resY * resY
+                        ) < 0.01
+                    ) break
+                    px += 0.6 * resX
+                    py += 0.6 * resY
+                }
+                out[y * w + x] = vanishSample(stage, w, h, px, py)
             }
         }
         return out

@@ -434,6 +434,99 @@ class AutoBlendSettings {
   Map<String, Object?> toNativeMap() => toJson();
 }
 
+
+/// One Liquify brush stroke (+89): the brush that made it
+/// plus its path. [samples] is flat [x, y, dx, dy, ...] in
+/// canvas fractions (x/dx of canvas width, y/dy of canvas
+/// height): (x, y) is the brush centre at that sample and
+/// (dx, dy) the movement that brought it there, so the
+/// stroke's total push is the sum of its deltas whatever the
+/// sample density. [radiusFrac] is the brush radius as a
+/// fraction of canvas width (a circle in pixels at any
+/// aspect); [strength] 0..1 scales every push. The stroke
+/// list is the whole state — the field rebuilds from it, so
+/// undo-last-stroke and reset are exact (liquify_math.dart).
+class LiquifyStroke {
+  const LiquifyStroke({
+    required this.radiusFrac,
+    required this.strength,
+    required this.samples,
+  });
+
+  factory LiquifyStroke.fromJson(Map<String, Object?> json) {
+    final raw = json['samples'];
+    return LiquifyStroke(
+      radiusFrac: (((json['radius'] as num?)?.toDouble() ?? 0.15)
+              .clamp(0.005, 1.0))
+          .toDouble(),
+      strength: (((json['strength'] as num?)?.toDouble() ?? 1.0)
+              .clamp(0.0, 1.0))
+          .toDouble(),
+      samples: raw is List
+          ? raw.whereType<num>().map((n) => n.toDouble()).toList()
+          : const <double>[],
+    );
+  }
+
+  final double radiusFrac;
+  final double strength;
+  final List<double> samples;
+
+  /// True when the stroke actually pushes anything.
+  bool get isActive {
+    if (strength <= 0) return false;
+    for (int i = 2; i + 1 < samples.length; i += 4) {
+      if (samples[i] != 0 || samples[i + 1] != 0) return true;
+    }
+    return false;
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'radius': radiusFrac,
+        'strength': strength,
+        'samples': samples,
+      };
+}
+
+/// Liquify / Reshape (+89): Photoshop's Forward Warp brush
+/// carried by an adjustment layer (the Perspective pattern):
+/// the native compositor warps everything below through the
+/// strokes' displacement field, then this layer's painted
+/// mask / Blend If gate the warped result against the
+/// unwarped stack — paint the mask over the jawline and only
+/// the reshaped jawline shows (the double-chin workflow,
+/// with or without a duplicate layer below). Null, or no
+/// active stroke, renders bit-identically.
+class LiquifySettings {
+  const LiquifySettings({this.strokes = const <LiquifyStroke>[]});
+
+  factory LiquifySettings.fromJson(Map<String, Object?> json) {
+    final raw = json['strokes'];
+    return LiquifySettings(
+      strokes: raw is List
+          ? raw
+              .whereType<Map>()
+              .map((m) => LiquifyStroke.fromJson(
+                  m.map((k, v) => MapEntry(k.toString(), v))))
+              .toList()
+          : const <LiquifyStroke>[],
+    );
+  }
+
+  final List<LiquifyStroke> strokes;
+
+  bool get isActive => strokes.any((s) => s.isActive);
+
+  LiquifySettings copyWith({List<LiquifyStroke>? strokes}) =>
+      LiquifySettings(strokes: strokes ?? this.strokes);
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'strokes': strokes.map((s) => s.toJson()).toList(),
+      };
+
+  Map<String, Object?> toNativeMap() => toJson();
+}
+
 /// One layer of the photo stack.
 class PhotoLayer {
   const PhotoLayer({
@@ -476,6 +569,7 @@ class PhotoLayer {
     this.vanish,
     this.blendIf,
     this.autoBlend,
+    this.liquify,
     this.maskStrokes = const <PhotoMaskStroke>[],
     this.maskInverted = false,
     this.maskShiftFrac = 0.0,
@@ -599,6 +693,11 @@ class PhotoLayer {
   /// against the stack below. Null = off, bit-exact.
   final AutoBlendSettings? autoBlend;
 
+  /// Adjustment layers: Liquify / Reshape (+89) forward-warp
+  /// brush strokes warping everything below, gated by this
+  /// layer's mask. Null = off, bit-exact.
+  final LiquifySettings? liquify;
+
   /// Selection modify (+88): contract/expand the painted
   /// mask boundary by this fraction of the canvas short side
   /// (negative contracts — the lips reel's contract-by-6px is
@@ -671,6 +770,8 @@ class PhotoLayer {
     bool clearBlendIf = false,
     AutoBlendSettings? autoBlend,
     bool clearAutoBlend = false,
+    LiquifySettings? liquify,
+    bool clearLiquify = false,
     List<PhotoMaskStroke>? maskStrokes,
     bool? maskInverted,
     double? maskShiftFrac,
@@ -719,6 +820,7 @@ class PhotoLayer {
       blendIf: clearBlendIf ? null : (blendIf ?? this.blendIf),
       autoBlend:
           clearAutoBlend ? null : (autoBlend ?? this.autoBlend),
+      liquify: clearLiquify ? null : (liquify ?? this.liquify),
       maskStrokes: maskStrokes ?? this.maskStrokes,
       maskInverted: maskInverted ?? this.maskInverted,
       maskShiftFrac: maskShiftFrac ?? this.maskShiftFrac,
@@ -769,6 +871,8 @@ class PhotoLayer {
       if (blendIf != null && !blendIf!.isDefault)
         'blendIf': blendIf!.toJson(),
       if (autoBlend != null) 'autoBlend': autoBlend!.toJson(),
+      if (liquify != null && liquify!.strokes.isNotEmpty)
+        'liquify': liquify!.toJson(),
       if (maskShiftFrac != 0.0) 'maskShift': maskShiftFrac,
       if (maskFeatherFrac != 0.0) 'maskFeather': maskFeatherFrac,
       if (maskStrokes.isNotEmpty)
@@ -785,6 +889,7 @@ class PhotoLayer {
     final rawVanish = json['vanish'];
     final rawBlendIf = json['blendIf'];
     final rawAutoBlend = json['autoBlend'];
+    final rawLiquify = json['liquify'];
     final rawPath = json['path'];
     final rawHandles = json['pathH'];
     return PhotoLayer(
@@ -846,6 +951,10 @@ class PhotoLayer {
       autoBlend: rawAutoBlend is Map
           ? AutoBlendSettings.fromJson(
               rawAutoBlend.map((k, v) => MapEntry(k.toString(), v)))
+          : null,
+      liquify: rawLiquify is Map
+          ? LiquifySettings.fromJson(
+              rawLiquify.map((k, v) => MapEntry(k.toString(), v)))
           : null,
       maskShiftFrac: ((json['maskShift'] as num?)?.toDouble() ?? 0.0)
           .clamp(-0.05, 0.05)
