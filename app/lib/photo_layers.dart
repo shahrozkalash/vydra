@@ -366,6 +366,74 @@ class VanishSettings {
   Map<String, Object?> toNativeMap() => toJson();
 }
 
+/// Auto-Blend (+88): Photoshop's Auto-Blend Layers for a
+/// pasted image layer (donor face / lips) over the stack
+/// below. The native compositor hides the seam with a
+/// distance-feathered alpha (the painted mask's signed
+/// distance field drives the ramp, so the transition band
+/// follows the mask shape) and harmonises tone with a
+/// boundary-anchored low-frequency correction field (the
+/// base-minus-source difference in a ring around the
+/// boundary, spread smoothly over the region — see
+/// tools/blend_tools.py / blend_math.dart). Non-destructive:
+/// strength / feather / tone stay editable, and null on a
+/// layer (every old project) renders bit-identically.
+class AutoBlendSettings {
+  const AutoBlendSettings({
+    this.strength = 1.0,
+    this.feather = 0.35,
+    this.toneMatch = 1.0,
+  });
+
+  factory AutoBlendSettings.fromJson(Map<String, Object?> json) {
+    double readD(String key, double fallback) =>
+        (((json[key] as num?)?.toDouble() ?? fallback)
+                .clamp(0.0, 1.0))
+            .toDouble();
+    return AutoBlendSettings(
+      strength: readD('strength', 1.0),
+      feather: readD('feather', 0.35),
+      toneMatch: readD('toneMatch', 1.0),
+    );
+  }
+
+  /// 0..1 master amount: 0 is the plain composite exactly.
+  final double strength;
+
+  /// 0..1 seam feather; the native pass maps it to a
+  /// distance-band half-width of feather * 0.03 * short side
+  /// (0.35 is ~10px on a 960px-wide canvas, the face-swap
+  /// proof's setting), so the seam looks the same at preview
+  /// and export size.
+  final double feather;
+
+  /// 0..1 how strongly the boundary tone correction is
+  /// applied (0 = feather only, colours untouched).
+  final double toneMatch;
+
+  bool get isActive => strength > 0.0;
+
+  AutoBlendSettings copyWith({
+    double? strength,
+    double? feather,
+    double? toneMatch,
+  }) {
+    return AutoBlendSettings(
+      strength: strength ?? this.strength,
+      feather: feather ?? this.feather,
+      toneMatch: toneMatch ?? this.toneMatch,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'strength': strength,
+        'feather': feather,
+        'toneMatch': toneMatch,
+      };
+
+  Map<String, Object?> toNativeMap() => toJson();
+}
+
 /// One layer of the photo stack.
 class PhotoLayer {
   const PhotoLayer({
@@ -407,8 +475,11 @@ class PhotoLayer {
     this.recolour,
     this.vanish,
     this.blendIf,
+    this.autoBlend,
     this.maskStrokes = const <PhotoMaskStroke>[],
     this.maskInverted = false,
+    this.maskShiftFrac = 0.0,
+    this.maskFeatherFrac = 0.0,
     this.clipBelow = false,
   });
 
@@ -524,6 +595,21 @@ class PhotoLayer {
   /// default values) = shows everywhere, bit-exact.
   final BlendIfSettings? blendIf;
 
+  /// Image layers: Auto-Blend (+88) seam + tone harmonisation
+  /// against the stack below. Null = off, bit-exact.
+  final AutoBlendSettings? autoBlend;
+
+  /// Selection modify (+88): contract/expand the painted
+  /// mask boundary by this fraction of the canvas short side
+  /// (negative contracts — the lips reel's contract-by-6px is
+  /// about -0.006 on a 960px canvas — positive expands), and
+  /// soften the moved boundary by [maskFeatherFrac]. Applied
+  /// when the mask is rasterized (blend_math.dart), so the
+  /// Show-mask overlay, preview and export all see the same
+  /// modified selection. 0/0 = the painted mask exactly.
+  final double maskShiftFrac;
+  final double maskFeatherFrac;
+
   final List<PhotoMaskStroke> maskStrokes;
   final bool maskInverted;
 
@@ -583,8 +669,12 @@ class PhotoLayer {
     bool clearVanish = false,
     BlendIfSettings? blendIf,
     bool clearBlendIf = false,
+    AutoBlendSettings? autoBlend,
+    bool clearAutoBlend = false,
     List<PhotoMaskStroke>? maskStrokes,
     bool? maskInverted,
+    double? maskShiftFrac,
+    double? maskFeatherFrac,
     bool? clipBelow,
   }) {
     return PhotoLayer(
@@ -627,8 +717,12 @@ class PhotoLayer {
           clearRecolour ? null : (recolour ?? this.recolour),
       vanish: clearVanish ? null : (vanish ?? this.vanish),
       blendIf: clearBlendIf ? null : (blendIf ?? this.blendIf),
+      autoBlend:
+          clearAutoBlend ? null : (autoBlend ?? this.autoBlend),
       maskStrokes: maskStrokes ?? this.maskStrokes,
       maskInverted: maskInverted ?? this.maskInverted,
+      maskShiftFrac: maskShiftFrac ?? this.maskShiftFrac,
+      maskFeatherFrac: maskFeatherFrac ?? this.maskFeatherFrac,
       clipBelow: clipBelow ?? this.clipBelow,
     );
   }
@@ -674,6 +768,9 @@ class PhotoLayer {
       if (vanish != null) 'vanish': vanish!.toJson(),
       if (blendIf != null && !blendIf!.isDefault)
         'blendIf': blendIf!.toJson(),
+      if (autoBlend != null) 'autoBlend': autoBlend!.toJson(),
+      if (maskShiftFrac != 0.0) 'maskShift': maskShiftFrac,
+      if (maskFeatherFrac != 0.0) 'maskFeather': maskFeatherFrac,
       if (maskStrokes.isNotEmpty)
         'mask': maskStrokes.map((s) => s.toJson()).toList(),
       if (maskInverted) 'maskInv': true,
@@ -687,6 +784,7 @@ class PhotoLayer {
     final rawRecolour = json['recolour'];
     final rawVanish = json['vanish'];
     final rawBlendIf = json['blendIf'];
+    final rawAutoBlend = json['autoBlend'];
     final rawPath = json['path'];
     final rawHandles = json['pathH'];
     return PhotoLayer(
@@ -745,6 +843,17 @@ class PhotoLayer {
           ? BlendIfSettings.fromJson(
               rawBlendIf.map((k, v) => MapEntry(k.toString(), v)))
           : null,
+      autoBlend: rawAutoBlend is Map
+          ? AutoBlendSettings.fromJson(
+              rawAutoBlend.map((k, v) => MapEntry(k.toString(), v)))
+          : null,
+      maskShiftFrac: ((json['maskShift'] as num?)?.toDouble() ?? 0.0)
+          .clamp(-0.05, 0.05)
+          .toDouble(),
+      maskFeatherFrac:
+          ((json['maskFeather'] as num?)?.toDouble() ?? 0.0)
+              .clamp(0.0, 0.05)
+              .toDouble(),
       maskStrokes: rawMask is List
           ? rawMask
               .whereType<Map>()

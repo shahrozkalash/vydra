@@ -27,6 +27,7 @@ class PhotoCompositeLayer {
     this.recolour,
     this.vanish,
     this.blendIf,
+    this.autoBlend,
   });
 
   /// 'image' | 'solid' | 'adjustment'. Text and shape layers
@@ -105,6 +106,16 @@ class PhotoCompositeLayer {
   /// Absent = off, bit-exact.
   final Map<String, Object?>? blendIf;
 
+  /// Image layers: Auto-Blend (+88) as the flat map
+  /// AutoBlendSettings.toNativeMap builds (strength, feather,
+  /// toneMatch). When present and strength > 0, the native
+  /// pass composites this layer with a distance-feathered
+  /// alpha and a boundary-anchored tone correction against
+  /// the accumulated stack below (tools/blend_tools.py maths),
+  /// per-pixel, so preview and export agree. Absent = the
+  /// plain composite, bit-exact.
+  final Map<String, Object?>? autoBlend;
+
   Map<String, Object?> toMap() {
     return <String, Object?>{
       'kind': kind,
@@ -127,6 +138,7 @@ class PhotoCompositeLayer {
       if (recolour != null) 'recolour': recolour,
       if (vanish != null) 'vanish': vanish,
       if (blendIf != null) 'blendIf': blendIf,
+      if (autoBlend != null) 'autoBlend': autoBlend,
     };
   }
 }

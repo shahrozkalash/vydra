@@ -21,6 +21,7 @@ import 'premium.dart';
 import 'premium_screen.dart';
 import 'serif_font.dart';
 import 'grade_lut.dart';
+import 'blend_math.dart';
 import 'photo_layers.dart';
 import 'vanish_math.dart';
 import 'project.dart';
@@ -634,6 +635,7 @@ const List<EditorTab> kPhotoTabs = <EditorTab>[
     tools: <EditorTool>[
       EditorTool('Add Adjustment', Icons.tune),
       EditorTool('Layer Blend', Icons.opacity),
+      EditorTool('Auto Blend', Icons.auto_fix_high),
     ],
   ),
   EditorTab(
@@ -12999,6 +13001,10 @@ class _EditorScreenState extends State<EditorScreen> {
   int? _vanishDragHandle;
   final Map<String, BlendIfSettings> _blendIfStash =
       <String, BlendIfSettings>{};
+
+  /// Auto-Blend (+88) per-layer stash, same pattern.
+  final Map<String, AutoBlendSettings> _autoBlendStash =
+      <String, AutoBlendSettings>{};
 
   /// Double Exposure (Phase 6c): the layer the guided flow is
   /// blending in.
@@ -30702,6 +30708,9 @@ class _EditorScreenState extends State<EditorScreen> {
             flipH: layer.flipH,
             flipV: layer.flipV,
             blendIf: layer.blendIf?.toNativeMap(),
+            autoBlend: (layer.autoBlend?.isActive ?? false)
+                ? layer.autoBlend!.toNativeMap()
+                : null,
           ));
           specDocIndex.add(di);
         case 'solid':
@@ -30871,6 +30880,7 @@ class _EditorScreenState extends State<EditorScreen> {
       recolour: spec.recolour,
       vanish: spec.vanish,
       blendIf: spec.blendIf,
+      autoBlend: spec.autoBlend,
     );
   }
 
@@ -31389,6 +31399,7 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<String?> _rasterizeMaskPng(PhotoLayer layer, int w, int h) async {
     final String sig = '${layer.id}|mask|'
         '${layer.maskStrokes.map((PhotoMaskStroke s) => '${s.erase}:${s.size}:${s.softness}:${s.opacity}:${s.points.length}:${s.points.isEmpty ? 0 : s.points.last}').join(';')}'
+        '|shift${layer.maskShiftFrac}|feather${layer.maskFeatherFrac}'
         '|${w}x$h';
     final Directory tmp = await getTemporaryDirectory();
     final String path =
@@ -31434,11 +31445,56 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     canvas.restore();
     final ui.Picture picture = recorder.endRecording();
-    final ui.Image image = await picture.toImage(w, h);
+    ui.Image image = await picture.toImage(w, h);
+    picture.dispose();
+    // Selection modify (+88): contract/expand/feather the
+    // painted selection by signed distance (blend_math.dart)
+    // before it is baked — the Show-mask overlay, preview
+    // and export all read this same raster, so they agree.
+    // Amounts are fractions of the short side, so the same
+    // selection edit looks identical at every render size.
+    if (layer.maskShiftFrac != 0.0 ||
+        layer.maskFeatherFrac != 0.0) {
+      final ByteData? raw =
+          await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (raw != null) {
+        final Uint8List bytes = raw.buffer.asUint8List();
+        final List<double> alpha = List<double>.generate(
+          w * h,
+          (int i) => bytes[i * 4 + 3] / 255.0,
+        );
+        final double shortSide = math.min(w, h).toDouble();
+        final List<double> modified = blendModifyMask(
+          alpha,
+          w,
+          h,
+          shiftPx: layer.maskShiftFrac * shortSide,
+          featherPx: layer.maskFeatherFrac * shortSide,
+        );
+        for (int i = 0; i < w * h; i++) {
+          bytes[i * 4] = 255;
+          bytes[i * 4 + 1] = 255;
+          bytes[i * 4 + 2] = 255;
+          bytes[i * 4 + 3] =
+              (modified[i] * 255.0).round().clamp(0, 255);
+        }
+        final Completer<ui.Image> completer =
+            Completer<ui.Image>();
+        ui.decodeImageFromPixels(
+          bytes,
+          w,
+          h,
+          ui.PixelFormat.rgba8888,
+          completer.complete,
+        );
+        final ui.Image modifiedImage = await completer.future;
+        image.dispose();
+        image = modifiedImage;
+      }
+    }
     final ByteData? data =
         await image.toByteData(format: ui.ImageByteFormat.png);
     image.dispose();
-    picture.dispose();
     if (data == null) return null;
     await File(path).writeAsBytes(data.buffer.asUint8List(), flush: true);
     return path;
@@ -32770,6 +32826,73 @@ class _EditorScreenState extends State<EditorScreen> {
           },
         ),
         const SizedBox(height: 6),
+        const Text(
+          'Selection modify',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        const Text(
+          'Contract shrinks the painted selection inward, '
+          'Expand grows it, Feather softens its edge — by '
+          'pixels per 1000px of photo width, so it looks the '
+          'same at export. The lips trick: contract by 6.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        if (!layer.hasMask)
+          const Text(
+            'Paint a selection first — then contract, expand '
+            'and feather appear here.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+        if (layer.hasMask) ...<Widget>[
+        _photoSliderRow(
+          'Contract / expand',
+          layer.maskShiftFrac * 1000,
+          -30,
+          30,
+          layer.maskShiftFrac == 0.0
+              ? '0px'
+              : '${layer.maskShiftFrac < 0 ? 'contract ' : 'expand '}'
+                  '${(layer.maskShiftFrac.abs() * 1000).round()}px',
+          (double v) {
+            setState(() {
+              _setPhotoLayer(layer.copyWith(
+                maskShiftFrac: v.round() / 1000,
+              ));
+            });
+            _schedulePhotoPreview();
+            if (_showMask) _refreshMaskOverlay();
+          },
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        _photoSliderRow(
+          'Selection feather',
+          layer.maskFeatherFrac * 1000,
+          0,
+          30,
+          '${(layer.maskFeatherFrac * 1000).round()}px',
+          (double v) {
+            setState(() {
+              _setPhotoLayer(layer.copyWith(
+                maskFeatherFrac: v.round() / 1000,
+              ));
+            });
+            _schedulePhotoPreview();
+            if (_showMask) _refreshMaskOverlay();
+          },
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        ],
+        const SizedBox(height: 6),
         Row(
           children: <Widget>[
             Expanded(
@@ -32799,6 +32922,8 @@ class _EditorScreenState extends State<EditorScreen> {
                           _setPhotoLayer(layer.copyWith(
                             maskStrokes: const <PhotoMaskStroke>[],
                             maskInverted: false,
+                            maskShiftFrac: 0.0,
+                            maskFeatherFrac: 0.0,
                           ));
                         });
                         _commitPhotoDoc();
@@ -33004,6 +33129,31 @@ class _EditorScreenState extends State<EditorScreen> {
             onTap: selected == null
                 ? null
                 : () => _togglePhotoPanel('adjust'),
+          ),
+          _DockTile(
+            icon: Icons.auto_fix_high,
+            label: 'Auto Blend',
+            selected: _photoPanel == 'adjust' &&
+                selected?.autoBlend != null,
+            onTap: selected?.type == 'image'
+                ? () {
+                    // Open the Adjust panel with Auto-Blend
+                    // switched on for this layer (the face /
+                    // lips paste flow); sliders live there.
+                    if (selected!.autoBlend == null) {
+                      setState(() {
+                        _setPhotoLayer(selected.copyWith(
+                          autoBlend: _autoBlendStash[selected.id] ??
+                              const AutoBlendSettings(),
+                        ));
+                      });
+                      _commitPhotoDoc();
+                    }
+                    if (_photoPanel != 'adjust') {
+                      _togglePhotoPanel('adjust');
+                    }
+                  }
+                : null,
           ),
         ];
       case 2:
@@ -33331,6 +33481,9 @@ class _EditorScreenState extends State<EditorScreen> {
       recolour: layer.recolour,
       vanish: layer.vanish,
       blendIf: layer.blendIf,
+      autoBlend: layer.autoBlend,
+      maskShiftFrac: layer.maskShiftFrac,
+      maskFeatherFrac: layer.maskFeatherFrac,
     );
   }
 
@@ -33403,6 +33556,9 @@ class _EditorScreenState extends State<EditorScreen> {
       recolour: base.recolour,
       vanish: base.vanish,
       blendIf: base.blendIf,
+      autoBlend: base.autoBlend,
+      maskShiftFrac: base.maskShiftFrac,
+      maskFeatherFrac: base.maskFeatherFrac,
     );
   }
 
@@ -34282,6 +34438,9 @@ class _EditorScreenState extends State<EditorScreen> {
       recolour: layer.recolour,
       vanish: layer.vanish,
       blendIf: layer.blendIf,
+      autoBlend: layer.autoBlend,
+      maskShiftFrac: layer.maskShiftFrac,
+      maskFeatherFrac: layer.maskFeatherFrac,
         );
         final int index = _photoLayerIndex(layer.id);
         setState(() {
@@ -34475,6 +34634,7 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
           ..._blendIfControls(layer),
+          if (layer.type == 'image') ..._autoBlendControls(layer),
           if (layer.type == 'text' ||
               layer.type == 'shape' ||
               layer.type == 'path')
@@ -34967,6 +35127,128 @@ class _EditorScreenState extends State<EditorScreen> {
               },
               icon: const Icon(Icons.restart_alt, size: 16),
               label: const Text('Reset Blend If'),
+            ),
+          ),
+        ],
+      ),
+    ]);
+    return out;
+  }
+
+  /// Auto-Blend (+88) controls for an image layer: the
+  /// pasted face/lips layer's seam + tone harmonisation
+  /// against the stack below. Non-destructive parameters on
+  /// the layer (the Perspective/Recolour pattern): toggling
+  /// off stashes the exact settings, the sliders preview
+  /// live through the native per-pixel pass, and releasing a
+  /// slider commits one undo step. Strength 0 / off renders
+  /// the plain composite bit-exactly.
+  List<Widget> _autoBlendControls(PhotoLayer layer) {
+    final AutoBlendSettings? autoBlend = layer.autoBlend;
+
+    void apply(AutoBlendSettings? next, {bool commit = true}) {
+      setState(() {
+        _setPhotoLayer(
+          next == null
+              ? layer.copyWith(clearAutoBlend: true)
+              : layer.copyWith(autoBlend: next),
+        );
+      });
+      if (commit) {
+        _commitPhotoDoc();
+      } else {
+        _schedulePhotoPreview();
+      }
+    }
+
+    final List<Widget> out = <Widget>[
+      const SizedBox(height: 10),
+      Row(
+        children: <Widget>[
+          const Expanded(
+            child: Text(
+              'Auto Blend',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ),
+          Switch(
+            value: autoBlend != null,
+            onChanged: (bool v) {
+              if (v) {
+                apply(_autoBlendStash[layer.id] ??
+                    const AutoBlendSettings());
+              } else {
+                if (autoBlend != null) {
+                  _autoBlendStash[layer.id] = autoBlend;
+                }
+                apply(null);
+              }
+            },
+          ),
+        ],
+      ),
+      const Text(
+        'For a pasted face or lips: hides the seam where this '
+        'layer meets the photo below and matches its tone to '
+        'the skin around the edge. Paint a mask first so only '
+        'the pasted part shows.',
+        style: TextStyle(
+          fontSize: 12,
+          color: VydraColors.textTertiary,
+        ),
+      ),
+    ];
+    if (autoBlend == null) return out;
+    final AutoBlendSettings a = autoBlend;
+
+    Widget aSlider(
+      String label,
+      double value,
+      AutoBlendSettings Function(AutoBlendSettings a, double v) set,
+    ) {
+      return _photoSliderRow(
+        label,
+        value * 100,
+        0,
+        100,
+        '${(value * 100).round()}%',
+        (double v) => apply(set(a, v / 100), commit: false),
+        onChangeEnd: (_) => _commitPhotoDoc(),
+      );
+    }
+
+    out.addAll(<Widget>[
+      aSlider(
+        'Strength',
+        a.strength,
+        (AutoBlendSettings a, double v) => a.copyWith(strength: v),
+      ),
+      aSlider(
+        'Seam feather',
+        a.feather,
+        (AutoBlendSettings a, double v) => a.copyWith(feather: v),
+      ),
+      aSlider(
+        'Tone match',
+        a.toneMatch,
+        (AutoBlendSettings a, double v) =>
+            a.copyWith(toneMatch: v),
+      ),
+      const SizedBox(height: 6),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: GlassButton.icon(
+              onPressed: () {
+                _autoBlendStash.remove(layer.id);
+                apply(const AutoBlendSettings());
+              },
+              icon: const Icon(Icons.restart_alt, size: 16),
+              label: const Text('Reset Auto Blend'),
             ),
           ),
         ],

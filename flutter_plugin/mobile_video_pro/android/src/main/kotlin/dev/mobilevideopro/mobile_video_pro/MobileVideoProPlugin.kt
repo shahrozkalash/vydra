@@ -5328,18 +5328,402 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val x1 = min(w - 1, kotlin.math.ceil(maxX).toInt())
         val y1 = min(h - 1, kotlin.math.ceil(maxY).toInt())
         if (x1 < x0 || y1 < y0) return
-        compositeRect(
-            acc, w, h, src, srcW, srcH,
-            x0, y0, x1, y1,
-            identity = false,
-            centerX = centerX, centerY = centerY,
-            cos = cos, sin = sin,
-            drawW = drawW, drawH = drawH,
-            flipH = flipH, flipV = flipV,
-            opacity = opacity, blend = blend,
-            mask = mask, maskInverted = maskInverted,
-            blendIf = blendIf
+        val autoBlend = parseAutoBlend(layer)
+        if (autoBlend != null) {
+            applyAutoBlendLayer(
+                acc, w, h, src, srcW, srcH,
+                x0, y0, x1, y1,
+                centerX, centerY, cos, sin, drawW, drawH,
+                flipH, flipV, opacity, blend,
+                mask, maskInverted, blendIf, autoBlend
+            )
+        } else {
+            compositeRect(
+                acc, w, h, src, srcW, srcH,
+                x0, y0, x1, y1,
+                identity = false,
+                centerX = centerX, centerY = centerY,
+                cos = cos, sin = sin,
+                drawW = drawW, drawH = drawH,
+                flipH = flipH, flipV = flipV,
+                opacity = opacity, blend = blend,
+                mask = mask, maskInverted = maskInverted,
+                blendIf = blendIf
+            )
+        }
+    }
+
+    /** Parses a layer's Auto-Blend map (+88) into
+     *  [strength, feather, toneMatch], or null when absent or
+     *  strength 0 — null keeps untouched layers on the plain
+     *  compositeRect path, bit-exact. */
+    private fun parseAutoBlend(
+        layer: Map<String, Any?>
+    ): DoubleArray? {
+        @Suppress("UNCHECKED_CAST")
+        val map = layer["autoBlend"] as? Map<String, Any?>
+            ?: return null
+        fun d(key: String, fallback: Double): Double =
+            ((map[key] as? Number)?.toDouble() ?: fallback)
+                .coerceIn(0.0, 1.0)
+        val values = doubleArrayOf(
+            d("strength", 1.0),
+            d("feather", 0.35),
+            d("toneMatch", 1.0)
         )
+        return if (values[0] <= 0.0) null else values
+    }
+
+    /** Chamfer distance (px) to the nearest false pixel of
+     *  [binary] (0 on false pixels) — tools/blend_tools.py's
+     *  _chamfer_dt, same 1/sqrt(2) two-pass neighbour order. */
+    private fun blendChamferDt(
+        binary: BooleanArray,
+        w: Int,
+        h: Int
+    ): FloatArray {
+        val inf = 1e9f
+        val diag = kotlin.math.sqrt(2.0).toFloat()
+        val d = FloatArray(w * h) { i -> if (binary[i]) inf else 0f }
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var best = d[row + x]
+                if (y > 0) {
+                    val up = row - w + x
+                    best = min(best, d[up] + 1f)
+                    if (x > 0) best = min(best, d[up - 1] + diag)
+                    if (x < w - 1) best = min(best, d[up + 1] + diag)
+                }
+                if (x > 0) best = min(best, d[row + x - 1] + 1f)
+                d[row + x] = best
+            }
+        }
+        for (y in h - 1 downTo 0) {
+            val row = y * w
+            for (x in w - 1 downTo 0) {
+                var best = d[row + x]
+                if (y < h - 1) {
+                    val down = row + w + x
+                    best = min(best, d[down] + 1f)
+                    if (x > 0) best = min(best, d[down - 1] + diag)
+                    if (x < w - 1) {
+                        best = min(best, d[down + 1] + diag)
+                    }
+                }
+                if (x < w - 1) best = min(best, d[row + x + 1] + 1f)
+                d[row + x] = best
+            }
+        }
+        return d
+    }
+
+    /** Signed distance (px) to the coverage boundary:
+     *  positive inside, negative outside, boundary pixel
+     *  centres at +/-0.5. The shape is coverage > peak/2 (a
+     *  selection painted at reduced strength still has a
+     *  shape); the rect edge counts as outside.
+     *  blend_math.dart / blend_tools.py twin. */
+    private fun blendSignedDistance(
+        coverage: FloatArray,
+        w: Int,
+        h: Int,
+        peak: Double
+    ): FloatArray {
+        val threshold = 0.5 * peak
+        val pw = w + 2
+        val ph = h + 2
+        val shape = BooleanArray(pw * ph)
+        val inverse = BooleanArray(pw * ph) { true }
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val inside = coverage[y * w + x] > threshold
+                shape[(y + 1) * pw + x + 1] = inside
+                inverse[(y + 1) * pw + x + 1] = !inside
+            }
+        }
+        val insideD = blendChamferDt(shape, pw, ph)
+        val outsideD = blendChamferDt(inverse, pw, ph)
+        val out = FloatArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val pi = (y + 1) * pw + x + 1
+                out[y * w + x] = if (shape[pi]) {
+                    insideD[pi] - 0.5f
+                } else {
+                    -(outsideD[pi] - 0.5f)
+                }
+            }
+        }
+        return out
+    }
+
+    /** Separable Gaussian blur of a double plane, replicate
+     *  borders — blend_tools.py's gaussian_blur. */
+    private fun blendGaussianBlur(
+        src: DoubleArray,
+        w: Int,
+        h: Int,
+        sigma: Double
+    ): DoubleArray {
+        if (sigma <= 0.0) return src.copyOf()
+        val radius = max(1, kotlin.math.ceil(3.0 * sigma).toInt())
+        val kernel = DoubleArray(2 * radius + 1)
+        var kSum = 0.0
+        for (i in -radius..radius) {
+            val v = kotlin.math.exp(
+                -(i * i).toDouble() / (2.0 * sigma * sigma)
+            )
+            kernel[i + radius] = v
+            kSum += v
+        }
+        for (i in kernel.indices) kernel[i] /= kSum
+        val tmp = DoubleArray(w * h)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var acc = 0.0
+                for (k in -radius..radius) {
+                    val sx = (x + k).coerceIn(0, w - 1)
+                    acc += kernel[k + radius] * src[row + sx]
+                }
+                tmp[row + x] = acc
+            }
+        }
+        val out = DoubleArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var acc = 0.0
+                for (k in -radius..radius) {
+                    val sy = (y + k).coerceIn(0, h - 1)
+                    acc += kernel[k + radius] * tmp[sy * w + x]
+                }
+                out[y * w + x] = acc
+            }
+        }
+        return out
+    }
+
+    /** Auto-Blend (+88) for an image layer: Photoshop's
+     *  Auto-Blend Layers for a pasted face/lips layer.
+     *  (a) Seam: the layer's coverage (source alpha x mask
+     *  reveal) is feathered by its signed distance field —
+     *  a smoothstep ramp across +/- featherPx following the
+     *  mask shape, not a fixed blur. (b) Tone: in a ring
+     *  around the boundary the accumulated stack below and
+     *  the source are both known, so their difference there
+     *  is the tone error; that difference is spread over the
+     *  region by normalized convolution (Gaussian-weighted
+     *  average of the ring samples, multi-scale downsample
+     *  by round(sigma/6)) and added to the source, gated by
+     *  the same feather ramp. At the boundary the corrected
+     *  source meets the base; inside, the correction is
+     *  smooth so the source's detail survives. The measured
+     *  equivalent of gradient-domain blending that ports
+     *  identically — tools/blend_tools.py auto_blend,
+     *  method "boundary". Runs over the layer's rect
+     *  expanded past the feather/ring, in this same
+     *  per-pixel pass, so preview and export agree. Opacity,
+     *  blend mode and Blend If keep their usual meaning
+     *  (Blend If's This Layer reads the corrected colour).
+     *  Outside the feather band nothing is written. */
+    private fun applyAutoBlendLayer(
+        acc: IntArray,
+        w: Int,
+        h: Int,
+        src: IntArray,
+        srcW: Int,
+        srcH: Int,
+        rectX0: Int,
+        rectY0: Int,
+        rectX1: Int,
+        rectY1: Int,
+        centerX: Double,
+        centerY: Double,
+        cos: Double,
+        sin: Double,
+        drawW: Double,
+        drawH: Double,
+        flipH: Boolean,
+        flipV: Boolean,
+        opacity: Double,
+        blend: String,
+        mask: FloatArray?,
+        maskInverted: Boolean,
+        blendIf: DoubleArray?,
+        autoBlend: DoubleArray
+    ) {
+        val strength = autoBlend[0]
+        val toneMatch = autoBlend[2]
+        val shortSide = min(w, h).toDouble()
+        val featherPx = autoBlend[1] * 0.03 * shortSide
+        val ring = (0.02 * shortSide).coerceIn(4.0, 24.0)
+        val sigma = (0.06 * shortSide).coerceIn(8.0, 80.0)
+        val expand = kotlin.math.ceil(
+            max(featherPx, 2.0 * ring)
+        ).toInt() + 1
+        val x0 = max(0, rectX0 - expand)
+        val x1 = min(w - 1, rectX1 + expand)
+        val y0 = max(0, rectY0 - expand)
+        val y1 = min(h - 1, rectY1 + expand)
+        if (x1 < x0 || y1 < y0) return
+        val rw = x1 - x0 + 1
+        val rh = y1 - y0 + 1
+
+        // Sample the source at a canvas pixel: packed ARGB
+        // with the colour clamped to the source edge (so the
+        // feather can expand past the rect with edge colour)
+        // and alpha 0 outside the source rect.
+        fun sample(x: Int, y: Int): Int {
+            val dx = x + 0.5 - centerX
+            val dy = y + 0.5 - centerY
+            val lx = dx * cos + dy * sin
+            val ly = -dx * sin + dy * cos
+            var u = lx / drawW + 0.5
+            var v = ly / drawH + 0.5
+            if (flipH) u = 1.0 - u
+            if (flipV) v = 1.0 - v
+            val px = bilinear(
+                src, srcW, srcH,
+                u.coerceIn(0.0, 1.0) * srcW - 0.5,
+                v.coerceIn(0.0, 1.0) * srcH - 0.5
+            )
+            return if (u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0) {
+                px and 0x00FFFFFF
+            } else {
+                px
+            }
+        }
+
+        fun reveal(x: Int, y: Int): Double {
+            if (mask == null) return 1.0
+            val a = mask[y * w + x].toDouble()
+            return if (maskInverted) 1.0 - a else a
+        }
+
+        val coverage = FloatArray(rw * rh)
+        var peak = 0.0
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                val cov = (((sample(x, y) ushr 24) and 0xFF) / 255.0) *
+                    reveal(x, y)
+                coverage[(y - y0) * rw + (x - x0)] = cov.toFloat()
+                if (cov > peak) peak = cov
+            }
+        }
+        if (peak <= 0.0) return
+        val dist = blendSignedDistance(coverage, rw, rh, peak)
+
+        // Boundary tone field by normalized convolution at
+        // reduced scale: accumulate ring-weighted (base -
+        // source) and weights into factor-sized blocks, blur
+        // both, divide. Ring samples are weighted by the
+        // backdrop alpha too, so a transparent backdrop
+        // contributes no tone opinion.
+        val factor = max(1, kotlin.math.round(sigma / 6.0).toInt())
+        val sw = (rw + factor - 1) / factor
+        val sh = (rh + factor - 1) / factor
+        val smallV = Array(3) { DoubleArray(sw * sh) }
+        val smallW = DoubleArray(sw * sh)
+        val smallCount = DoubleArray(sw * sh)
+        if (toneMatch > 0.0) {
+            for (y in y0..y1) {
+                for (x in x0..x1) {
+                    val ri = (y - y0) * rw + (x - x0)
+                    val si = ((y - y0) / factor) * sw + ((x - x0) / factor)
+                    smallCount[si] += 1.0
+                    val d = dist[ri].toDouble()
+                    val dstPx = acc[y * w + x]
+                    val dstA = ((dstPx ushr 24) and 0xFF) / 255.0
+                    val weight = kotlin.math.exp(
+                        -(d / ring) * (d / ring)
+                    ) * dstA
+                    if (weight <= 1e-9) continue
+                    val srcPx = sample(x, y)
+                    smallW[si] += weight
+                    for (c in 0..2) {
+                        val shift = 16 - 8 * c
+                        val diff = ((dstPx shr shift) and 0xFF) -
+                            ((srcPx shr shift) and 0xFF)
+                        smallV[c][si] += weight * diff
+                    }
+                }
+            }
+            for (i in 0 until sw * sh) {
+                val count = max(smallCount[i], 1.0)
+                smallW[i] /= count
+                for (c in 0..2) smallV[c][i] /= count
+            }
+        }
+        val smallSigma = sigma / factor
+        val blurredW = blendGaussianBlur(smallW, sw, sh, smallSigma)
+        val field = Array(3) { c ->
+            val blurred = blendGaussianBlur(
+                smallV[c], sw, sh, smallSigma
+            )
+            DoubleArray(sw * sh) { i ->
+                blurred[i] / max(blurredW[i], 1e-9)
+            }
+        }
+
+        fun fieldAt(c: Int, x: Int, y: Int): Double {
+            val fx = (x - x0 + 0.5) / factor - 0.5
+            val fy = (y - y0 + 0.5) / factor - 0.5
+            val ix = kotlin.math.floor(fx).toInt()
+            val iy = kotlin.math.floor(fy).toInt()
+            val tx = fx - ix
+            val ty = fy - iy
+            fun at(xx: Int, yy: Int): Double = field[c][
+                yy.coerceIn(0, sh - 1) * sw + xx.coerceIn(0, sw - 1)
+            ]
+            val top = at(ix, iy) * (1.0 - tx) + at(ix + 1, iy) * tx
+            val bottom = at(ix, iy + 1) * (1.0 - tx) +
+                at(ix + 1, iy + 1) * tx
+            return top * (1.0 - ty) + bottom * ty
+        }
+
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                val ri = (y - y0) * rw + (x - x0)
+                val cov = coverage[ri].toDouble()
+                val d = dist[ri].toDouble()
+                val gate = if (featherPx > 0.0) {
+                    qualifierSmoothstep(
+                        (d + featherPx) / (2.0 * featherPx)
+                    )
+                } else if (d > 0.0) {
+                    1.0
+                } else {
+                    0.0
+                }
+                val shape = if (cov > 0.5 * peak) 1.0 else 0.0
+                val covFinal = (cov + strength * peak * (gate - shape))
+                    .coerceIn(0.0, peak)
+                var alpha = covFinal * opacity
+                if (alpha <= 0.0) continue
+                val srcPx = sample(x, y)
+                val corr = IntArray(3)
+                for (c in 0..2) {
+                    val shift = 16 - 8 * c
+                    val base = ((srcPx shr shift) and 0xFF).toDouble()
+                    val fixed = base + strength * toneMatch * gate *
+                        fieldAt(c, x, y)
+                    corr[c] = kotlin.math.round(fixed)
+                        .toInt().coerceIn(0, 255)
+                }
+                val corrected = (0xFF shl 24) or
+                    (corr[0] shl 16) or (corr[1] shl 8) or corr[2]
+                if (blendIf != null) {
+                    alpha *= blendIfWeight(
+                        blendIf, lumaOf(corrected), lumaOf(acc[y * w + x])
+                    )
+                    if (alpha <= 0.0) continue
+                }
+                acc[y * w + x] = blendOver(
+                    acc[y * w + x], corrected, alpha, blend
+                )
+            }
+        }
     }
 
     private fun loadMask(
