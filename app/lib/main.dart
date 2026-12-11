@@ -22,8 +22,11 @@ import 'premium_screen.dart';
 import 'serif_font.dart';
 import 'grade_lut.dart';
 import 'blend_math.dart';
+import 'caption_math.dart';
+import 'quality_math.dart';
 import 'photo_layers.dart';
 import 'vanish_math.dart';
+import 'warp_math.dart';
 import 'project.dart';
 import 'plan_engine.dart';
 import 'jobs.dart';
@@ -526,6 +529,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
       EditorTool('Speed', Icons.speed),
       EditorTool('Transition', Icons.swap_horiz),
       EditorTool('Text Editor', Icons.text_fields),
+      EditorTool('Captions', Icons.closed_caption_outlined),
       EditorTool('Freeze Frame', Icons.photo_camera_outlined),
     ],
   ),
@@ -3544,6 +3548,21 @@ class _EditorScreenState extends State<EditorScreen> {
   /// dock (add / edit controls for the text overlays).
   bool _textOpen = false;
 
+  /// Whether the Captions panel is expanded (Manual Captions):
+  /// the cue list over the caption-flagged texts. Mutually
+  /// exclusive with [_textOpen] — one panel at a time.
+  bool _captionsOpen = false;
+
+  /// The Captions panel's working style/position: what a new
+  /// or imported cue wears, and what Apply-to-all stamps.
+  /// Tapping a chip also restyles the selected cue.
+  String _captionStyleId = 'classic';
+  String _captionPosition = 'bottom';
+
+  /// Monotonic suffix so a bulk import's cues never share an
+  /// id even inside one microsecond.
+  int _captionIdSeq = 0;
+
   /// The project's text overlays, mirrored from the project on
   /// load and persisted back on every change. Windows are on the
   /// EDIT clock; the stage draws the ones containing the
@@ -4043,6 +4062,14 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _exporting = false;
   double? _exportProgress;
   String? _exportedPath;
+
+  /// Quality Inspector (+96): the Export card's check list,
+  /// its busy flag while frames sample, and the sampling
+  /// note (how many frames, at what spacing — or why none).
+  bool _qualityOpen = false;
+  bool _qualityBusy = false;
+  List<QcCheck>? _qualityChecks;
+  String? _qualityNote;
 
   /// GIF Export (+95): conversion state for the GIF card.
   bool _gifBusy = false;
@@ -7060,6 +7087,43 @@ class _EditorScreenState extends State<EditorScreen> {
     return file.path;
   }
 
+  /// Decodes the bundled Enhancer model (MobileEnhanceNet,
+  /// +96; shipped as the base64 text asset
+  /// custom_quality_enhancer.onnx.b64.part1-4) into the cache
+  /// (once) and returns its path — the native enhancer
+  /// pass loads the model from a file. Mirrors
+  /// _finderModelPath, exact byte-length check included;
+  /// callers catch and treat a failure as "no enhancer"
+  /// rather than failing the whole composite.
+  Future<String> _enhancerModelPath() async {
+    final Directory dir = await getApplicationCacheDirectory();
+    final Directory modelsDir = Directory('${dir.path}/models');
+    final File file =
+        File('${modelsDir.path}/custom_quality_enhancer.onnx');
+    if (await file.exists() && await file.length() == 3943901) {
+      return file.path;
+    }
+    // The base64 asset ships in four parts (the push route
+    // rejects a single 5.3 MB text file); reassemble in order.
+    final StringBuffer encodedBuf = StringBuffer();
+    for (int part = 1; part <= 4; part++) {
+      encodedBuf.write(await rootBundle.loadString(
+          'assets/models/custom_quality_enhancer.onnx.b64.part$part'));
+    }
+    final String encoded = encodedBuf.toString();
+    final List<int> bytes =
+        base64Decode(encoded.replaceAll(RegExp(r'\s'), ''));
+    if (bytes.length != 3943901) {
+      throw StateError(
+        'Enhancer model decode failed: expected 3943901 bytes, '
+        'got ${bytes.length}',
+      );
+    }
+    await modelsDir.create(recursive: true);
+    await file.writeAsBytes(bytes);
+    return file.path;
+  }
+
   /// Refreshes the Chroma panel's keyed still for the current
   /// target at the playhead (Android only — the still pipeline
   /// is native; on iOS the panel says the preview is Android
@@ -8347,6 +8411,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _trimOpen = false;
       _speedOpen = false;
       _textOpen = false;
+      _captionsOpen = false;
       _transitionOpen = false;
       _gradeOpen = false;
       _colorPanel = null;
@@ -8981,6 +9046,10 @@ class _EditorScreenState extends State<EditorScreen> {
                 bold: item.bold,
                 glowColorArgb: item.glowColorArgb,
                 glowStrength: item.glowStrength,
+                // Manual Captions: the pill bakes into the
+                // text bitmap, as in the preview.
+                captionBgArgb:
+                    item.isCaption ? item.captionBgArgb : null,
               ),
             );
           }
@@ -9750,6 +9819,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _speedOpen = false;
     _transitionOpen = false;
     _textOpen = false;
+    _captionsOpen = false;
     _gradeOpen = false;
     _colorPanel = null;
     _fxPanel = null;
@@ -10867,6 +10937,12 @@ class _EditorScreenState extends State<EditorScreen> {
             icon: Icons.add,
             label: 'Add Text',
             onTap: _canTrim ? _addText : null,
+          ),
+          _DockTile(
+            icon: Icons.closed_caption_outlined,
+            label: 'Captions',
+            selected: _captionsOpen,
+            onTap: _toggleCaptionsPanel,
           ),
           _DockTile(
             icon: Icons.photo_camera_outlined,
@@ -12478,6 +12554,10 @@ class _EditorScreenState extends State<EditorScreen> {
         glowStrength: text.glowStrength,
         nullId: text.nullId,
         depth: text.depth,
+        isCaption: text.isCaption,
+        captionStyle: text.captionStyle,
+        captionPosition: text.captionPosition,
+        captionBgArgb: text.captionBgArgb,
       );
       setState(() {
         _texts = <TextItem>[..._texts, copy];
@@ -13013,6 +13093,7 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.filter_alt_outlined, label: 'Qualifier', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.contrast, label: 'Blend If', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.show_chart, label: 'Curves', selected: false, onTap: _openPhotoAdjustmentTools),
+          (icon: Icons.auto_awesome, label: 'Enhancer', selected: _photoPanel == 'enhancer', onTap: _photoOpenEnhancer),
         ];
       case 2:
         return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
@@ -13020,6 +13101,7 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.crop_free, label: 'Selection Modify', selected: false, onTap: selected == null ? null : () => _togglePhotoPanel('mask')),
           (icon: Icons.architecture_outlined, label: 'Perspective', selected: _photoPanel == 'vanish', onTap: _photoOpenVanish),
           (icon: Icons.waves, label: 'Liquify', selected: _photoPanel == 'liquify', onTap: _photoOpenLiquify),
+          (icon: Icons.grid_on, label: 'Warp', selected: _photoPanel == 'warp', onTap: _photoOpenWarp),
           (icon: Icons.auto_fix_off_outlined, label: 'Background Eraser', selected: _photoPanel == 'bgerase', onTap: _photoOpenBgErase),
         ];
       case 3:
@@ -13195,8 +13277,10 @@ class _EditorScreenState extends State<EditorScreen> {
               'sliders.'),
           const SizedBox(height: 8),
           note('Perspective grows a building facade taller; '
-              'Liquify pushes pixels with a brush — both are '
-              'non-destructive layers you can re-edit.'),
+              'Liquify pushes pixels with a brush; Warp drags '
+              'a grid of points (or puppet pins inside a '
+              'painted mask) — all non-destructive layers you '
+              'can re-edit.'),
         ];
       case 3:
         return <Widget>[
@@ -13375,7 +13459,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_photoMode &&
         const <String>{
           'layers', 'adjust', 'mask', 'text', 'canvas', 'double', 'pen',
-          'vanish', 'liquify', 'bgerase',
+          'vanish', 'liquify', 'warp', 'bgerase', 'enhancer',
         }.contains(_photoPanel)) {
       return (id: 'photo-$_photoPanel', panel: _buildPhotoPanel());
     }
@@ -13384,6 +13468,9 @@ class _EditorScreenState extends State<EditorScreen> {
       if (_speedOpen) return (id: 'speed', panel: _buildSpeedCard());
       if (_transitionOpen) {
         return (id: 'transition', panel: _buildTransitionCard());
+      }
+      if (_captionsOpen) {
+        return (id: 'captions', panel: _buildCaptionsCard());
       }
       if (_textOpen) return (id: 'text', panel: _buildTextCard());
     }
@@ -13418,7 +13505,11 @@ class _EditorScreenState extends State<EditorScreen> {
   bool get _panelOpenCheap {
     if (_photoMode) return _photoPanel != null;
     if (_tab == 0 && _canTrim) {
-      return _trimOpen || _speedOpen || _textOpen || _transitionOpen;
+      return _trimOpen ||
+          _speedOpen ||
+          _textOpen ||
+          _captionsOpen ||
+          _transitionOpen;
     }
     if (_tab == 1) return _colorPanel != null || _gradeOpen;
     if (_tab == 2) return _fxPanel != null;
@@ -13784,6 +13875,8 @@ class _EditorScreenState extends State<EditorScreen> {
         const SizedBox(height: 12),
         _buildExportCard(),
         const SizedBox(height: 12),
+        _buildQualityInspectorCard(),
+        const SizedBox(height: 12),
         _buildGifExportCard(),
         const SizedBox(height: 12),
         _buildBackgroundExportCard(),
@@ -13944,6 +14037,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _speedOpen ||
       _transitionOpen ||
       _textOpen ||
+      _captionsOpen ||
       _gradeOpen ||
       _colorPanel != null ||
       _fxPanel != null ||
@@ -13971,6 +14065,7 @@ class _EditorScreenState extends State<EditorScreen> {
           _speedOpen = false;
           _transitionOpen = false;
           _textOpen = false;
+          _captionsOpen = false;
         } else if (index == 1) {
           _gradeOpen = false;
           _colorPanel = null;
@@ -14056,6 +14151,7 @@ class _EditorScreenState extends State<EditorScreen> {
       if (_trimOpen) {
         _speedOpen = false;
         _textOpen = false;
+        _captionsOpen = false;
         _transitionOpen = false;
       }
     });
@@ -14279,6 +14375,24 @@ class _EditorScreenState extends State<EditorScreen> {
   String? _liquifySessionLayerId;
   LiquifySettings? _liquifySessionSnapshot;
   bool _liquifySessionFresh = false;
+
+  /// Warp (+96): session snapshot Cancel restores (the
+  /// Liquify pattern), the handle being dragged (grid point
+  /// index or puppet pin index), the selected handle the
+  /// overlay rings and Delete pin acts on, the grid move
+  /// mode ('point' | 'row' | 'column'), and the drag
+  /// baseline (points at grab time + grab offset) row /
+  /// column drags apply their delta to. Preview renders at
+  /// <=512px while a handle drags, full on release.
+  String? _warpSessionLayerId;
+  WarpSettings? _warpSessionSnapshot;
+  bool _warpSessionFresh = false;
+  int? _warpDragIndex;
+  int? _warpActiveIndex;
+  String _warpMoveMode = 'point';
+  List<double>? _warpDragBasePoints;
+  Offset _warpDragGrabOffset = Offset.zero;
+  bool _warpDragMoved = false;
   int _photoPreviewMaxEdge = 1024;
   final Map<String, BlendIfSettings> _blendIfStash =
       <String, BlendIfSettings>{};
@@ -14476,6 +14590,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _trimOpen = false;
         _speedOpen = false;
         _textOpen = false;
+        _captionsOpen = false;
         _transitionOpen = false;
       }
     });
@@ -14506,6 +14621,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _trimOpen = false;
         _speedOpen = false;
         _textOpen = false;
+        _captionsOpen = false;
         _transitionOpen = false;
       }
     });
@@ -16053,6 +16169,625 @@ class _EditorScreenState extends State<EditorScreen> {
         ],
       ],
     );
+  }
+
+  /// Quality Inspector (+96): the pre-export check card on
+  /// the Export stage, under the export card. Every row is
+  /// measured at run time from the live project — export
+  /// settings, timeline shape, audio mutes/volumes, texts —
+  /// plus picture statistics over frames sampled from the
+  /// clips' source files through the native extractFrames
+  /// stills (quality_math.dart, the quality_check.py twin).
+  /// Honest limits, stated on the card: samples are the
+  /// source picture before grade/overlays/texts composite,
+  /// at ~2/sec capped at 48, and source fps / the audio
+  /// waveform itself are not probed by the app, so those
+  /// rows report what IS known instead of guessing.
+  Widget _buildQualityInspectorCard() {
+    if (widget.project.isPhoto) {
+      return const SizedBox.shrink();
+    }
+    final List<QcCheck>? checks = _qualityChecks;
+    final int warnings = checks
+            ?.where((QcCheck c) => c.status == QcStatus.warn)
+            .length ??
+        0;
+    Widget row(QcCheck c) {
+      final (IconData icon, Color color) = switch (c.status) {
+        QcStatus.pass => (Icons.check_circle_outline, VydraColors.silver),
+        QcStatus.warn =>
+          (Icons.warning_amber_outlined, const Color(0xFFFFB84D)),
+        QcStatus.info => (Icons.info_outline, VydraColors.textTertiary),
+      };
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Icon(icon, size: 17, color: color),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    c.name,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    c.value,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: VydraColors.textSecondary,
+                    ),
+                  ),
+                  Text(
+                    c.advice,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: VydraColors.textTertiary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        gradient: VydraColors.glassSheen,
+        color: VydraColors.glassSurface,
+        borderRadius: BorderRadius.circular(VydraRadii.card),
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              setState(() => _qualityOpen = !_qualityOpen);
+              if (_qualityOpen &&
+                  _qualityChecks == null &&
+                  !_qualityBusy) {
+                _runQualityInspector();
+              }
+            },
+            child: Row(
+              children: <Widget>[
+                const Icon(Icons.fact_check_outlined,
+                    size: 16, color: VydraColors.silver),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Quality Inspector',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.1,
+                      color: VydraColors.textPrimary,
+                    ),
+                  ),
+                ),
+                if (checks != null)
+                  Text(
+                    '${checks.length} checks · $warnings '
+                    'warning${warnings == 1 ? '' : 's'}',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: warnings == 0
+                          ? VydraColors.silver
+                          : const Color(0xFFFFB84D),
+                    ),
+                  ),
+                const SizedBox(width: 4),
+                Icon(
+                  _qualityOpen
+                      ? Icons.expand_less
+                      : Icons.expand_more,
+                  size: 19,
+                  color: VydraColors.textTertiary,
+                ),
+              ],
+            ),
+          ),
+          if (_qualityOpen) ...<Widget>[
+            const SizedBox(height: 8),
+            const Text(
+              'Measured from this project right now: export '
+              'frame vs source, timeline, audio, captions, '
+              'and sampled source frames (before grade and '
+              'overlays). Nothing is estimated from thin air '
+              '— rows the app cannot measure say so.',
+              style: TextStyle(
+                  fontSize: 12, color: VydraColors.textSecondary),
+            ),
+            if (_qualityNote != null) ...<Widget>[
+              const SizedBox(height: 6),
+              Text(
+                _qualityNote!,
+                style: const TextStyle(
+                    fontSize: 11, color: VydraColors.textTertiary),
+              ),
+            ],
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed:
+                    _qualityBusy ? null : _runQualityInspector,
+                icon: _qualityBusy
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2),
+                      )
+                    : const Icon(Icons.fact_check_outlined,
+                        size: 16),
+                label: Text(_qualityBusy
+                    ? 'Inspecting…'
+                    : checks == null
+                        ? 'Run inspector'
+                        : 'Re-run inspector'),
+              ),
+            ),
+            if (checks != null)
+              for (final QcCheck c in checks) row(c),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Runs the Quality Inspector: metadata checks from the
+  /// live project, then frame sampling over the V1 clips.
+  Future<void> _runQualityInspector() async {
+    if (_qualityBusy || widget.project.isPhoto) return;
+    setState(() {
+      _qualityBusy = true;
+      _qualityOpen = true;
+    });
+    final List<QcCheck> checks = <QcCheck>[];
+    String? note;
+    try {
+      final int editMs = _editDurationMs;
+      final ({int width, int height})? preset =
+          _presetFrames[widget.project.exportPreset];
+      final EditClip? first = _clips.isEmpty ? null : _clips.first;
+      final Size? firstSize = first == null
+          ? null
+          : _sourceSizes[first.effectiveSourcePath] ??
+              _sourceSizes[first.sourcePath] ??
+              _controller?.value.size;
+      // Smallest probed source long side: the clip an
+      // upscale would hurt first.
+      int? minSourceLong;
+      int probedClips = 0;
+      for (final EditClip c in _clips) {
+        final Size? s = _sourceSizes[c.effectiveSourcePath] ??
+            _sourceSizes[c.sourcePath];
+        if (s == null || s.width <= 0 || s.height <= 0) continue;
+        probedClips++;
+        final int longSide =
+            math.max(s.width, s.height).round();
+        minSourceLong = minSourceLong == null
+            ? longSide
+            : math.min(minSourceLong, longSide);
+      }
+      final ({int width, int height, int bitrate, int fps})? frame =
+          qcExportFrame(
+        presetWidth: preset?.width,
+        presetHeight: preset?.height,
+        sourceWidth: firstSize?.width,
+        sourceHeight: firstSize?.height,
+      );
+
+      // --- Export vs source ---------------------------------
+      if (frame == null) {
+        checks.add(const QcCheck(
+          id: 'export_frame',
+          name: 'Export frame vs source',
+          status: QcStatus.info,
+          value: 'source size not probed yet',
+          advice: 'Play the clip once so the app measures its '
+              'frame, then re-run.',
+        ));
+      } else {
+        final int exportLong = math.max(frame.width, frame.height);
+        final bool upscale =
+            minSourceLong != null && exportLong > minSourceLong;
+        checks.add(QcCheck(
+          id: 'export_frame',
+          name: 'Export frame vs source',
+          status: upscale ? QcStatus.warn : QcStatus.pass,
+          value: 'export ${frame.width}×${frame.height}'
+              '${minSourceLong == null ? ' · source size not probed' : ' · smallest probed source long side ${minSourceLong}px ($probedClips of ${_clips.length} clips probed)'}',
+          advice: upscale
+              ? 'The export frame is larger than a source clip — '
+                  'that clip is upscaled and will look soft. A '
+                  'smaller preset keeps it honest.'
+              : 'No probed clip is upscaled by this frame.',
+        ));
+      }
+      checks.add(const QcCheck(
+        id: 'frame_rate',
+        name: 'Frame rate',
+        status: QcStatus.info,
+        value: 'export is fixed at 30 fps · source fps is not '
+            'probed by the app',
+        advice: 'If your source is 24/25/60 fps, the export '
+            'converts it to 30 — motion can judder on slow pans.',
+      ));
+      if (frame != null && editMs > 0) {
+        final double mb =
+            frame.bitrate * (editMs / 1000) / 8 / 1048576;
+        checks.add(QcCheck(
+          id: 'est_size',
+          name: 'Estimated file size',
+          status: mb > 250 ? QcStatus.warn : QcStatus.pass,
+          value: '≈${mb.toStringAsFixed(1)} MB video '
+              '(${(frame.bitrate / 1000000).toStringAsFixed(1)} Mbps × '
+              '${qcFmtSec(editMs / 1000)}; audio adds a little)',
+          advice: mb > 250
+              ? 'A big file for sharing — a smaller preset cuts '
+                  'it roughly by the frame area.'
+              : 'Bitrate follows the export frame, as the '
+                  'export itself sets it.',
+        ));
+      }
+
+      // --- Timeline -----------------------------------------
+      checks.add(QcCheck(
+        id: 'timeline',
+        name: 'Timeline',
+        status: _clips.isEmpty || editMs <= 0
+            ? QcStatus.warn
+            : QcStatus.pass,
+        value: _clips.isEmpty
+            ? 'no clips on V1'
+            : '${_clips.length} clip${_clips.length == 1 ? '' : 's'} · '
+                '${qcFmtSec(editMs / 1000)} total',
+        advice: _clips.isEmpty
+            ? 'Add a clip first — there is nothing to export.'
+            : 'The edit the export will render.',
+      ));
+      // Gaps: V1 joins back to back by construction, so a
+      // black gap cannot exist there; extra tracks can hold
+      // real gaps (silence on audio, empty overlay spans).
+      int gapCount = 0;
+      int gapMs = 0;
+      int leadingAudioGapMs = 0;
+      void countGaps(
+        List<OverlayClip> entries, {
+        required bool audio,
+      }) {
+        final List<({int start, int end})> spans =
+            <({int start, int end})>[
+          for (final OverlayClip e in entries)
+            if (e.endOffsetMs > 0 && e.startOffsetMs < editMs)
+              (
+                start: math.max(0, e.startOffsetMs),
+                end: math.min(editMs, e.endOffsetMs),
+              ),
+        ]..sort((a, b) => a.start.compareTo(b.start));
+        if (spans.isEmpty) return;
+        if (audio && spans.first.start > leadingAudioGapMs) {
+          leadingAudioGapMs = spans.first.start;
+        }
+        int cursor = audio ? 0 : spans.first.end;
+        for (final ({int start, int end}) s in spans) {
+          if (s.start > cursor) {
+            gapCount++;
+            gapMs += s.start - cursor;
+          }
+          cursor = math.max(cursor, s.end);
+        }
+        if (audio && cursor < editMs) {
+          gapCount++;
+          gapMs += editMs - cursor;
+        }
+      }
+
+      for (int t = 0; t < _aTracks.length; t++) {
+        if (_aTrackMutedAt(t)) continue;
+        countGaps(
+          _aTracks[t]
+              .where((OverlayClip e) => !e.muted)
+              .toList(),
+          audio: true,
+        );
+      }
+      for (final List<OverlayClip> track in _vTracks) {
+        countGaps(track, audio: false);
+      }
+      checks.add(QcCheck(
+        id: 'gaps',
+        name: 'Timeline gaps',
+        status: leadingAudioGapMs >= 2000
+            ? QcStatus.warn
+            : QcStatus.pass,
+        value: 'V1: 0 gaps (clips join back to back, so no '
+            'black gaps) · extra tracks: $gapCount '
+            'gap${gapCount == 1 ? '' : 's'} totalling '
+            '${qcFmtSec(gapMs / 1000)}'
+            '${leadingAudioGapMs > 0 ? ' · first extra-audio entry starts at ${qcFmtMs(leadingAudioGapMs)}' : ''}',
+        advice: leadingAudioGapMs >= 2000
+            ? 'Extra audio starts late — the opening plays '
+                'without it. Drag the entry to the start if '
+                'that is not intended.'
+            : 'Gaps on extra tracks are silence/empty overlay '
+                'spans, never black picture.',
+      ));
+
+      // --- Audio --------------------------------------------
+      int audibleMs = 0;
+      int mutedCount = 0;
+      int mutedMs = 0;
+      int noAudioClips = 0;
+      double maxVolume = 0;
+      double maxEnvDb = 0;
+      bool anyEnv = false;
+      void scanAudio(AudioSettings a) {
+        maxVolume = math.max(maxVolume, a.volume);
+        for (final EnvelopePoint pt in a.envelope) {
+          anyEnv = true;
+          maxEnvDb = math.max(maxEnvDb, pt.db);
+        }
+      }
+
+      for (final EditClip c in _clips) {
+        scanAudio(c.audio);
+        if (c.preChainNoAudio) noAudioClips++;
+        if (c.muted || c.preChainNoAudio) {
+          mutedCount++;
+          mutedMs += c.editDurationMs;
+          continue;
+        }
+        int clipAudible = c.editDurationMs;
+        final double rate = c.speed > 0 ? c.speed : 1.0;
+        for (final ({int startMs, int endMs, bool muted}) seg
+            in c.resolvedAudioSegs()) {
+          if (!seg.muted) continue;
+          final int segEditMs =
+              ((seg.endMs - seg.startMs) / rate).round();
+          mutedCount++;
+          mutedMs += segEditMs;
+          clipAudible -= segEditMs;
+        }
+        audibleMs += math.max(0, clipAudible);
+      }
+      int extraAudibleMs = 0;
+      for (int t = 0; t < _aTracks.length; t++) {
+        for (final OverlayClip e in _aTracks[t]) {
+          scanAudio(e.audio);
+          final int span = math.max(
+            0,
+            math.min(editMs, e.endOffsetMs) -
+                math.max(0, e.startOffsetMs),
+          );
+          if (_aTrackMutedAt(t) || e.muted) {
+            mutedCount++;
+            mutedMs += span;
+          } else {
+            extraAudibleMs += span;
+          }
+        }
+      }
+      final bool silent = widget.project.muted ||
+          (audibleMs <= 0 && extraAudibleMs <= 0);
+      checks.add(QcCheck(
+        id: 'audio_presence',
+        name: 'Audio in the export',
+        status: silent ? QcStatus.warn : QcStatus.pass,
+        value: widget.project.muted
+            ? 'project mute is ON — the export carries no '
+                'audio track'
+            : 'V1 sound on for ${qcFmtSec(audibleMs / 1000)} of '
+                '${qcFmtSec(editMs / 1000)}'
+                '${extraAudibleMs > 0 ? ' · extra audio ${qcFmtSec(extraAudibleMs / 1000)}' : ''}'
+                '${noAudioClips > 0 ? ' · $noAudioClips clip${noAudioClips == 1 ? '' : 's'} rendered without audio (speed curve / no source track)' : ''}',
+        advice: silent
+            ? 'This export will be silent. Unmute the project '
+                'or a clip if that is not intended. (The app '
+                'reads the mute model — it does not listen to '
+                'the waveform.)'
+            : 'Sound reaches the export. The app reads the '
+                'mute model, not the waveform itself.',
+      ));
+      checks.add(QcCheck(
+        id: 'muted_audio',
+        name: 'Muted segments',
+        status: editMs > 0 && mutedMs >= editMs / 2
+            ? QcStatus.warn
+            : QcStatus.info,
+        value: mutedCount == 0
+            ? 'nothing muted'
+            : '$mutedCount muted item${mutedCount == 1 ? '' : 's'} '
+                'totalling ${qcFmtSec(mutedMs / 1000)}',
+        advice: mutedCount == 0
+            ? 'Every clip and entry plays with its sound.'
+            : 'Muted spans export as silence in place — '
+                'intended mutes are fine.',
+      ));
+      final bool hot = maxVolume > 1.5 || (anyEnv && maxEnvDb > 6);
+      checks.add(QcCheck(
+        id: 'volume_extremes',
+        name: 'Volume extremes',
+        status: hot ? QcStatus.warn : QcStatus.pass,
+        value: 'loudest volume setting '
+            '${maxVolume.toStringAsFixed(2)}×'
+            '${anyEnv ? ' · envelope peak ${maxEnvDb >= 0 ? '+' : ''}${maxEnvDb.toStringAsFixed(1)} dB' : ' · no volume envelope'}',
+        advice: hot
+            ? 'That much gain can clip on loud passages. '
+                'Normalize Audio or ease the volume/envelope.'
+            : 'Gain settings stay in a safe range. (Settings, '
+                'not a waveform measurement.)',
+      ));
+
+      // --- Texts / captions ---------------------------------
+      checks.addAll(qcTextChecks(
+        <QcText>[
+          for (final TextItem t in _texts)
+            (
+              text: t.text,
+              startMs: t.startMs,
+              endMs: t.endMs,
+              x: t.x,
+              y: t.y,
+              isCaption: t.isCaption,
+            ),
+        ],
+        editMs,
+      ));
+
+      // --- Frame sampling -----------------------------------
+      if (_clips.isEmpty || editMs <= 0) {
+        note = 'Frame sampling skipped — no clips to sample.';
+      } else {
+        final int target =
+            (editMs / 500).round().clamp(2, 48).toInt();
+        final int spacingMs =
+            math.max(1, (editMs / target).round());
+        // Sample plan: edit-clock times mapped onto each
+        // clip's effective source clock.
+        final Map<int, List<({int editMs, int stampMs})>> plan =
+            <int, List<({int editMs, int stampMs})>>{};
+        int clipStart = 0;
+        final List<int> clipStarts = <int>[];
+        for (final EditClip c in _clips) {
+          clipStarts.add(clipStart);
+          clipStart += c.editDurationMs;
+        }
+        for (int i = 0; i < target; i++) {
+          final int atMs =
+              ((i + 0.5) * editMs / target).round();
+          int ci = _clips.length - 1;
+          for (int k = 0; k < _clips.length; k++) {
+            if (atMs < clipStarts[k] + _clips[k].editDurationMs) {
+              ci = k;
+              break;
+            }
+          }
+          final EditClip c = _clips[ci];
+          final int span = c.effectiveEndMs - c.effectiveStartMs;
+          if (span <= 0 || c.editDurationMs <= 0) continue;
+          final double frac =
+              (atMs - clipStarts[ci]) / c.editDurationMs;
+          final int stamp = (c.effectiveStartMs + frac * span)
+              .round()
+              .clamp(c.effectiveStartMs, c.effectiveEndMs - 1)
+              .toInt();
+          plan.putIfAbsent(
+              ci, () => <({int editMs, int stampMs})>[]).add(
+            (editMs: atMs, stampMs: stamp),
+          );
+        }
+        final List<QcSample> samples = <QcSample>[];
+        int failed = 0;
+        for (final MapEntry<int, List<({int editMs, int stampMs})>>
+            entry in plan.entries) {
+          final EditClip c = _clips[entry.key];
+          List<String?> paths;
+          try {
+            paths = await MobileVideoFrames.extractFrames(
+              c.effectiveSourcePath,
+              <int>[
+                for (final ({int editMs, int stampMs}) s
+                    in entry.value)
+                  s.stampMs,
+              ],
+              heightPx: 180,
+            );
+          } catch (_) {
+            failed += entry.value.length;
+            continue;
+          }
+          for (int i = 0; i < entry.value.length; i++) {
+            final String? path =
+                i < paths.length ? paths[i] : null;
+            if (path == null) {
+              failed++;
+              continue;
+            }
+            try {
+              final Uint8List bytes =
+                  await File(path).readAsBytes();
+              final ui.Codec codec =
+                  await ui.instantiateImageCodec(bytes);
+              final ui.FrameInfo fi = await codec.getNextFrame();
+              final ByteData? rgba = await fi.image.toByteData(
+                format: ui.ImageByteFormat.rawRgba,
+              );
+              final int w = fi.image.width;
+              final int h = fi.image.height;
+              fi.image.dispose();
+              codec.dispose();
+              if (rgba == null) {
+                failed++;
+                continue;
+              }
+              samples.add((
+                editMs: entry.value[i].editMs,
+                clipIndex: entry.key,
+                stats: qcFrameStats(
+                  rgba.buffer.asUint8List(),
+                  w,
+                  h,
+                ),
+              ));
+            } catch (_) {
+              failed++;
+            }
+          }
+        }
+        samples.sort(
+            (QcSample a, QcSample b) => a.editMs.compareTo(b.editMs));
+        if (samples.isEmpty) {
+          checks.add(QcCheck(
+            id: 'frame_sampling',
+            name: 'Frame sampling',
+            status: QcStatus.info,
+            value: 'no frames could be grabbed '
+                '($failed of $target attempts failed)',
+            advice: 'The picture checks need sampled frames; '
+                'the metadata checks above still stand.',
+          ));
+          note = 'Frame sampling grabbed nothing — picture '
+              'checks skipped, metadata checks shown.';
+        } else {
+          checks.addAll(
+              qcFrameChecks(samples, spacingMs, editMs));
+          note = 'Sampled ${samples.length} source frames, '
+              'about one every ${qcFmtSec(spacingMs / 1000)}'
+              '${failed > 0 ? ' ($failed could not be grabbed)' : ''} '
+              '— before grade, overlays and texts, so a grade '
+              'that crushes shadows will not show here. '
+              'Defects shorter than the spacing can slip '
+              'between samples.';
+        }
+      }
+    } catch (e) {
+      note = 'Inspector stopped early: $e';
+    }
+    if (!mounted) return;
+    setState(() {
+      _qualityBusy = false;
+      _qualityChecks = checks;
+      _qualityNote = note;
+    });
   }
 
   /// GIF Export (+95): converts the finished export to an
@@ -19581,6 +20316,7 @@ class _EditorScreenState extends State<EditorScreen> {
       if (_speedOpen) {
         _trimOpen = false;
         _textOpen = false;
+        _captionsOpen = false;
         _transitionOpen = false;
       }
     });
@@ -19599,6 +20335,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _trimOpen = false;
         _speedOpen = false;
         _textOpen = false;
+        _captionsOpen = false;
       }
     });
   }
@@ -21390,6 +22127,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _textOpen = !_textOpen;
       // One panel at a time above the strip.
       if (_textOpen) {
+        _captionsOpen = false;
         _trimOpen = false;
         _speedOpen = false;
         _transitionOpen = false;
@@ -21443,6 +22181,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _texts = <TextItem>[..._texts, item];
       _selectedTextId = item.id;
       _textOpen = true;
+      _captionsOpen = false;
       // Panel exclusivity: opening the Text panel closes
       // Trim/Speed, like every other Edit-tab panel path.
       _trimOpen = false;
@@ -21524,6 +22263,71 @@ class _EditorScreenState extends State<EditorScreen> {
       _deleteSelectedText();
       return;
     }
+    if (selected.isCaption) {
+      // A cue stays wrapped to the 42-char / 2-line rule:
+      // longer words become consecutive cards sharing the
+      // cue's window, dressed as the cue was.
+      final List<CaptionCue> cards = splitCaptionWindow(
+        trimmed,
+        selected.startMs,
+        selected.endMs,
+      );
+      if (cards.length <= 1) {
+        _updateText(
+          selected.id,
+          (TextItem item) => item.copyWith(
+            text: cards.isEmpty ? trimmed : cards.first.text,
+          ),
+        );
+        return;
+      }
+      final List<TextItem> replacement = <TextItem>[
+        for (final CaptionCue card in cards)
+          selected.copyWith(
+            text: card.text,
+            startMs: card.startMs,
+            endMs: card.endMs,
+          ),
+      ];
+      // copyWith keeps the id; the extra cards need their own.
+      for (int i = 1; i < replacement.length; i++) {
+        final TextItem r = replacement[i];
+        replacement[i] = TextItem(
+          id: 'cap${DateTime.now().microsecondsSinceEpoch}-$i',
+          text: r.text,
+          startMs: r.startMs,
+          endMs: r.endMs,
+          x: r.x,
+          y: r.y,
+          size: r.size,
+          colorArgb: r.colorArgb,
+          bold: r.bold,
+          anim: r.anim,
+          trackId: r.trackId,
+          kf: r.kf,
+          behindOverlays: r.behindOverlays,
+          glowColorArgb: r.glowColorArgb,
+          glowStrength: r.glowStrength,
+          nullId: r.nullId,
+          depth: r.depth,
+          isCaption: true,
+          captionStyle: r.captionStyle,
+          captionPosition: r.captionPosition,
+          captionBgArgb: r.captionBgArgb,
+        );
+      }
+      final ({List<TextItem> items, int trimmed, int dropped}) fixed =
+          _fixCaptionItems(<TextItem>[
+        for (final TextItem t in _captionCues)
+          if (t.id != selected.id) t,
+        ...replacement,
+      ]);
+      _commitCaptionCues(fixed.items);
+      setState(() {
+        _selectedTextId = replacement.first.id;
+      });
+      return;
+    }
     _updateText(selected.id, (TextItem item) => item.copyWith(text: trimmed));
   }
 
@@ -21580,6 +22384,20 @@ class _EditorScreenState extends State<EditorScreen> {
                 label: const Text('Add text'),
               ),
             ],
+          ),
+          // Manual Captions entry: cues are texts with the
+          // caption flag; their panel is one tap from here.
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _openCaptionsPanel,
+              icon: const Icon(Icons.closed_caption_outlined, size: 16),
+              label: Text(
+                _captionCues.isEmpty
+                    ? 'Captions'
+                    : 'Captions (${_captionCues.length})',
+              ),
+            ),
           ),
           if (selected == null)
             const Padding(
@@ -22111,6 +22929,634 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+
+  // ------------------------------------------------------------------
+  // Manual Captions (+96): caption cues are TextItems with
+  // isCaption set — same lane, same preview layer, same export
+  // bitmaps (plus the pill), so preview and export agree by
+  // construction. The cue rules (42-char wrap, 2-line cards,
+  // overlap trim, SRT/VTT) live in caption_math.dart, the twin
+  // of tools/caption_tools.py.
+  // ------------------------------------------------------------------
+
+  void _toggleCaptionsPanel() {
+    if (!_canTrim) {
+      _showSnack(context, 'Import a video first');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    if (!_captionsOpen) _syncCaptionPanelState();
+    setState(() {
+      _captionsOpen = !_captionsOpen;
+      // One panel at a time above the strip.
+      if (_captionsOpen) {
+        _textOpen = false;
+        _trimOpen = false;
+        _speedOpen = false;
+        _transitionOpen = false;
+      }
+    });
+  }
+
+  /// Opens the Captions panel (the Text card's Captions entry).
+  void _openCaptionsPanel() {
+    _syncCaptionPanelState();
+    setState(() {
+      _captionsOpen = true;
+      _textOpen = false;
+      _trimOpen = false;
+      _speedOpen = false;
+      _transitionOpen = false;
+    });
+  }
+
+  /// The panel's working style/position adopt the selected
+  /// cue's (or the first cue's), so the chips open on the
+  /// truth instead of a stale default.
+  void _syncCaptionPanelState() {
+    final TextItem? selected = _selectedText;
+    final List<TextItem> cues = _captionCues;
+    final TextItem? ref = (selected != null && selected.isCaption)
+        ? selected
+        : (cues.isEmpty ? null : cues.first);
+    if (ref == null) return;
+    _captionStyleId = captionStyleById(ref.captionStyle).id;
+    _captionPosition = captionNormPosition(ref.captionPosition);
+  }
+
+  /// Every caption cue, in start order (the cue list's order;
+  /// _texts order stays the stacking order).
+  List<TextItem> get _captionCues {
+    final List<TextItem> cues = _texts
+        .where((TextItem t) => t.isCaption)
+        .toList()
+      ..sort((TextItem a, TextItem b) {
+        final int byStart = a.startMs.compareTo(b.startMs);
+        return byStart != 0 ? byStart : a.endMs.compareTo(b.endMs);
+      });
+    return cues;
+  }
+
+  TextItem _makeCaptionItem(
+    CaptionCue cue,
+    CaptionStyleSpec style,
+    String position,
+  ) {
+    return TextItem(
+      id: 'cap${DateTime.now().microsecondsSinceEpoch}-'
+          '${_captionIdSeq++}',
+      text: cue.text,
+      startMs: cue.startMs,
+      endMs: cue.endMs,
+      x: 0.5,
+      y: captionYForPosition(position),
+      size: style.size,
+      colorArgb: style.colorArgb,
+      bold: style.bold,
+      isCaption: true,
+      captionStyle: style.id,
+      captionPosition: position,
+      captionBgArgb: style.bgArgb,
+    );
+  }
+
+  /// The engine's overlap rule over caption items, identity
+  /// and styling preserved (caption_math's index plan).
+  ({List<TextItem> items, int trimmed, int dropped})
+      _fixCaptionItems(List<TextItem> items) {
+    final ({List<({int index, int endMs})> kept, int trimmed, int dropped})
+        plan = captionOverlapPlan(<({int startMs, int endMs})>[
+      for (final TextItem t in items)
+        (startMs: t.startMs, endMs: t.endMs),
+    ]);
+    return (
+      items: <TextItem>[
+        for (final ({int index, int endMs}) k in plan.kept)
+          k.endMs == items[k.index].endMs
+              ? items[k.index]
+              : items[k.index].copyWith(endMs: k.endMs),
+      ],
+      trimmed: plan.trimmed,
+      dropped: plan.dropped,
+    );
+  }
+
+  /// Replaces the caption set (plain texts keep their place
+  /// and order; cues land after them, in start order) and
+  /// persists — one undo step via _persistTexts.
+  void _commitCaptionCues(List<TextItem> cues) {
+    setState(() {
+      _texts = <TextItem>[
+        for (final TextItem t in _texts)
+          if (!t.isCaption) t,
+        ...cues,
+      ];
+    });
+    _persistTexts();
+  }
+
+  /// Restyles one cue: preset colour/bold/size/pill, text
+  /// re-wrapped to the 42-char rule; [move] also re-seats it
+  /// at [position]'s safe-area centre.
+  TextItem _restyleCaption(
+    TextItem item,
+    CaptionStyleSpec style,
+    String position, {
+    bool move = false,
+  }) {
+    final List<String> cards = captionCards(item.text);
+    return item.copyWith(
+      text: cards.length == 1 ? cards.first : item.text,
+      colorArgb: style.colorArgb,
+      bold: style.bold,
+      size: style.size,
+      captionStyle: style.id,
+      captionPosition: position,
+      captionBgArgb: style.bgArgb,
+      x: move ? 0.5 : item.x,
+      y: move ? captionYForPosition(position) : item.y,
+    );
+  }
+
+  /// Adds a caption cue at the playhead: content dialog, then
+  /// a 3s window from the playhead (the tail rule matches
+  /// _addText), wrapped to cards and overlap-fixed against
+  /// the existing cues.
+  Future<void> _addCaptionCue() async {
+    final String? content = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => const _TextContentDialog(
+        title: 'Add caption',
+        label: 'Caption',
+        hint: 'What is said here?',
+      ),
+    );
+    if (content == null || content.trim().isEmpty || !mounted) return;
+    final int editDuration = _editDurationMs;
+    if (editDuration <= 0) return;
+    final VideoPlayerController? controller = _controller;
+    int startMs = 0;
+    if (controller != null &&
+        controller.value.isInitialized &&
+        !_previewingExport) {
+      startMs = _editPositionMs(controller.value.position.inMilliseconds);
+    }
+    int endMs = startMs + 3000;
+    if (endMs > editDuration) {
+      endMs = editDuration;
+      startMs = (editDuration - 3000).clamp(0, editDuration).toInt();
+    }
+    if (endMs - startMs < 250) {
+      startMs = 0;
+      endMs = editDuration;
+    }
+    final CaptionStyleSpec style = captionStyleById(_captionStyleId);
+    final List<TextItem> fresh = <TextItem>[
+      for (final CaptionCue cue
+          in splitCaptionWindow(content.trim(), startMs, endMs))
+        _makeCaptionItem(cue, style, _captionPosition),
+    ];
+    final ({List<TextItem> items, int trimmed, int dropped}) fixed =
+        _fixCaptionItems(<TextItem>[..._captionCues, ...fresh]);
+    _commitCaptionCues(fixed.items);
+    final Set<String> freshIds = fresh.map((TextItem t) => t.id).toSet();
+    final List<TextItem> surviving = fixed.items
+        .where((TextItem t) => freshIds.contains(t.id))
+        .toList();
+    setState(() {
+      _selectedTextId =
+          surviving.isEmpty ? _selectedTextId : surviving.first.id;
+    });
+    _seekToEditMs(startMs);
+    if (mounted &&
+        (fresh.length > 1 || fixed.trimmed > 0 || fixed.dropped > 0)) {
+      _showSnack(
+        context,
+        'Caption added'
+        '${fresh.length > 1 ? ' as ${fresh.length} cards' : ''}'
+        '${fixed.trimmed > 0 ? '; ${fixed.trimmed} overlap(s) trimmed' : ''}'
+        '${fixed.dropped > 0 ? '; ${fixed.dropped} cue(s) dropped' : ''}',
+      );
+    }
+  }
+
+  void _deleteCaptionCue(TextItem cue) {
+    HapticFeedback.selectionClick();
+    _commitCaptionCues(
+      _captionCues.where((TextItem t) => t.id != cue.id).toList(),
+    );
+    if (_selectedTextId == cue.id) {
+      setState(() {
+        _selectedTextId = null;
+      });
+    }
+  }
+
+  /// Exports the cues as an .srt through the share sheet (the
+  /// same shareFile route as the video/GIF exports).
+  Future<void> _exportCaptionsSrt() async {
+    final List<TextItem> cues = _captionCues;
+    if (cues.isEmpty) {
+      _showSnack(context, 'No captions to export yet');
+      return;
+    }
+    try {
+      final String srt = buildSrt(<CaptionCue>[
+        for (final TextItem t in cues)
+          (startMs: t.startMs, endMs: t.endMs, text: t.text),
+      ]);
+      final Directory tmp = await getTemporaryDirectory();
+      final String path =
+          '${tmp.path}/vydra_captions_'
+          '${DateTime.now().millisecondsSinceEpoch}.srt';
+      await File(path).writeAsString(srt);
+      await MobileVideoPublisher().shareFile(path);
+    } catch (e) {
+      if (mounted) {
+        _showSnack(context, 'Caption export failed: $e');
+      }
+    }
+  }
+
+  /// Imports an .srt/.vtt: cues are clamped to the edit,
+  /// wrapped to cards, dressed in the panel's style/position
+  /// and merged with the existing cues (overlaps trimmed).
+  /// The picker is unfiltered on purpose — Android's document
+  /// picker greys out .srt under a custom filter on many
+  /// devices; the extension is checked here instead.
+  Future<void> _importCaptions() async {
+    final FilePickerResult? result =
+        await FilePicker.platform.pickFiles(type: FileType.any);
+    if (result == null || result.files.isEmpty || !mounted) return;
+    final String? path = result.files.single.path;
+    final String name = result.files.single.name.toLowerCase();
+    if (path == null ||
+        !(name.endsWith('.srt') || name.endsWith('.vtt'))) {
+      _showSnack(context, 'Pick an .srt or .vtt subtitle file');
+      return;
+    }
+    final int editDuration = _editDurationMs;
+    if (editDuration <= 0) {
+      _showSnack(context, 'Import a video first');
+      return;
+    }
+    try {
+      final String content = await File(path).readAsString();
+      final ({List<CaptionCue> cues, int skipped}) parsed =
+          parseSubtitles(content);
+      if (parsed.cues.isEmpty) {
+        if (mounted) {
+          _showSnack(context, 'No cues found in that file');
+        }
+        return;
+      }
+      final CaptionStyleSpec style = captionStyleById(_captionStyleId);
+      final List<TextItem> fresh = <TextItem>[];
+      int beyondEdit = 0;
+      for (final CaptionCue cue in parsed.cues) {
+        if (cue.startMs >= editDuration) {
+          beyondEdit++;
+          continue;
+        }
+        final int end = cue.endMs.clamp(0, editDuration).toInt();
+        for (final CaptionCue card
+            in splitCaptionWindow(cue.text, cue.startMs, end)) {
+          fresh.add(_makeCaptionItem(card, style, _captionPosition));
+        }
+      }
+      final ({List<TextItem> items, int trimmed, int dropped}) fixed =
+          _fixCaptionItems(<TextItem>[..._captionCues, ...fresh]);
+      _commitCaptionCues(fixed.items);
+      final Set<String> freshIds =
+          fresh.map((TextItem t) => t.id).toSet();
+      final List<TextItem> surviving = fixed.items
+          .where((TextItem t) => freshIds.contains(t.id))
+          .toList();
+      if (surviving.isNotEmpty) {
+        setState(() {
+          _selectedTextId = surviving.first.id;
+        });
+        _seekToEditMs(surviving.first.startMs);
+      }
+      if (mounted) {
+        _showSnack(
+          context,
+          'Imported ${surviving.length} caption cue(s)'
+          '${parsed.skipped > 0 ? '; ${parsed.skipped} block(s) skipped' : ''}'
+          '${beyondEdit > 0 ? '; $beyondEdit past the edit end' : ''}'
+          '${fixed.trimmed > 0 ? '; ${fixed.trimmed} overlap(s) trimmed' : ''}'
+          '${fixed.dropped > 0 ? '; ${fixed.dropped} dropped' : ''}',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        _showSnack(context, 'Caption import failed: $e');
+      }
+    }
+  }
+
+  Widget _captionChip(String label, bool selected, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected
+              ? VydraColors.glassSelected
+              : VydraColors.surfaceFrosted,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? VydraColors.silver : VydraColors.border,
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: VydraColors.textPrimary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The Captions panel: add/import/export, style and position
+  /// chips, apply-to-all, and the cue list (tap seeks and
+  /// selects; the pencil edits the words; the bin deletes).
+  /// Fine timing/colour/size edits reuse the Text panel via
+  /// the selected cue's "Text controls" button.
+  Widget _buildCaptionsCard() {
+    final List<TextItem> cues = _captionCues;
+    final TextItem? selected = _selectedText;
+    final TextItem? selectedCue =
+        (selected != null && selected.isCaption) ? selected : null;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        gradient: VydraColors.surfaceSheen,
+        borderRadius: VydraRadii.cardRadius,
+        border: Border.all(color: VydraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.closed_caption_outlined,
+                size: 18,
+                color: VydraColors.silver,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Captions${cues.isEmpty ? '' : ' (${cues.length})'}',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: VydraColors.textPrimary,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _addCaptionCue,
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('Add cue'),
+              ),
+            ],
+          ),
+          const Padding(
+            padding: EdgeInsets.only(top: 2, bottom: 8),
+            child: Text(
+              'A cue lands at the playhead for 3 seconds, '
+              'wrapped to two lines. Tap a cue to jump to it.',
+              style: TextStyle(
+                fontSize: 11,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+          ),
+          const Text(
+            'Style',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              for (final CaptionStyleSpec style in kCaptionStyles)
+                _captionChip(
+                  style.label,
+                  _captionStyleId == style.id,
+                  () {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _captionStyleId = style.id;
+                    });
+                    if (selectedCue != null) {
+                      _updateText(
+                        selectedCue.id,
+                        (TextItem t) => _restyleCaption(
+                          t,
+                          style,
+                          _captionPosition,
+                        ),
+                      );
+                    }
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Position',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              for (final String pos in kCaptionPositions)
+                _captionChip(
+                  pos == 'centre'
+                      ? 'Centre'
+                      : '${pos[0].toUpperCase()}${pos.substring(1)}',
+                  _captionPosition == pos,
+                  () {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _captionPosition = pos;
+                    });
+                    if (selectedCue != null) {
+                      _updateText(
+                        selectedCue.id,
+                        (TextItem t) => t.copyWith(
+                          captionPosition: pos,
+                          x: 0.5,
+                          y: captionYForPosition(pos),
+                        ),
+                      );
+                    }
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: <Widget>[
+              OutlinedButton.icon(
+                onPressed: cues.isEmpty
+                    ? null
+                    : () {
+                        final CaptionStyleSpec style =
+                            captionStyleById(_captionStyleId);
+                        _commitCaptionCues(<TextItem>[
+                          for (final TextItem t in cues)
+                            _restyleCaption(
+                              t,
+                              style,
+                              _captionPosition,
+                              move: true,
+                            ),
+                        ]);
+                      },
+                icon: const Icon(Icons.done_all, size: 16),
+                label: const Text('Apply to all'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _importCaptions,
+                icon: const Icon(Icons.file_upload_outlined, size: 16),
+                label: const Text('Import SRT'),
+              ),
+              OutlinedButton.icon(
+                onPressed: cues.isEmpty ? null : _exportCaptionsSrt,
+                icon: const Icon(Icons.ios_share, size: 16),
+                label: const Text('Export SRT'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (cues.isEmpty)
+            const Text(
+              'No captions yet — add a cue at the playhead, or '
+              'import an .srt/.vtt file.',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textTertiary,
+              ),
+            )
+          else
+            for (final TextItem cue in cues)
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                decoration: BoxDecoration(
+                  color: cue.id == _selectedTextId
+                      ? VydraColors.glassSelected
+                      : VydraColors.surfaceFrosted,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: cue.id == _selectedTextId
+                        ? VydraColors.silver
+                        : VydraColors.border,
+                  ),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: InkWell(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _selectedTextId = cue.id;
+                            _captionStyleId =
+                                captionStyleById(cue.captionStyle).id;
+                            _captionPosition =
+                                captionNormPosition(cue.captionPosition);
+                          });
+                          _seekToEditMs(cue.startMs);
+                        },
+                        borderRadius: BorderRadius.circular(10),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                '${_formatDuration(Duration(milliseconds: cue.startMs))}'
+                                ' – '
+                                '${_formatDuration(Duration(milliseconds: cue.endMs))}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: VydraColors.textSecondary,
+                                ),
+                              ),
+                              Text(
+                                cue.text.replaceAll('\n', ' '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: VydraColors.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.edit_outlined, size: 17),
+                      tooltip: 'Edit cue text',
+                      visualDensity: VisualDensity.compact,
+                      color: VydraColors.textSecondary,
+                      onPressed: () {
+                        setState(() {
+                          _selectedTextId = cue.id;
+                        });
+                        _editSelectedTextContent();
+                      },
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.delete_outline, size: 17),
+                      tooltip: 'Delete cue',
+                      visualDensity: VisualDensity.compact,
+                      color: VydraColors.error,
+                      onPressed: () => _deleteCaptionCue(cue),
+                    ),
+                  ],
+                ),
+              ),
+          if (selectedCue != null)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _captionsOpen = false;
+                    _textOpen = true;
+                  });
+                },
+                icon: const Icon(Icons.text_fields, size: 16),
+                label: const Text('Text controls for this cue'),
+              ),
+            ),
         ],
       ),
     );
@@ -30943,13 +32389,21 @@ class _EditorScreenState extends State<EditorScreen> {
                           padding:
                               const EdgeInsets.symmetric(horizontal: 5),
                           decoration: BoxDecoration(
-                            gradient: const LinearGradient(
+                            // Caption cues wear the blue
+                            // gradient in the text lane, plain
+                            // texts the silver-grey.
+                            gradient: LinearGradient(
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
-                              colors: <Color>[
-                                Color(0xFF3A4048),
-                                Color(0xFF262A31),
-                              ],
+                              colors: t.isCaption
+                                  ? const <Color>[
+                                      Color(0xFF1D4E79),
+                                      Color(0xFF14344F),
+                                    ]
+                                  : const <Color>[
+                                      Color(0xFF3A4048),
+                                      Color(0xFF262A31),
+                                    ],
                             ),
                             borderRadius: BorderRadius.circular(4),
                             border: Border.all(
@@ -31643,6 +33097,16 @@ class _EditorScreenState extends State<EditorScreen> {
                 selected: _textOpen,
                 onTap: _toggleTextPanel,
               ),
+          ] else if (tool.name == 'Captions') ...<Widget>[
+            // Manual Captions: the cue panel over the
+            // caption-flagged texts (video projects only).
+            if (!widget.project.isPhoto)
+              _DockTile(
+                icon: Icons.closed_caption_outlined,
+                label: 'Captions',
+                selected: _captionsOpen,
+                onTap: _toggleCaptionsPanel,
+              ),
           ] else if (tool.name == 'Freeze Frame') ...<Widget>[
             // Freeze Frame (Phase E, video projects only): one
             // tap grabs the playhead frame as a still image
@@ -31979,7 +33443,22 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     return <Widget>[
       for (final EditorTool tool in kEditorTabs[_tab].tools)
-        if (tool.name == 'GIF Export')
+        if (tool.name == 'Quality Inspector')
+          _DockTile(
+            icon: tool.icon,
+            label: tool.name,
+            selected: _qualityOpen,
+            onTap: () {
+              setState(() {
+                _tab = 5;
+                _qualityOpen = true;
+              });
+              if (_qualityChecks == null && !_qualityBusy) {
+                _runQualityInspector();
+              }
+            },
+          )
+        else if (tool.name == 'GIF Export')
           _DockTile(
             icon: tool.icon,
             label: tool.name,
@@ -32248,6 +33727,21 @@ class _EditorScreenState extends State<EditorScreen> {
     String? matteLayerId,
   }) async {
     final List<PhotoCompositeLayer> spec = <PhotoCompositeLayer>[];
+    // Enhancer (+96): decode the bundled model to the cache
+    // once, only when a visible layer actually runs it. A
+    // decode failure omits the pass (the native side also
+    // no-ops on a missing file) — never fail the composite.
+    String? enhancerModelPath;
+    if (doc.layers.any((PhotoLayer l) =>
+        l.visible &&
+        l.type == 'adjustment' &&
+        (l.enhancer?.isActive ?? false))) {
+      try {
+        enhancerModelPath = await _enhancerModelPath();
+      } catch (_) {
+        enhancerModelPath = null;
+      }
+    }
     // Doc index of each spec entry, parallel to [spec]: the
     // clip pass below needs the entry a given stack layer
     // produced (not every layer produces one).
@@ -32319,14 +33813,27 @@ class _EditorScreenState extends State<EditorScreen> {
               (layer.liquify?.isActive ?? false)
                   ? layer.liquify
                   : null;
+          // Warp (+96) rides the same pass; an identity
+          // grid / unmoved pins are a no-op and do not ride.
+          final WarpSettings? warp =
+              (layer.warp?.isActive ?? false) ? layer.warp : null;
           // Background Eraser (+95) rides the same pass.
           final BgEraseSettings? bgErase = layer.bgErase;
+          // Enhancer (+96) rides the same pass; it needs the
+          // decoded model path, so no path = no pass.
+          final EnhancerSettings? enhancer =
+              (layer.enhancer?.isActive ?? false) &&
+                      enhancerModelPath != null
+                  ? layer.enhancer
+                  : null;
           if (grade.isNeutral &&
               !qualLive &&
               recolour == null &&
               vanish == null &&
               liquify == null &&
-              bgErase == null) {
+              warp == null &&
+              bgErase == null &&
+              enhancer == null) {
             continue;
           }
           // The native qualifier pass applies the mini-grade
@@ -32348,7 +33855,9 @@ class _EditorScreenState extends State<EditorScreen> {
             recolour: recolour?.toNativeMap(),
             vanish: vanish?.toNativeMap(),
             liquify: liquify?.toNativeMap(),
+            warp: warp?.toNativeMap(),
             bgErase: bgErase?.toNativeMap(),
+            enhancer: enhancer?.toNativeMap(enhancerModelPath!),
             // Clarity (+95) rides the same pass as a plain
             // amount; 0 omits the key (bit-exact off).
             clarity: grade.clarity / 100.0,
@@ -32465,8 +33974,10 @@ class _EditorScreenState extends State<EditorScreen> {
       blendIf: spec.blendIf,
       autoBlend: spec.autoBlend,
       liquify: spec.liquify,
+      warp: spec.warp,
       clarity: spec.clarity,
       bgErase: spec.bgErase,
+      enhancer: spec.enhancer,
     );
   }
 
@@ -33198,6 +34709,11 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool liquifyMode = _photoPanel == 'liquify' &&
         selected != null &&
         selected.liquify != null;
+    // Warp (+96): grid handles / puppet pins own the stage.
+    // Ahead of pen/mask/transform, like vanish/liquify.
+    final bool warpMode = _photoPanel == 'warp' &&
+        selected != null &&
+        selected.warp != null;
     // Qualifier eyedropper (+85): while armed, a tap on the
     // canvas picks the colour under the finger into the
     // selected adjustment layer's qualifier. It owns the
@@ -33335,6 +34851,16 @@ class _EditorScreenState extends State<EditorScreen> {
                               ),
                             ),
                           ),
+                        if (warpMode)
+                          Positioned.fill(
+                            child: CustomPaint(
+                              painter: _WarpOverlayPainter(
+                                settings: selected!.warp!,
+                                activeIndex: _warpDragIndex ??
+                                    _warpActiveIndex,
+                              ),
+                            ),
+                          ),
                         if (liquifyMode && _liquifyBrushPos != null)
                           Positioned.fill(
                             child: CustomPaint(
@@ -33360,6 +34886,22 @@ class _EditorScreenState extends State<EditorScreen> {
                               onTapUp: (TapUpDetails details) =>
                                   _bgErasePickTap(
                                       details, rect.size),
+                            ),
+                          )
+                        else if (warpMode)
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTapUp: (TapUpDetails details) =>
+                                  _warpTapUp(details, rect.size),
+                              onPanStart: (DragStartDetails details) =>
+                                  _warpPanStart(details, rect.size),
+                              onPanUpdate:
+                                  (DragUpdateDetails details) =>
+                                      _warpPanUpdate(
+                                          details, rect.size),
+                              onPanEnd: _warpPanEnd,
+                              onPanCancel: _warpPanCancel,
                             ),
                           )
                         else if (vanishMode)
@@ -33512,6 +35054,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       !bgPickMode &&
                       !vanishMode &&
                       !liquifyMode &&
+                      !warpMode &&
                       !_photoCropArmed)
                     Positioned(
                       top: 8,
@@ -33643,6 +35186,11 @@ class _EditorScreenState extends State<EditorScreen> {
         s.liquify != null;
   }
 
+  bool get _photoViewWarpMode {
+    final PhotoLayer? s = _selectedPhotoLayer;
+    return _photoPanel == 'warp' && s != null && s.warp != null;
+  }
+
   bool get _photoViewTransformable {
     final PhotoLayer? s = _selectedPhotoLayer;
     return s != null &&
@@ -33658,6 +35206,7 @@ class _EditorScreenState extends State<EditorScreen> {
       !_photoViewMaskMode &&
       !_photoViewVanishMode &&
       !_photoViewLiquifyMode &&
+      !_photoViewWarpMode &&
       !_photoViewTransformable;
 
   /// Keeps at least ~56 px of the canvas inside the stage on
@@ -34829,6 +36378,13 @@ class _EditorScreenState extends State<EditorScreen> {
                   }
                 : null,
           ),
+          _DockTile(
+            alwaysLabel: true,
+            icon: Icons.auto_awesome,
+            label: 'Enhancer',
+            selected: _photoPanel == 'enhancer',
+            onTap: _photoOpenEnhancer,
+          ),
         ];
       case 2:
         return <Widget>[
@@ -34854,6 +36410,13 @@ class _EditorScreenState extends State<EditorScreen> {
             label: 'Liquify',
             selected: _photoPanel == 'liquify',
             onTap: _photoOpenLiquify,
+          ),
+          _DockTile(
+            alwaysLabel: true,
+            icon: Icons.grid_on,
+            label: 'Warp',
+            selected: _photoPanel == 'warp',
+            onTap: _photoOpenWarp,
           ),
           _DockTile(
             alwaysLabel: true,
@@ -34949,8 +36512,12 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildVanishPanel();
       case 'liquify':
         return _buildLiquifyPanel();
+      case 'warp':
+        return _buildWarpPanel();
       case 'bgerase':
         return _buildBgErasePanel();
+      case 'enhancer':
+        return _buildEnhancerPanel();
       default:
         return const SizedBox.shrink();
     }
@@ -35213,7 +36780,9 @@ class _EditorScreenState extends State<EditorScreen> {
       blendIf: layer.blendIf,
       autoBlend: layer.autoBlend,
       liquify: layer.liquify,
+      warp: layer.warp,
       bgErase: layer.bgErase,
+      enhancer: layer.enhancer,
       maskShiftFrac: layer.maskShiftFrac,
       maskFeatherFrac: layer.maskFeatherFrac,
     );
@@ -35290,7 +36859,9 @@ class _EditorScreenState extends State<EditorScreen> {
       blendIf: base.blendIf,
       autoBlend: base.autoBlend,
       liquify: base.liquify,
+      warp: base.warp,
       bgErase: base.bgErase,
+      enhancer: base.enhancer,
       maskShiftFrac: base.maskShiftFrac,
       maskFeatherFrac: base.maskFeatherFrac,
     );
@@ -35896,10 +37467,18 @@ class _EditorScreenState extends State<EditorScreen> {
   /// then revealed by the Liquify layer's mask; the original
   /// stays untouched underneath.
   void _liquifyDuplicateBelow() {
-    final PhotoDoc? doc = _photoDoc;
     final PhotoLayer? layer = _selectedPhotoLayer;
-    if (doc == null || layer?.liquify == null) return;
-    final int index = _photoLayerIndex(layer!.id);
+    if (layer?.liquify == null) return;
+    _duplicateBelowFor(layer!, 'Liquify');
+  }
+
+  /// The duplicate-below step shared by Liquify and Warp:
+  /// copy the topmost photo layer below [layer] exactly
+  /// onto itself, inserted directly under it.
+  void _duplicateBelowFor(PhotoLayer layer, String toolName) {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    final int index = _photoLayerIndex(layer.id);
     PhotoLayer? below;
     for (int i = index - 1; i >= 0; i--) {
       if (doc.layers[i].type == 'image') {
@@ -35923,7 +37502,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _commitPhotoDoc();
     _showSnack(
       context,
-      'Duplicated "${below.name}" in place, under Liquify',
+      'Duplicated "${below.name}" in place, under $toolName',
     );
   }
 
@@ -36053,6 +37632,488 @@ class _EditorScreenState extends State<EditorScreen> {
                 _liquifySessionLayerId = null;
                 _liquifySessionSnapshot = null;
                 _liquifySessionFresh = false;
+                _photoPanel = null;
+              });
+            }),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// Warp (+96): open the panel on the selected layer when
+  /// it already carries a warp, else add a fresh Warp
+  /// adjustment layer above the stack (identity 4x4 grid).
+  /// The session snapshot is what Cancel restores; Done
+  /// keeps the warp (non-destructive, re-editable).
+  void _photoOpenWarp() {
+    if (_photoPanel == 'warp') {
+      setState(() {
+        _photoPanel = null;
+      });
+      return;
+    }
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    if (selected?.warp != null) {
+      setState(() {
+        _warpSessionLayerId = selected!.id;
+        _warpSessionSnapshot = selected.warp;
+        _warpSessionFresh = false;
+        _warpDragIndex = null;
+        _warpActiveIndex = null;
+        _photoPanel = 'warp';
+      });
+      return;
+    }
+    final PhotoLayer layer = PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: 'Warp',
+      type: 'adjustment',
+      grade: const GradeSettings(),
+      warp: const WarpSettings(),
+    );
+    _insertPhotoLayer(layer);
+    setState(() {
+      _warpSessionLayerId = layer.id;
+      _warpSessionSnapshot = null;
+      _warpSessionFresh = true;
+      _warpDragIndex = null;
+      _warpActiveIndex = null;
+      _photoPanel = 'warp';
+    });
+  }
+
+  Offset _warpFrac(Offset local, Size stage) {
+    return Offset(
+      (local.dx / stage.width).clamp(-0.1, 1.1).toDouble(),
+      (local.dy / stage.height).clamp(-0.1, 1.1).toDouble(),
+    );
+  }
+
+  /// Nearest warp handle to [local] within the 34 stage-px
+  /// grab tolerance: grid destination points, or puppet pin
+  /// targets. Null when nothing is in reach.
+  int? _warpNearestHandle(
+    WarpSettings settings,
+    Offset local,
+    Size stage,
+  ) {
+    int? best;
+    double bestDist = 34.0; // grab tolerance, stage px
+    void consider(int index, double fx, double fy) {
+      final Offset at =
+          Offset(fx * stage.width, fy * stage.height);
+      final double d = (at - local).distance;
+      if (d < bestDist) {
+        bestDist = d;
+        best = index;
+      }
+    }
+
+    if (settings.isPuppet) {
+      for (int i = 0; i + 3 < settings.pins.length; i += 4) {
+        consider(
+            i ~/ 4, settings.pins[i + 2], settings.pins[i + 3]);
+      }
+    } else {
+      final List<double> pts = settings.effectivePoints;
+      for (int i = 0; i + 1 < pts.length; i += 2) {
+        consider(i ~/ 2, pts[i], pts[i + 1]);
+      }
+    }
+    return best;
+  }
+
+  /// Tap: puppet adds a held pin on empty canvas (max 24)
+  /// or selects the pin tapped; grid selects the point.
+  void _warpTapUp(TapUpDetails details, Size stage) {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final WarpSettings? settings = layer?.warp;
+    if (layer == null || settings == null) return;
+    final int? hit = _warpNearestHandle(
+        settings, details.localPosition, stage);
+    if (hit != null) {
+      setState(() {
+        _warpActiveIndex = hit;
+      });
+      return;
+    }
+    if (!settings.isPuppet) return;
+    if (settings.pins.length >= 24 * 4) {
+      _showSnack(context, 'Puppet Warp holds at most 24 pins');
+      return;
+    }
+    final Offset pos = Offset(
+      (details.localPosition.dx / stage.width)
+          .clamp(0.0, 1.0)
+          .toDouble(),
+      (details.localPosition.dy / stage.height)
+          .clamp(0.0, 1.0)
+          .toDouble(),
+    );
+    final List<double> pins = List<double>.of(settings.pins)
+      ..addAll(<double>[pos.dx, pos.dy, pos.dx, pos.dy]);
+    setState(() {
+      _warpActiveIndex = pins.length ~/ 4 - 1;
+      _setPhotoLayer(
+          layer.copyWith(warp: settings.copyWith(pins: pins)));
+    });
+    _commitPhotoDoc();
+  }
+
+  void _warpPanStart(DragStartDetails details, Size stage) {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final WarpSettings? settings = layer?.warp;
+    if (layer == null || settings == null) return;
+    final int? hit = _warpNearestHandle(
+        settings, details.localPosition, stage);
+    Offset handleFrac = Offset.zero;
+    if (hit != null) {
+      if (settings.isPuppet) {
+        handleFrac = Offset(
+          settings.pins[hit * 4 + 2],
+          settings.pins[hit * 4 + 3],
+        );
+      } else {
+        final List<double> pts = settings.effectivePoints;
+        handleFrac = Offset(pts[hit * 2], pts[hit * 2 + 1]);
+      }
+    }
+    setState(() {
+      _warpDragIndex = hit;
+      if (hit != null) _warpActiveIndex = hit;
+      _warpDragBasePoints = settings.effectivePoints;
+      _warpDragGrabOffset =
+          _warpFrac(details.localPosition, stage) - handleFrac;
+      _warpDragMoved = false;
+    });
+  }
+
+  void _warpPanUpdate(DragUpdateDetails details, Size stage) {
+    final int? index = _warpDragIndex;
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final WarpSettings? settings = layer?.warp;
+    if (index == null || layer == null || settings == null) {
+      return;
+    }
+    final Offset pos =
+        _warpFrac(details.localPosition, stage) -
+            _warpDragGrabOffset;
+    WarpSettings next;
+    if (settings.isPuppet) {
+      if (index * 4 + 3 >= settings.pins.length) return;
+      final List<double> pins = List<double>.of(settings.pins);
+      pins[index * 4 + 2] =
+          pos.dx.clamp(-0.1, 1.1).toDouble();
+      pins[index * 4 + 3] =
+          pos.dy.clamp(-0.1, 1.1).toDouble();
+      next = settings.copyWith(pins: pins);
+    } else {
+      final List<double> base =
+          _warpDragBasePoints ?? settings.effectivePoints;
+      if (index * 2 + 1 >= base.length) return;
+      final Offset delta =
+          pos - Offset(base[index * 2], base[index * 2 + 1]);
+      final int row = index ~/ settings.cols;
+      final int col = index % settings.cols;
+      final List<double> pts = List<double>.of(base);
+      // A point may stray at most +-0.45 of a cell per axis
+      // from its identity spot (the fold guard: neighbouring
+      // points can never cross), and stays within
+      // -0.1..1.1 of the canvas.
+      final double maxDx = 0.45 / (settings.cols - 1);
+      final double maxDy = 0.45 / (settings.rows - 1);
+      for (int r = 0; r < settings.rows; r++) {
+        for (int c = 0; c < settings.cols; c++) {
+          final bool moves = _warpMoveMode == 'row'
+              ? r == row
+              : _warpMoveMode == 'column'
+                  ? c == col
+                  : r == row && c == col;
+          if (!moves) continue;
+          final int i = (r * settings.cols + c) * 2;
+          final double identityX = c / (settings.cols - 1);
+          final double identityY = r / (settings.rows - 1);
+          pts[i] = (base[i] + delta.dx)
+              .clamp(identityX - maxDx, identityX + maxDx)
+              .clamp(-0.1, 1.1)
+              .toDouble();
+          pts[i + 1] = (base[i + 1] + delta.dy)
+              .clamp(identityY - maxDy, identityY + maxDy)
+              .clamp(-0.1, 1.1)
+              .toDouble();
+        }
+      }
+      next = settings.copyWith(points: pts);
+    }
+    setState(() {
+      _warpDragMoved = true;
+      _setPhotoLayer(layer.copyWith(warp: next));
+    });
+    // Reduced-resolution preview while dragging (512px long
+    // edge, short debounce); full preview on release.
+    _schedulePhotoPreview(maxEdge: 512, delayMs: 30);
+  }
+
+  void _warpPanEnd(DragEndDetails details) {
+    _warpFinishDrag();
+  }
+
+  void _warpPanCancel() {
+    _warpFinishDrag();
+  }
+
+  void _warpFinishDrag() {
+    final bool moved = _warpDragMoved;
+    setState(() {
+      _warpDragIndex = null;
+      _warpDragBasePoints = null;
+      _warpDragMoved = false;
+    });
+    if (moved) {
+      // Drag commit on release; the commit schedules the
+      // full-resolution preview.
+      _commitPhotoDoc();
+    } else {
+      _schedulePhotoPreview();
+    }
+  }
+
+  /// Cancel the Warp session: restore the snapshot taken
+  /// when the panel opened (or remove the layer this
+  /// session created) and close. Done simply closes.
+  void _warpCancelSession() {
+    final PhotoDoc? doc = _photoDoc;
+    final String? id = _warpSessionLayerId;
+    if (doc == null || id == null) {
+      setState(() {
+        _photoPanel = null;
+      });
+      return;
+    }
+    setState(() {
+      if (_warpSessionFresh) {
+        final List<PhotoLayer> layers =
+            List<PhotoLayer>.of(doc.layers)
+              ..removeWhere((PhotoLayer l) => l.id == id);
+        _photoDoc = doc.copyWith(layers: layers);
+        if (_selectedLayerId == id) {
+          _selectedLayerId =
+              layers.isEmpty ? null : layers.last.id;
+        }
+      } else {
+        final int index = _photoLayerIndex(id);
+        if (index >= 0) {
+          _setPhotoLayer(doc.layers[index].copyWith(
+            warp: _warpSessionSnapshot,
+          ));
+        }
+      }
+      _warpSessionLayerId = null;
+      _warpSessionSnapshot = null;
+      _warpSessionFresh = false;
+      _warpDragIndex = null;
+      _warpActiveIndex = null;
+      _photoPanel = null;
+    });
+    _commitPhotoDoc();
+  }
+
+  /// The Warp panel (+96): Grid / Puppet mode, grid move
+  /// mode + density + reset, or puppet pin actions +
+  /// feather; the mask shortcut, duplicate-below, and
+  /// Done / Cancel. Handles drag on the stage itself;
+  /// preview renders at 512px while dragging, full on
+  /// release.
+  Widget _buildWarpPanel() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final WarpSettings? settings = layer?.warp;
+    if (layer == null || settings == null) {
+      return _aiCardShell(
+        studio: true,
+        title: 'Warp',
+        icon: Icons.grid_on,
+        children: const <Widget>[
+          Text(
+            'Select a Warp layer, or tap Warp in the strip '
+            'to drag a grid of points over the photo.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+    void apply(WarpSettings next, {bool commit = true}) {
+      setState(() {
+        _setPhotoLayer(layer.copyWith(warp: next));
+      });
+      if (commit) {
+        _commitPhotoDoc();
+      } else {
+        _schedulePhotoPreview();
+      }
+    }
+
+    final int pinCount = settings.pins.length ~/ 4;
+    final int? activePin = _warpActiveIndex != null &&
+            _warpActiveIndex! < pinCount
+        ? _warpActiveIndex
+        : null;
+    return _aiCardShell(
+      studio: true,
+      title:
+          '${settings.isPuppet ? 'Puppet Warp' : 'Warp'} — '
+          '${layer.name}',
+      icon: Icons.grid_on,
+      children: <Widget>[
+        Wrap(
+          children: <Widget>[
+            _vanishChip('Grid', !settings.isPuppet,
+                () => apply(settings.copyWith(mode: 'grid'))),
+            _vanishChip('Puppet', settings.isPuppet,
+                () => apply(settings.copyWith(mode: 'puppet'))),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (!settings.isPuppet) ...<Widget>[
+          const Text(
+            'Drag the grid points to bend the photo — slide '
+            'an off-centre subject toward the middle and the '
+            'background bends smoothly. Move a whole split '
+            'line with Row / Column. Paint mask to reveal '
+            'the warp only where you paint.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            children: <Widget>[
+              for (final ({String label, String mode}) option
+                  in <({String label, String mode})>[
+                (label: 'Move Point', mode: 'point'),
+                (label: 'Row', mode: 'row'),
+                (label: 'Column', mode: 'column'),
+              ])
+                _vanishChip(option.label,
+                    _warpMoveMode == option.mode, () {
+                  setState(() {
+                    _warpMoveMode = option.mode;
+                  });
+                }),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            children: <Widget>[
+              for (final int n in <int>[3, 4, 5])
+                _vanishChip(
+                  '${n}x$n',
+                  settings.rows == n && settings.cols == n,
+                  () => apply(warpResampleGrid(settings, n, n)),
+                ),
+              _vanishChip('Reset grid', false,
+                  () => apply(settings.copyWith(
+                      points: const <double>[]))),
+            ],
+          ),
+        ] else ...<Widget>[
+          const Text(
+            'Tap the photo to drop pins, then drag a pin to '
+            'move or tilt what is around it — pins you leave '
+            'alone hold still (shoulders). Paint mask over '
+            'the part that may deform; outside the mask '
+            'nothing moves. No mask = the whole photo '
+            'deforms.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            pinCount == 0
+                ? 'No pins yet — tap the photo to drop one.'
+                : '$pinCount pin${pinCount == 1 ? '' : 's'} '
+                    'on this layer (max 24).',
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textTertiary,
+            ),
+          ),
+          _photoSliderRow(
+            'Feather',
+            settings.feather * 100,
+            0,
+            5,
+            '${(settings.feather * 100).toStringAsFixed(1)}%',
+            (double value) => apply(
+                settings.copyWith(feather: value / 100),
+                commit: false),
+            onChangeEnd: (_) => _commitPhotoDoc(),
+          ),
+          Wrap(
+            children: <Widget>[
+              if (activePin != null)
+                _vanishChip('Delete pin', false, () {
+                  final List<double> pins =
+                      List<double>.of(settings.pins)
+                        ..removeRange(
+                            activePin * 4, activePin * 4 + 4);
+                  setState(() {
+                    _warpActiveIndex = null;
+                  });
+                  apply(settings.copyWith(pins: pins));
+                }),
+              if (pinCount > 0)
+                _vanishChip('Reset pins', false, () {
+                  final List<double> pins =
+                      List<double>.of(settings.pins);
+                  for (int i = 0; i + 3 < pins.length;
+                      i += 4) {
+                    pins[i + 2] = pins[i];
+                    pins[i + 3] = pins[i + 1];
+                  }
+                  apply(settings.copyWith(pins: pins));
+                }),
+              if (pinCount > 0)
+                _vanishChip('Clear pins', false, () {
+                  setState(() {
+                    _warpActiveIndex = null;
+                  });
+                  apply(settings.copyWith(
+                      pins: const <double>[]));
+                }),
+            ],
+          ),
+        ],
+        const SizedBox(height: 8),
+        Wrap(
+          children: <Widget>[
+            _vanishChip('Paint mask', false, () {
+              setState(() {
+                _tab = 2;
+                _photoPanel = 'mask';
+              });
+            }),
+            _vanishChip('Duplicate below', false,
+                () => _duplicateBelowFor(layer, 'Warp')),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            _vanishChip('Cancel', false, _warpCancelSession),
+            const Spacer(),
+            _vanishChip('Done', true, () {
+              setState(() {
+                _warpSessionLayerId = null;
+                _warpSessionSnapshot = null;
+                _warpSessionFresh = false;
+                _warpDragIndex = null;
                 _photoPanel = null;
               });
             }),
@@ -36232,6 +38293,159 @@ class _EditorScreenState extends State<EditorScreen> {
             _vanishChip('Done', true, () {
               setState(() {
                 _bgErasePickArmed = false;
+                _photoPanel = null;
+              });
+            }),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// Enhancer (+96): open the panel on the selected layer
+  /// when it already carries one, else add a fresh Enhancer
+  /// adjustment layer above the stack (gentle 25% default —
+  /// full strength over-smooths decent photos, and the
+  /// native sharpness gate guards the rest).
+  void _photoOpenEnhancer() {
+    if (_photoPanel == 'enhancer') {
+      setState(() {
+        _photoPanel = null;
+      });
+      return;
+    }
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    if (selected?.enhancer != null) {
+      setState(() {
+        _photoPanel = 'enhancer';
+      });
+      return;
+    }
+    _insertPhotoLayer(PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: 'Enhancer',
+      type: 'adjustment',
+      grade: const GradeSettings(),
+      enhancer: const EnhancerSettings(),
+    ));
+    setState(() {
+      _photoPanel = 'enhancer';
+    });
+  }
+
+  Widget _buildEnhancerPanel() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final EnhancerSettings? settings = layer?.enhancer;
+    if (layer == null || settings == null) {
+      return _aiCardShell(
+        studio: true,
+        title: 'Enhancer',
+        icon: Icons.auto_awesome,
+        children: const <Widget>[
+          Text(
+            'Select an Enhancer layer, or tap Enhancer in '
+            'the Adjust tab to restore a blurry, JPEG-worn '
+            'or noisy photo.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+    void apply(EnhancerSettings next, {bool commit = true}) {
+      setState(() {
+        _setPhotoLayer(layer.copyWith(enhancer: next));
+      });
+      if (commit) {
+        _commitPhotoDoc();
+      } else {
+        // Tiled inference is the expensive pass: preview at
+        // half cap while the slider drags (the Liquify
+        // pattern), full render lands on release.
+        _schedulePhotoPreview(maxEdge: 512);
+      }
+    }
+
+    return _aiCardShell(
+      studio: true,
+      title: 'Enhancer — ${layer.name}',
+      icon: Icons.auto_awesome,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            const Expanded(
+              child: Text(
+                'Enhancer',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ),
+            Switch(
+              value: settings.enabled,
+              onChanged: (bool v) =>
+                  apply(settings.copyWith(enabled: v)),
+            ),
+          ],
+        ),
+        const Text(
+          'A trained restorer for blurry, JPEG-worn or noisy '
+          'photos — it rebuilds clean detail over everything '
+          'below this layer. It cannot invent detail that was '
+          'never there, and on an already sharp photo it has '
+          'little to fix, so keep Strength gentle there.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        _photoSliderRow(
+          'Strength',
+          settings.strength * 100,
+          0,
+          100,
+          '${(settings.strength * 100).round()}%',
+          (double value) => apply(
+            settings.copyWith(strength: value / 100),
+            commit: false,
+          ),
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        const Text(
+          'Sharpness guard: if the blend would come out '
+          'softer than your original, the strength is '
+          'automatically lowered — even to zero — until it '
+          'is not, so on a sharp photo it may change '
+          'nothing at all. The '
+          'Enhancer never makes a photo softer.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          children: <Widget>[
+            _vanishChip('Remove', false, () {
+              setState(() {
+                _setPhotoLayer(
+                    layer.copyWith(clearEnhancer: true));
+                _photoPanel = null;
+              });
+              _commitPhotoDoc();
+            }),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            const Spacer(),
+            _vanishChip('Done', true, () {
+              setState(() {
                 _photoPanel = null;
               });
             }),
@@ -36574,6 +38788,9 @@ class _EditorScreenState extends State<EditorScreen> {
       case 'solid':
         return 'Solid';
       case 'adjustment':
+        if (layer.warp != null) {
+          return layer.warp!.isPuppet ? 'Puppet Warp' : 'Warp';
+        }
         if (layer.liquify != null) return 'Liquify';
         if (layer.vanish != null) return 'Perspective';
         return layer.recolour != null ? 'Recolour' : 'Adjustment';
@@ -36708,7 +38925,9 @@ class _EditorScreenState extends State<EditorScreen> {
       blendIf: layer.blendIf,
       autoBlend: layer.autoBlend,
       liquify: layer.liquify,
+      warp: layer.warp,
       bgErase: layer.bgErase,
+      enhancer: layer.enhancer,
       maskShiftFrac: layer.maskShiftFrac,
       maskFeatherFrac: layer.maskFeatherFrac,
         );
@@ -40627,7 +42846,16 @@ class _EditorScreenState extends State<EditorScreen> {
                     onTap: () {
                       setState(() {
                         _selectedTextId = item.id;
-                        _textOpen = true;
+                        // A caption cue opens its own panel;
+                        // a plain text opens the Text panel.
+                        _captionsOpen = item.isCaption;
+                        _textOpen = !item.isCaption;
+                        if (item.isCaption) {
+                          _captionStyleId =
+                              captionStyleById(item.captionStyle).id;
+                          _captionPosition =
+                              captionNormPosition(item.captionPosition);
+                        }
                         _trimOpen = false;
                         _speedOpen = false;
                       });
@@ -40716,11 +42944,32 @@ class _EditorScreenState extends State<EditorScreen> {
                       _persistTexts();
                     },
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
+                      // Manual Captions: the pill — padding
+                      // scales with the font like the export
+                      // bitmap's box, so preview and export
+                      // hug the words the same way. A plain
+                      // text keeps its exact old padding.
+                      padding: item.isCaption &&
+                              item.captionBgArgb != null
+                          ? EdgeInsets.symmetric(
+                              horizontal: item.size *
+                                  constraints.maxHeight *
+                                  0.07 *
+                                  0.52,
+                              vertical: item.size *
+                                  constraints.maxHeight *
+                                  0.07 *
+                                  0.18,
+                            )
+                          : const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
                       decoration: BoxDecoration(
+                        color: item.isCaption &&
+                                item.captionBgArgb != null
+                            ? Color(item.captionBgArgb!)
+                            : Colors.transparent,
                         border: Border.all(
                           color:
                               _selectedTextId == item.id
@@ -40728,8 +42977,15 @@ class _EditorScreenState extends State<EditorScreen> {
                                   : Colors.transparent,
                           width: 1,
                         ),
-                        borderRadius:
-                            BorderRadius.circular(4),
+                        borderRadius: BorderRadius.circular(
+                          item.isCaption &&
+                                  item.captionBgArgb != null
+                              ? item.size *
+                                  constraints.maxHeight *
+                                  0.07 *
+                                  0.28
+                              : 4,
+                        ),
                       ),
                       child: Text(
                         item.text,
@@ -42237,6 +44493,7 @@ String _sheetTitleForPanel(String id) {
     'speed': 'Speed & Reverse',
     'transition': 'Transition',
     'text': 'Text Editor',
+    'captions': 'Captions',
     'grade': 'Adjust',
     'color-mask': 'Mask Blur',
     'color-scopes': 'Color Scopes',
@@ -44517,6 +46774,129 @@ class _LiquifyBrushPainter extends CustomPainter {
   bool shouldRepaint(_LiquifyBrushPainter oldDelegate) =>
       oldDelegate.centre != centre ||
       oldDelegate.radiusFrac != radiusFrac;
+}
+
+/// The Warp stage overlay (+96): grid mode draws the split
+/// lines through the destination points with a handle on
+/// each; puppet mode draws each pin as a ring at its target
+/// with a ghost at its origin and a line between. Handles
+/// are 11px radius (13 active), silver on dark like the
+/// Perspective handles, with a 34px grab tolerance in the
+/// gesture handler.
+class _WarpOverlayPainter extends CustomPainter {
+  const _WarpOverlayPainter({
+    required this.settings,
+    required this.activeIndex,
+  });
+
+  final WarpSettings settings;
+  final int? activeIndex;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    Offset at(double fx, double fy) =>
+        Offset(fx * size.width, fy * size.height);
+
+    void handle(Offset centre, bool active) {
+      final double r = active ? 13 : 11;
+      canvas.drawCircle(
+        centre,
+        r,
+        Paint()..color = const Color(0xFF0B0C0E),
+      );
+      canvas.drawCircle(
+        centre,
+        r,
+        Paint()
+          ..color = VydraColors.silver
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = active ? 3 : 2,
+      );
+      canvas.drawCircle(
+        centre,
+        3,
+        Paint()..color = VydraColors.silver,
+      );
+    }
+
+    if (settings.isPuppet) {
+      final List<double> pins = settings.pins;
+      for (int i = 0; i + 3 < pins.length; i += 4) {
+        final Offset origin = at(pins[i], pins[i + 1]);
+        final Offset target = at(pins[i + 2], pins[i + 3]);
+        final bool moved = (target - origin).distance > 0.5;
+        if (moved) {
+          canvas.drawLine(
+            origin,
+            target,
+            Paint()
+              ..color =
+                  VydraColors.silver.withValues(alpha: 0.7)
+              ..strokeWidth = 1.4,
+          );
+          // Origin ghost: where the pin was dropped.
+          canvas.drawCircle(
+            origin,
+            5,
+            Paint()
+              ..color =
+                  VydraColors.silver.withValues(alpha: 0.55)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.4,
+          );
+        }
+        handle(target, activeIndex == i ~/ 4);
+      }
+      return;
+    }
+
+    final List<double> pts = settings.effectivePoints;
+    Offset point(int r, int c) {
+      final int i = (r * settings.cols + c) * 2;
+      return at(pts[i], pts[i + 1]);
+    }
+
+    final Paint linePaint = Paint()
+      ..color = VydraColors.silver.withValues(alpha: 0.75)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+    for (int r = 0; r < settings.rows; r++) {
+      final Path path = Path();
+      for (int c = 0; c < settings.cols; c++) {
+        final Offset p = point(r, c);
+        if (c == 0) {
+          path.moveTo(p.dx, p.dy);
+        } else {
+          path.lineTo(p.dx, p.dy);
+        }
+      }
+      canvas.drawPath(path, linePaint);
+    }
+    for (int c = 0; c < settings.cols; c++) {
+      final Path path = Path();
+      for (int r = 0; r < settings.rows; r++) {
+        final Offset p = point(r, c);
+        if (r == 0) {
+          path.moveTo(p.dx, p.dy);
+        } else {
+          path.lineTo(p.dx, p.dy);
+        }
+      }
+      canvas.drawPath(path, linePaint);
+    }
+    for (int r = 0; r < settings.rows; r++) {
+      for (int c = 0; c < settings.cols; c++) {
+        handle(point(r, c),
+            activeIndex == r * settings.cols + c);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WarpOverlayPainter oldDelegate) =>
+      oldDelegate.settings != settings ||
+      oldDelegate.activeIndex != activeIndex;
 }
 
 /// Pen-tool hit + display geometry, shared by the stage
