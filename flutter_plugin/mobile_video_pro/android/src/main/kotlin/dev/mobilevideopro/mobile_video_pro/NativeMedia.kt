@@ -112,6 +112,11 @@ internal class NativeMediaEngine(
         // [glowStrength] 0..1 scales its spread and alpha.
         val glowColorArgb: Long? = null,
         val glowStrength: Double = 0.6,
+        // Manual Captions: [captionBgArgb] (null = no pill) is
+        // baked into the text bitmap as a translucent rounded
+        // box behind the glyphs (see textTexture), matching
+        // the stage preview's caption pill.
+        val captionBgArgb: Long? = null,
         // Curves & Time (Phase C): free geometry for video
         // overlays — when [fracGeom] is set, x/y are the CENTRE
         // as frame fractions and width the width as a fraction
@@ -2414,19 +2419,59 @@ internal class NativeMediaEngine(
                 }
                 val fm = paint.fontMetrics
                 val lineH = fm.descent - fm.ascent
-                // No glow: the pad is exactly the pre-glow one,
-                // so unglowing texts render bit-identically.
+                // No glow, no pill: the pad is exactly the
+                // pre-glow one, so plain texts render
+                // bit-identically. A caption pill (Manual
+                // Captions) widens the pad so the box can hug
+                // the words with real padding — the bitmap
+                // grows, the glyphs keep their size, and the
+                // quad stays centred on the same point, exactly
+                // like the preview's pill container.
+                val bgArgb = spec.captionBgArgb
                 val pad = fontPx * 0.35f + glowRadius +
                     (if (glowPaint != null) 2f else 0f)
-                val bmpW = (maxW + pad * 2).toInt().coerceAtLeast(2)
-                val bmpH = (lineH * lines.size + pad * 2).toInt()
+                val padX = if (bgArgb != null) {
+                    fontPx * 0.62f + glowRadius
+                } else {
+                    pad
+                }
+                val padY = if (bgArgb != null) {
+                    fontPx * 0.38f + glowRadius
+                } else {
+                    pad
+                }
+                val bmpW = (maxW + padX * 2).toInt().coerceAtLeast(2)
+                val bmpH = (lineH * lines.size + padY * 2).toInt()
                     .coerceAtLeast(2)
                 val bitmap = android.graphics.Bitmap.createBitmap(
                     bmpW, bmpH, android.graphics.Bitmap.Config.ARGB_8888
                 )
                 val canvas = android.graphics.Canvas(bitmap)
+                if (bgArgb != null) {
+                    // The pill first, under glow and glyphs:
+                    // inset by the glow spread so a halo is
+                    // never clipped by the box edge.
+                    val bgPaint = android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG
+                    )
+                    bgPaint.color = android.graphics.Color.argb(
+                        ((bgArgb shr 24) and 0xFF).toInt(),
+                        ((bgArgb shr 16) and 0xFF).toInt(),
+                        ((bgArgb shr 8) and 0xFF).toInt(),
+                        (bgArgb and 0xFF).toInt()
+                    )
+                    val insetX = glowRadius + fontPx * 0.10f
+                    val insetY = glowRadius + fontPx * 0.08f
+                    canvas.drawRoundRect(
+                        android.graphics.RectF(
+                            insetX, insetY,
+                            bmpW - insetX, bmpH - insetY
+                        ),
+                        fontPx * 0.28f, fontPx * 0.28f, bgPaint
+                    )
+                }
                 if (glowPaint != null) {
-                    var glowBaseline = pad - fm.ascent
+                    var glowBaseline = padY - fm.ascent
                     for (line in lines) {
                         canvas.drawText(
                             line, bmpW / 2f, glowBaseline, glowPaint
@@ -2434,7 +2479,7 @@ internal class NativeMediaEngine(
                         glowBaseline += lineH
                     }
                 }
-                var baseline = pad - fm.ascent
+                var baseline = padY - fm.ascent
                 for (line in lines) {
                     canvas.drawText(line, bmpW / 2f, baseline, paint)
                     baseline += lineH

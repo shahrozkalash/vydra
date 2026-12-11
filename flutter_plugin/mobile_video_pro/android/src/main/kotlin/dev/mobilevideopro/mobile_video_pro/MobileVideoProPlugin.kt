@@ -2099,6 +2099,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     glowStrength =
                         (map?.get("glowStrength") as? Number)?.toDouble()
                             ?.coerceIn(0.0, 1.0) ?: 0.6,
+                    // Manual Captions: the caption pill colour
+                    // (absent = no pill).
+                    captionBgArgb =
+                        (map?.get("captionBgArgb") as? Number)?.toLong(),
                     // Curves & Time (Phase C): free geometry,
                     // blend mode, per-overlay blur, mask and the
                     // brush-cutout paint mask.
@@ -4658,15 +4662,20 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val vanish = layer["vanish"] as? Map<String, Any?>
         @Suppress("UNCHECKED_CAST")
         val liquify = layer["liquify"] as? Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val warp = layer["warp"] as? Map<String, Any?>
         val clarity = ((layer["clarity"] as? Number)
             ?.toDouble() ?: 0.0).coerceIn(0.0, 1.0)
         @Suppress("UNCHECKED_CAST")
         val bgErase = layer["bgErase"] as? Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val enhancer = layer["enhancer"] as? Map<String, Any?>
         val blendIf = parseBlendIf(layer)
         val maskPath = layer["maskPath"] as? String
         if (cube == null && qual == null && recolour == null &&
-            vanish == null && liquify == null && clarity <= 0.0 &&
-            bgErase == null
+            vanish == null && liquify == null && warp == null &&
+            clarity <= 0.0 &&
+            bgErase == null && enhancer == null
         ) return
         val matte = layer["qualifierMatte"] == true && qual != null
         val span = (size - 1).toDouble()
@@ -4776,6 +4785,13 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 }
             }
         }
+        if (enhancer != null) {
+            // Enhancer (+96) trained restoration over the
+            // graded / qualified stage, before Clarity so
+            // Clarity can add bite back over the restored
+            // picture. No-ops safely on a missing model.
+            stage = applyEnhancer(stage, w, h, enhancer)
+        }
         if (clarity > 0.0) {
             // Clarity (+95) midtone local contrast over the
             // graded / qualified stage, before the dye — the
@@ -4807,11 +4823,25 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             // jawline shows, the double-chin workflow).
             stage = applyLiquify(stage, w, h, liquify)
         }
-        if (maskAlpha == null && blendIf == null) {
+        if (warp != null) {
+            // Warp (+96) grid / puppet warp, last in geometry
+            // order after vanish and liquify. For puppet the
+            // painted mask is the deform region itself
+            // (applyWarp feathers the field by the mask
+            // interior and leaves outside pixels untouched),
+            // so it must not ALSO reveal-gate below; grid
+            // keeps the usual reveal-gating. Blend If still
+            // gates either way.
+            stage = applyWarp(stage, w, h, warp, maskAlpha)
+        }
+        val gateMask =
+            if (warp != null && warpPuppetActive(warp)) null
+            else maskAlpha
+        if (gateMask == null && blendIf == null) {
             stage.copyInto(acc)
             return
         }
-        var weightMask = maskAlpha
+        var weightMask = gateMask
         if (recolour != null && weightMask != null) {
             val feather = ((recolour["feather"] as? Number)
                 ?.toDouble() ?: 0.15).coerceIn(0.0, 1.0)
@@ -4848,6 +4878,323 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     (mix(8) shl 8) or mix(0)
             }
         }
+    }
+
+
+    // Enhancer (+96) session cache: model load is not
+    // per-render work (the Finder cutoutSession pattern in
+    // NativeMedia.kt). Guarded by enhancerLock — preview
+    // and export composites can overlap, and one session
+    // must not run two inferences at once.
+    private var enhancerEnv: ai.onnxruntime.OrtEnvironment? = null
+    private var enhancerSession: ai.onnxruntime.OrtSession? = null
+    private var enhancerModelPath: String? = null
+    private val enhancerLock = Any()
+
+    private fun enhancerSessionFor(
+        modelPath: String
+    ): ai.onnxruntime.OrtSession {
+        val existing = enhancerSession
+        if (existing != null && enhancerModelPath == modelPath) {
+            return existing
+        }
+        val env = enhancerEnv
+            ?: ai.onnxruntime.OrtEnvironment.getEnvironment()
+                .also { enhancerEnv = it }
+        val options = ai.onnxruntime.OrtSession.SessionOptions()
+        val session = env.createSession(modelPath, options)
+        enhancerSession = session
+        enhancerModelPath = modelPath
+        return session
+    }
+
+    /** Tile origins along one axis for the Enhancer: 512px
+     *  tiles on a 448px stride (64px overlap), the last tile
+     *  clamped flush to the far edge; an axis shorter than
+     *  one tile gets a single origin at 0 and edge-replicated
+     *  sampling inside the tile. */
+    private fun enhancerOrigins(dim: Int): IntArray {
+        if (dim <= 512) return intArrayOf(0)
+        val origins = ArrayList<Int>()
+        var o = 0
+        while (o + 512 < dim) {
+            origins.add(o)
+            o += 448
+        }
+        val last = dim - 512
+        if (origins.isEmpty() || origins[origins.size - 1] != last) {
+            origins.add(last)
+        }
+        return origins.toIntArray()
+    }
+
+    /** Feather weight of tile-local coordinate [t] (0..511)
+     *  for a tile at [origin] on an axis of length [dim]:
+     *  ramps 0->1 across the 64px overlap at each interior
+     *  edge, 1 at an edge that is the image edge itself.
+     *  The tile weight is wx * wy, so the normaliser over
+     *  the whole grid separates into Wx(x) * Wy(y). */
+    private fun enhancerAxisWeight(
+        t: Int,
+        origin: Int,
+        dim: Int
+    ): Float {
+        var weight = 1.0f
+        if (origin > 0) {
+            weight = min(weight, (t + 1) / 64.0f)
+        }
+        if (origin + 512 < dim) {
+            weight = min(weight, (512 - t) / 64.0f)
+        }
+        return weight.coerceIn(0.0f, 1.0f)
+    }
+
+    /** Laplacian-variance sharpness of a luma field built on
+     *  the fly: luma(i) = origLuma(i) + s * (enhLuma(i) -
+     *  origLuma(i)). Interior pixels with alpha 0 (or a
+     *  transparent neighbour) are skipped, matching the
+     *  pass leaving a == 0 pixels untouched. Returns 0 when
+     *  there is nothing measurable. */
+    private fun enhancerSharpness(
+        stage: IntArray,
+        origLuma: FloatArray,
+        enhLuma: FloatArray,
+        w: Int,
+        h: Int,
+        s: Double
+    ): Double {
+        if (w < 3 || h < 3) return 0.0
+        fun luma(i: Int): Double =
+            origLuma[i] + s * (enhLuma[i] - origLuma[i])
+        var count = 0L
+        var sum = 0.0
+        var sumSq = 0.0
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val i = row + x
+                if (((stage[i] ushr 24) and 0xFF) == 0 ||
+                    ((stage[i - 1] ushr 24) and 0xFF) == 0 ||
+                    ((stage[i + 1] ushr 24) and 0xFF) == 0 ||
+                    ((stage[i - w] ushr 24) and 0xFF) == 0 ||
+                    ((stage[i + w] ushr 24) and 0xFF) == 0
+                ) {
+                    continue
+                }
+                val lap = luma(i - 1) + luma(i + 1) +
+                    luma(i - w) + luma(i + w) - 4.0 * luma(i)
+                count++
+                sum += lap
+                sumSq += lap * lap
+            }
+        }
+        if (count == 0L) return 0.0
+        val mean = sum / count
+        return sumSq / count - mean * mean
+    }
+
+    /** Enhancer (+96): tiled MobileEnhanceNet restoration.
+     *  Contract (VERIFICATION_enhancer_trained.md): input
+     *  `degraded_rgb` float [1,3,512,512], RGB 0..1; output
+     *  `clean_rgb` [1,3,512,512], clamped 0..1. Tiles run at
+     *  native resolution with 64px feathered overlap, edge
+     *  tiles clamped (edge-replicated when the canvas is
+     *  smaller than a tile). The restored picture blends
+     *  with the original by strength under a SHARPNESS GATE:
+     *  full strength over-smooths decent photos (measured
+     *  sunset sharpness 6.45 -> 4.93), so the effective
+     *  strength halves repeatedly until the blend's
+     *  Laplacian-variance sharpness is at least the
+     *  original's (or strength reaches ~0, an exact no-op).
+     *  Alpha is preserved; a == 0 pixels are untouched. A
+     *  missing/unreadable model or any inference failure
+     *  returns the input unchanged — never crash a composite. */
+    private fun applyEnhancer(
+        stage: IntArray,
+        w: Int,
+        h: Int,
+        enhancer: Map<String, Any?>
+    ): IntArray {
+        val strength = ((enhancer["strength"] as? Number)
+            ?.toDouble() ?: 0.0).coerceIn(0.0, 1.0)
+        val modelPath = enhancer["modelPath"] as? String
+        if (strength <= 0.0 || modelPath.isNullOrEmpty() ||
+            w <= 0 || h <= 0
+        ) {
+            return stage
+        }
+        val modelFile = File(modelPath)
+        if (!modelFile.isFile || modelFile.length() <= 0L) {
+            return stage
+        }
+        return try {
+            synchronized(enhancerLock) {
+                enhancerTiled(stage, w, h, strength, modelPath)
+            }
+        } catch (t: Throwable) {
+            stage
+        }
+    }
+
+    private fun enhancerTiled(
+        stage: IntArray,
+        w: Int,
+        h: Int,
+        strength: Double,
+        modelPath: String
+    ): IntArray {
+        val session = enhancerSessionFor(modelPath)
+        val env = enhancerEnv
+            ?: ai.onnxruntime.OrtEnvironment.getEnvironment()
+        val tile = 512
+        val plane = tile * tile
+        val originsX = enhancerOrigins(w)
+        val originsY = enhancerOrigins(h)
+        // Separable normaliser Wx(x) * Wy(y).
+        val weightX = FloatArray(w)
+        for (ox in originsX) {
+            for (tx in 0 until tile) {
+                val x = ox + tx
+                if (x >= w) break
+                weightX[x] += enhancerAxisWeight(tx, ox, w)
+            }
+        }
+        val weightY = FloatArray(h)
+        for (oy in originsY) {
+            for (ty in 0 until tile) {
+                val y = oy + ty
+                if (y >= h) break
+                weightY[y] += enhancerAxisWeight(ty, oy, h)
+            }
+        }
+        // Weighted restored RGB numerator, 0..255 scale.
+        val accum = FloatArray(3 * w * h)
+        val input = FloatArray(3 * plane)
+        for (oy in originsY) {
+            for (ox in originsX) {
+                for (ty in 0 until tile) {
+                    val sy = min(oy + ty, h - 1)
+                    val rowBase = sy * w
+                    val tileRow = ty * tile
+                    for (tx in 0 until tile) {
+                        val sx = min(ox + tx, w - 1)
+                        val px = stage[rowBase + sx]
+                        val o = tileRow + tx
+                        input[o] =
+                            ((px shr 16) and 0xFF) / 255.0f
+                        input[plane + o] =
+                            ((px shr 8) and 0xFF) / 255.0f
+                        input[2 * plane + o] =
+                            (px and 0xFF) / 255.0f
+                    }
+                }
+                val tensor = ai.onnxruntime.OnnxTensor.createTensor(
+                    env,
+                    java.nio.FloatBuffer.wrap(input),
+                    longArrayOf(1, 3, 512, 512)
+                )
+                val clean: Array<Array<Array<FloatArray>>> = try {
+                    val result = session.run(
+                        mapOf("degraded_rgb" to tensor)
+                    )
+                    try {
+                        @Suppress("UNCHECKED_CAST")
+                        result[0].value
+                            as Array<Array<Array<FloatArray>>>
+                    } finally {
+                        result.close()
+                    }
+                } finally {
+                    tensor.close()
+                }
+                val channels = clean[0]
+                for (ty in 0 until tile) {
+                    val y = oy + ty
+                    if (y >= h) break
+                    val wy = enhancerAxisWeight(ty, oy, h)
+                    if (wy <= 0.0f) continue
+                    val rowBase = y * w
+                    for (tx in 0 until tile) {
+                        val x = ox + tx
+                        if (x >= w) break
+                        val weight = wy *
+                            enhancerAxisWeight(tx, ox, w)
+                        if (weight <= 0.0f) continue
+                        val i = rowBase + x
+                        accum[i] += weight *
+                            channels[0][ty][tx]
+                                .coerceIn(0.0f, 1.0f) * 255.0f
+                        accum[w * h + i] += weight *
+                            channels[1][ty][tx]
+                                .coerceIn(0.0f, 1.0f) * 255.0f
+                        accum[2 * w * h + i] += weight *
+                            channels[2][ty][tx]
+                                .coerceIn(0.0f, 1.0f) * 255.0f
+                    }
+                }
+            }
+        }
+        // Luma fields for the sharpness gate.
+        val origLuma = FloatArray(w * h)
+        val enhLuma = FloatArray(w * h)
+        for (y in 0 until h) {
+            val rowBase = y * w
+            for (x in 0 until w) {
+                val i = rowBase + x
+                val px = stage[i]
+                origLuma[i] = (0.2126f * ((px shr 16) and 0xFF) +
+                    0.7152f * ((px shr 8) and 0xFF) +
+                    0.0722f * (px and 0xFF))
+                val norm = weightX[x] * weightY[y]
+                enhLuma[i] = if (norm > 0.0f) {
+                    (0.2126f * accum[i] +
+                        0.7152f * accum[w * h + i] +
+                        0.0722f * accum[2 * w * h + i]) / norm
+                } else {
+                    origLuma[i]
+                }
+            }
+        }
+        // The gate: halve until no softer than the original.
+        val originalSharpness = enhancerSharpness(
+            stage, origLuma, enhLuma, w, h, 0.0
+        )
+        var effective = strength
+        while (effective >= 0.001 &&
+            enhancerSharpness(
+                stage, origLuma, enhLuma, w, h, effective
+            ) < originalSharpness
+        ) {
+            effective /= 2.0
+        }
+        if (effective < 0.001) return stage
+        val out = IntArray(stage.size)
+        for (y in 0 until h) {
+            val rowBase = y * w
+            for (x in 0 until w) {
+                val i = rowBase + x
+                val px = stage[i]
+                val a = (px ushr 24) and 0xFF
+                val norm = weightX[x] * weightY[y]
+                if (a == 0 || norm <= 0.0f) {
+                    out[i] = px
+                    continue
+                }
+                fun blend(shift: Int, channel: Int): Int {
+                    val original =
+                        ((px shr shift) and 0xFF).toDouble()
+                    val restored =
+                        (accum[channel * w * h + i] / norm)
+                            .toDouble()
+                    return (original +
+                        (restored - original) * effective)
+                        .roundToInt().coerceIn(0, 255)
+                }
+                out[i] = (a shl 24) or (blend(16, 0) shl 16) or
+                    (blend(8, 1) shl 8) or blend(0, 2)
+            }
+        }
+        return out
     }
 
     /** Rec.709 luma of a packed ARGB pixel, 0..1. */
@@ -5573,6 +5920,443 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     py += 0.6 * resY
                 }
                 out[y * w + x] = vanishSample(stage, w, h, px, py)
+            }
+        }
+        return out
+    }
+
+
+    /** True when [warp] is an active puppet warp (a pin
+     *  whose target moved): its mask is the deform region,
+     *  not a reveal gate. */
+    private fun warpPuppetActive(
+        warp: Map<String, Any?>
+    ): Boolean {
+        if (warp["mode"] != "puppet") return false
+        @Suppress("UNCHECKED_CAST")
+        val pins = warp["pins"] as? List<Number> ?: return false
+        var i = 0
+        while (i + 3 < pins.size) {
+            val dx = pins[i + 2].toDouble() -
+                pins[i].toDouble()
+            val dy = pins[i + 3].toDouble() -
+                pins[i + 1].toDouble()
+            if (kotlin.math.abs(dx) > 0.0005 ||
+                kotlin.math.abs(dy) > 0.0005
+            ) return true
+            i += 4
+        }
+        return false
+    }
+
+    /** Warp (+96): tools/warp_tools.py grid_warp /
+     *  puppet_warp over the accumulated stack. Settings
+     *  arrive as canvas fractions; pixel coords run
+     *  0..w-1 / 0..h-1, so fractions multiply by
+     *  (w - 1) / (h - 1) and the identity grid's edge
+     *  points sit on the edge pixels.
+     *
+     *  GRID: control displacements (destination minus
+     *  identity) bilinearly interpolated into a dense
+     *  field over the support bbox (the cells touching a
+     *  moved control point).
+     *
+     *  PUPPET: MLS-rigid pins (Schaefer et al. 2006,
+     *  alpha = 1) evaluated per pixel into the dense field,
+     *  multiplied by the mask-interior weight: the mask
+     *  binarised at alpha > 0.5, 0 outside it, ramping to 1
+     *  over feather * short side inside it. The interior
+     *  distance is a two-pass chamfer (Chebyshev) distance
+     *  transform — erosions-survived = distance to the
+     *  nearest outside pixel minus 1 — not literal
+     *  erosions. No mask = the whole frame is deformable
+     *  (weight 1 everywhere). With a mask, only mask pixels
+     *  are written, so outside is byte-identical.
+     *
+     *  Rendering inverts the field like the Python engine:
+     *  seed p = q - D(q), three fixed-point iterations
+     *  p = q - D(p), bilinear sample (vanishSample). The
+     *  field lives in a bbox-local FloatArray pair. An
+     *  identity warp returns the stage untouched. */
+    private fun applyWarp(
+        stage: IntArray,
+        w: Int,
+        h: Int,
+        warp: Map<String, Any?>,
+        maskAlpha: FloatArray?
+    ): IntArray {
+        if (w < 2 || h < 2) return stage
+        val puppet = warp["mode"] == "puppet"
+        // Field support bbox (inclusive) + field arrays,
+        // filled by the mode branches below.
+        var fx0 = 0
+        var fy0 = 0
+        var fx1 = w - 1
+        var fy1 = h - 1
+        var fieldX: FloatArray
+        var fieldY: FloatArray
+        var maxDisp = 0.0
+        // Puppet-with-mask write restriction.
+        var maskBool: BooleanArray? = null
+        if (!puppet) {
+            val rows = ((warp["rows"] as? Number)?.toInt()
+                ?: 4).coerceIn(2, 8)
+            val cols = ((warp["cols"] as? Number)?.toInt()
+                ?: 4).coerceIn(2, 8)
+            @Suppress("UNCHECKED_CAST")
+            val rawPoints = warp["points"] as? List<Number>
+                ?: return stage
+            if (rawPoints.size != rows * cols * 2) return stage
+            val ctrlX = DoubleArray(rows * cols)
+            val ctrlY = DoubleArray(rows * cols)
+            var minRow = rows
+            var maxRow = -1
+            var minCol = cols
+            var maxCol = -1
+            for (r in 0 until rows) {
+                for (c in 0 until cols) {
+                    val i = (r * cols + c) * 2
+                    val dx = (rawPoints[i].toDouble() -
+                        c.toDouble() / (cols - 1)) * (w - 1)
+                    val dy = (rawPoints[i + 1].toDouble() -
+                        r.toDouble() / (rows - 1)) * (h - 1)
+                    if (!dx.isFinite() || !dy.isFinite()) {
+                        return stage
+                    }
+                    ctrlX[r * cols + c] = dx
+                    ctrlY[r * cols + c] = dy
+                    val mag = kotlin.math.sqrt(dx * dx + dy * dy)
+                    if (mag > maxDisp) maxDisp = mag
+                    if (dx != 0.0 || dy != 0.0) {
+                        if (r < minRow) minRow = r
+                        if (r > maxRow) maxRow = r
+                        if (c < minCol) minCol = c
+                        if (c > maxCol) maxCol = c
+                    }
+                }
+            }
+            if (maxDisp < 0.001 || maxRow < 0) return stage
+            // Support: the cells touching a moved control
+            // point, i.e. one cell beyond the moved range.
+            fx0 = max(
+                0,
+                kotlin.math.floor(
+                    (minCol - 1).coerceAtLeast(0).toDouble() /
+                        (cols - 1) * (w - 1)
+                ).toInt()
+            )
+            fx1 = min(
+                w - 1,
+                kotlin.math.ceil(
+                    (maxCol + 1).coerceAtMost(cols - 1)
+                        .toDouble() / (cols - 1) * (w - 1)
+                ).toInt()
+            )
+            fy0 = max(
+                0,
+                kotlin.math.floor(
+                    (minRow - 1).coerceAtLeast(0).toDouble() /
+                        (rows - 1) * (h - 1)
+                ).toInt()
+            )
+            fy1 = min(
+                h - 1,
+                kotlin.math.ceil(
+                    (maxRow + 1).coerceAtMost(rows - 1)
+                        .toDouble() / (rows - 1) * (h - 1)
+                ).toInt()
+            )
+            val fw = fx1 - fx0 + 1
+            val fh = fy1 - fy0 + 1
+            fieldX = FloatArray(fw * fh)
+            fieldY = FloatArray(fw * fh)
+            for (y in fy0..fy1) {
+                val gy = (y.toDouble() * (rows - 1) / (h - 1))
+                    .coerceIn(0.0, (rows - 1).toDouble())
+                val r0 = gy.toInt()
+                val r1 = min(r0 + 1, rows - 1)
+                val ty = gy - r0
+                for (x in fx0..fx1) {
+                    val gx = (x.toDouble() * (cols - 1) /
+                        (w - 1)).coerceIn(
+                        0.0, (cols - 1).toDouble()
+                    )
+                    val c0 = gx.toInt()
+                    val c1 = min(c0 + 1, cols - 1)
+                    val tx = gx - c0
+                    fun bilinear(ctrl: DoubleArray): Double {
+                        val top = ctrl[r0 * cols + c0] *
+                            (1 - tx) + ctrl[r0 * cols + c1] * tx
+                        val bot = ctrl[r1 * cols + c0] *
+                            (1 - tx) + ctrl[r1 * cols + c1] * tx
+                        return top * (1 - ty) + bot * ty
+                    }
+                    val idx = (y - fy0) * fw + (x - fx0)
+                    fieldX[idx] = bilinear(ctrlX).toFloat()
+                    fieldY[idx] = bilinear(ctrlY).toFloat()
+                }
+            }
+        } else {
+            @Suppress("UNCHECKED_CAST")
+            val rawPins = warp["pins"] as? List<Number>
+                ?: return stage
+            val pinCount = min(rawPins.size / 4, 24)
+            if (pinCount < 1) return stage
+            val fromX = DoubleArray(pinCount)
+            val fromY = DoubleArray(pinCount)
+            val toX = DoubleArray(pinCount)
+            val toY = DoubleArray(pinCount)
+            var anyMoved = false
+            for (i in 0 until pinCount) {
+                fromX[i] = rawPins[i * 4].toDouble() * (w - 1)
+                fromY[i] =
+                    rawPins[i * 4 + 1].toDouble() * (h - 1)
+                toX[i] =
+                    rawPins[i * 4 + 2].toDouble() * (w - 1)
+                toY[i] =
+                    rawPins[i * 4 + 3].toDouble() * (h - 1)
+                if (!fromX[i].isFinite() ||
+                    !fromY[i].isFinite() ||
+                    !toX[i].isFinite() || !toY[i].isFinite()
+                ) return stage
+                if (kotlin.math.abs(toX[i] - fromX[i]) > 0.001 ||
+                    kotlin.math.abs(toY[i] - fromY[i]) > 0.001
+                ) anyMoved = true
+            }
+            if (!anyMoved) return stage
+            val featherPx = (((warp["feather"] as? Number)
+                ?.toDouble() ?: 0.012).coerceIn(0.0, 0.1)) *
+                min(w, h)
+            // Interior weight over the field bbox; null mask
+            // = whole frame, weight 1.
+            var weight: FloatArray? = null
+            if (maskAlpha != null) {
+                val mb = BooleanArray(w * h)
+                maskBool = mb
+                var mMinX = w
+                var mMaxX = -1
+                var mMinY = h
+                var mMaxY = -1
+                for (y in 0 until h) {
+                    for (x in 0 until w) {
+                        if (maskAlpha[y * w + x] > 0.5f) {
+                            mb[y * w + x] = true
+                            if (x < mMinX) mMinX = x
+                            if (x > mMaxX) mMaxX = x
+                            if (y < mMinY) mMinY = y
+                            if (y > mMaxY) mMaxY = y
+                        }
+                    }
+                }
+                if (mMaxX < 0) return stage
+                fx0 = mMinX; fx1 = mMaxX
+                fy0 = mMinY; fy1 = mMaxY
+                val fw = fx1 - fx0 + 1
+                val fh = fy1 - fy0 + 1
+                weight = FloatArray(fw * fh)
+                if (featherPx <= 0.0) {
+                    for (y in fy0..fy1) {
+                        for (x in fx0..fx1) {
+                            if (mb[y * w + x]) {
+                                weight[(y - fy0) * fw +
+                                    (x - fx0)] = 1f
+                            }
+                        }
+                    }
+                } else {
+                    // Two-pass chamfer Chebyshev distance to
+                    // the nearest outside pixel (outside the
+                    // canvas counts as outside, like the
+                    // Python engine's padded erosions).
+                    val inf = 1e9f
+                    val dist = FloatArray(fw * fh) { inf }
+                    for (y in fy0..fy1) {
+                        for (x in fx0..fx1) {
+                            if (!mb[y * w + x]) {
+                                dist[(y - fy0) * fw +
+                                    (x - fx0)] = 0f
+                            }
+                        }
+                    }
+                    fun distAt(x: Int, y: Int): Float {
+                        if (x < 0 || x >= w || y < 0 ||
+                            y >= h
+                        ) return 0f
+                        if (x < fx0 || x > fx1 || y < fy0 ||
+                            y > fy1
+                        ) {
+                            // Outside the mask bbox is
+                            // outside the mask by construction.
+                            return 0f
+                        }
+                        return dist[(y - fy0) * fw + (x - fx0)]
+                    }
+                    for (y in fy0..fy1) {
+                        for (x in fx0..fx1) {
+                            val idx = (y - fy0) * fw + (x - fx0)
+                            if (dist[idx] == 0f) continue
+                            var d = dist[idx]
+                            d = min(d, distAt(x - 1, y) + 1f)
+                            d = min(d, distAt(x - 1, y - 1) + 1f)
+                            d = min(d, distAt(x, y - 1) + 1f)
+                            d = min(d, distAt(x + 1, y - 1) + 1f)
+                            dist[idx] = d
+                        }
+                    }
+                    for (y in fy1 downTo fy0) {
+                        for (x in fx1 downTo fx0) {
+                            val idx = (y - fy0) * fw + (x - fx0)
+                            if (dist[idx] == 0f) continue
+                            var d = dist[idx]
+                            d = min(d, distAt(x + 1, y) + 1f)
+                            d = min(d, distAt(x + 1, y + 1) + 1f)
+                            d = min(d, distAt(x, y + 1) + 1f)
+                            d = min(d, distAt(x - 1, y + 1) + 1f)
+                            dist[idx] = d
+                        }
+                    }
+                    for (i in dist.indices) {
+                        // Erosions survived = distance - 1.
+                        val survived = dist[i].toDouble() - 1.0
+                        weight[i] = (survived / featherPx)
+                            .coerceIn(0.0, 1.0).toFloat()
+                    }
+                }
+            }
+            val fw = fx1 - fx0 + 1
+            val fh = fy1 - fy0 + 1
+            fieldX = FloatArray(fw * fh)
+            fieldY = FloatArray(fw * fh)
+            val wts = DoubleArray(pinCount)
+            for (y in fy0..fy1) {
+                for (x in fx0..fx1) {
+                    val idx = (y - fy0) * fw + (x - fx0)
+                    val wgt = weight?.get(idx)?.toDouble()
+                        ?: 1.0
+                    if (wgt <= 0.0) continue
+                    var wsum = 0.0
+                    var pStarX = 0.0
+                    var pStarY = 0.0
+                    var qStarX = 0.0
+                    var qStarY = 0.0
+                    for (i in 0 until pinCount) {
+                        val dx = x - fromX[i]
+                        val dy = y - fromY[i]
+                        val wi = 1.0 / max(
+                            dx * dx + dy * dy, 1e-12
+                        )
+                        wts[i] = wi
+                        wsum += wi
+                        pStarX += wi * fromX[i]
+                        pStarY += wi * fromY[i]
+                        qStarX += wi * toX[i]
+                        qStarY += wi * toY[i]
+                    }
+                    pStarX /= wsum; pStarY /= wsum
+                    qStarX /= wsum; qStarY /= wsum
+                    var denom = 0.0
+                    var aRe = 0.0
+                    var aIm = 0.0
+                    for (i in 0 until pinCount) {
+                        val phx = fromX[i] - pStarX
+                        val phy = fromY[i] - pStarY
+                        val qhx = toX[i] - qStarX
+                        val qhy = toY[i] - qStarY
+                        denom += wts[i] *
+                            (phx * phx + phy * phy)
+                        aRe += wts[i] *
+                            (phx * qhx + phy * qhy)
+                        aIm += wts[i] *
+                            (phx * qhy - phy * qhx)
+                    }
+                    var rotRe = 1.0
+                    var rotIm = 0.0
+                    if (denom > 1e-12) {
+                        aRe /= denom; aIm /= denom
+                        val aAbs = kotlin.math.sqrt(
+                            aRe * aRe + aIm * aIm
+                        )
+                        if (aAbs > 1e-12) {
+                            rotRe = aRe / aAbs
+                            rotIm = aIm / aAbs
+                        }
+                    }
+                    val vx = x - pStarX
+                    val vy = y - pStarY
+                    val dispX = (qStarX + rotRe * vx -
+                        rotIm * vy - x) * wgt
+                    val dispY = (qStarY + rotIm * vx +
+                        rotRe * vy - y) * wgt
+                    fieldX[idx] = dispX.toFloat()
+                    fieldY[idx] = dispY.toFloat()
+                    val mag = kotlin.math.sqrt(
+                        dispX * dispX + dispY * dispY
+                    )
+                    if (mag > maxDisp) maxDisp = mag
+                }
+            }
+            if (maxDisp < 0.001) return stage
+        }
+        val fw = fx1 - fx0 + 1
+        val fh = fy1 - fy0 + 1
+        fun fieldAt(sx: Double, sy: Double): DoubleArray {
+            // Bilinear field sample, 0 outside the support
+            // bbox (the field is exactly 0 there), edge-
+            // clamped inside it.
+            if (sx < fx0 - 1 || sx > fx1 + 1 ||
+                sy < fy0 - 1 || sy > fy1 + 1
+            ) {
+                return doubleArrayOf(0.0, 0.0)
+            }
+            val lx = (sx - fx0).coerceIn(
+                0.0, (fw - 1).toDouble()
+            )
+            val ly = (sy - fy0).coerceIn(
+                0.0, (fh - 1).toDouble()
+            )
+            val ix = lx.toInt()
+            val iy = ly.toInt()
+            val jx = min(ix + 1, fw - 1)
+            val jy = min(iy + 1, fh - 1)
+            val tx = lx - ix
+            val ty = ly - iy
+            fun sample(field: FloatArray): Double {
+                val c00 = field[iy * fw + ix].toDouble()
+                val c10 = field[iy * fw + jx].toDouble()
+                val c01 = field[jy * fw + ix].toDouble()
+                val c11 = field[jy * fw + jx].toDouble()
+                val top = c00 * (1 - tx) + c10 * tx
+                val bot = c01 * (1 - tx) + c11 * tx
+                return top * (1 - ty) + bot * ty
+            }
+            return doubleArrayOf(sample(fieldX), sample(fieldY))
+        }
+        val pad = kotlin.math.ceil(maxDisp).toInt() + 2
+        val rx0 = max(0, fx0 - pad)
+        val ry0 = max(0, fy0 - pad)
+        val rx1 = min(w - 1, fx1 + pad)
+        val ry1 = min(h - 1, fy1 + pad)
+        val out = stage.copyOf()
+        val writeMask = maskBool
+        for (y in ry0..ry1) {
+            for (x in rx0..rx1) {
+                // Puppet with a mask writes mask pixels only:
+                // outside stays byte-identical.
+                if (writeMask != null &&
+                    !writeMask[y * w + x]
+                ) {
+                    continue
+                }
+                val d0 = fieldAt(x.toDouble(), y.toDouble())
+                var px = x - d0[0]
+                var py = y - d0[1]
+                for (iter in 0 until 3) {
+                    val d = fieldAt(px, py)
+                    px = x - d[0]
+                    py = y - d[1]
+                }
+                out[y * w + x] =
+                    vanishSample(stage, w, h, px, py)
             }
         }
         return out
@@ -7679,6 +8463,16 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             else -> null
         }
 
+    /** Subtitle MIME by extension (Manual Captions): an
+     *  exported .srt/.vtt shares as text, not as the video
+     *  fallback below. */
+    private fun subtitleMimeFor(file: File): String? =
+        when (file.extension.lowercase()) {
+            "srt" -> "application/x-subrip"
+            "vtt" -> "text/vtt"
+            else -> null
+        }
+
     /** Publishes a still into the gallery's Pictures/Vydra
      *  album — the image twin of the video path below. */
     private fun publishImageToGallery(
@@ -7948,7 +8742,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             val uri = FileProvider.getUriForFile(appContext, authority, file)
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = imageMimeFor(file) ?: audioMimeFor(file)
-                    ?: videoMimeFor(file)
+                    ?: subtitleMimeFor(file) ?: videoMimeFor(file)
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

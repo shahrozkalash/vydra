@@ -29,8 +29,10 @@ class PhotoCompositeLayer {
     this.blendIf,
     this.autoBlend,
     this.liquify,
+    this.warp,
     this.clarity = 0.0,
     this.bgErase,
+    this.enhancer,
   });
 
   /// 'image' | 'solid' | 'adjustment'. Text and shape layers
@@ -132,6 +134,20 @@ class PhotoCompositeLayer {
   /// bit-exact.
   final Map<String, Object?>? liquify;
 
+  /// Adjustment layers: Warp (+96) as the map
+  /// WarpSettings.toNativeMap builds (mode grid|puppet,
+  /// rows/cols, flat canvas-fraction points or pins,
+  /// feather). The native pass builds the dense displacement
+  /// field (tools/warp_tools.py grid_warp / puppet_warp
+  /// maths: bilinear control displacements, or MLS-rigid
+  /// pins feathered by the mask interior) and warps the
+  /// accumulated stack below through it — last in geometry
+  /// order, after vanish and liquify. Grid keeps the usual
+  /// mask reveal-gating; for puppet the mask IS the deform
+  /// region (outside it byte-identical), so it does not
+  /// also gate. Absent = off, bit-exact.
+  final Map<String, Object?>? warp;
+
   /// Adjustment layers: Clarity (+95), 0..1 — midtone local
   /// contrast (tools/clarity_tools.py maths: broad-radius
   /// luma detail, midtone mask, halo guard). The native pass
@@ -150,6 +166,19 @@ class PhotoCompositeLayer {
   /// clarity and recolour, before vanish/liquify geometry.
   /// Absent = off, bit-exact.
   final Map<String, Object?>? bgErase;
+
+  /// Adjustment layers: Enhancer (+96) as the flat map
+  /// EnhancerSettings.toNativeMap builds (strength +
+  /// modelPath, the decoded cache path of the bundled
+  /// MobileEnhanceNet ONNX). The native pass tiles the
+  /// 512x512 model over the accumulated stack below with
+  /// feathered overlap, blends by strength, and gates on
+  /// sharpness (effective strength halves until the blend
+  /// is no softer than the original) — after grade and
+  /// qualifier, before Clarity, so Clarity can add bite
+  /// back over the restored picture. A missing/unreadable
+  /// model file no-ops safely. Absent = off, bit-exact.
+  final Map<String, Object?>? enhancer;
 
   Map<String, Object?> toMap() {
     return <String, Object?>{
@@ -175,8 +204,10 @@ class PhotoCompositeLayer {
       if (blendIf != null) 'blendIf': blendIf,
       if (autoBlend != null) 'autoBlend': autoBlend,
       if (liquify != null) 'liquify': liquify,
+      if (warp != null) 'warp': warp,
       if (clarity > 0) 'clarity': clarity,
       if (bgErase != null) 'bgErase': bgErase,
+      if (enhancer != null) 'enhancer': enhancer,
     };
   }
 }

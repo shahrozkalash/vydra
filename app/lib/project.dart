@@ -2958,6 +2958,10 @@ class TextItem {
     this.glowStrength = 0.6,
     this.nullId,
     this.depth = 1.0,
+    this.isCaption = false,
+    this.captionStyle,
+    this.captionPosition,
+    this.captionBgArgb,
   });
 
   factory TextItem.fromJson(Map<String, dynamic> json) {
@@ -2994,6 +2998,12 @@ class TextItem {
       depth: ((json['depth'] as num?)?.toDouble() ?? 1.0)
           .clamp(0.2, 2.0)
           .toDouble(),
+      // Projects saved before Manual Captions existed have no
+      // caption keys: a plain text, as before.
+      isCaption: json['isCaption'] as bool? ?? false,
+      captionStyle: json['captionStyle'] as String?,
+      captionPosition: json['captionPosition'] as String?,
+      captionBgArgb: (json['captionBgArgb'] as num?)?.toInt(),
     );
   }
 
@@ -3057,6 +3067,26 @@ class TextItem {
   /// 0.2–2.0, clamped on load.
   final double depth;
 
+  /// Manual Captions (+96): true when this text is a caption
+  /// cue — it then lives in the Captions panel's cue list,
+  /// exports to .srt, and renders with a background pill
+  /// ([captionBgArgb]) behind the words in the stage preview
+  /// and in the export's text bitmap. [captionStyle] is the
+  /// preset id last applied (classic / bold_center / minimal /
+  /// karaoke, caption_math.dart) and [captionPosition] the
+  /// position chip last chosen (bottom / top / centre); both
+  /// are labels for the panel — the render reads only the
+  /// ordinary fields (x/y/size/colour/bold) plus the pill, so
+  /// a cue dragged or recoloured by hand still renders as
+  /// placed. False (every pre-captions text) changes nothing.
+  final bool isCaption;
+  final String? captionStyle;
+  final String? captionPosition;
+
+  /// The caption pill's colour (ARGB, translucent black in
+  /// every preset); null = no pill.
+  final int? captionBgArgb;
+
   bool get hasGlow => glowColorArgb != null;
 
   TextItem copyWith({
@@ -3079,6 +3109,11 @@ class TextItem {
     String? nullId,
     bool clearNull = false,
     double? depth,
+    bool? isCaption,
+    String? captionStyle,
+    String? captionPosition,
+    int? captionBgArgb,
+    bool clearCaptionBg = false,
   }) {
     return TextItem(
       id: id,
@@ -3099,6 +3134,11 @@ class TextItem {
       glowStrength: glowStrength ?? this.glowStrength,
       nullId: clearNull ? null : (nullId ?? this.nullId),
       depth: depth ?? this.depth,
+      isCaption: isCaption ?? this.isCaption,
+      captionStyle: captionStyle ?? this.captionStyle,
+      captionPosition: captionPosition ?? this.captionPosition,
+      captionBgArgb:
+          clearCaptionBg ? null : (captionBgArgb ?? this.captionBgArgb),
     );
   }
 
@@ -3126,6 +3166,15 @@ class TextItem {
       if (nullId != null) 'nullId': nullId,
       // The camera depth: written only while non-default.
       if (depth != 1.0) 'depth': depth,
+      // Caption keys: written only for a caption cue, so a
+      // plain text keeps its old JSON shape byte for byte.
+      if (isCaption) 'isCaption': true,
+      if (isCaption && captionStyle != null)
+        'captionStyle': captionStyle,
+      if (isCaption && captionPosition != null)
+        'captionPosition': captionPosition,
+      if (isCaption && captionBgArgb != null)
+        'captionBgArgb': captionBgArgb,
     };
   }
 }

@@ -35,6 +35,7 @@
 /// door's apply_plan safety-net semantics, stated in the panel.
 library;
 
+import 'caption_math.dart';
 import 'project.dart';
 
 /// Door actions that are Vydra Pass features (editor_session.
@@ -1242,9 +1243,11 @@ String _stepAddText(PlanWorkspace ws, Map<String, dynamic> a) {
   final dynamic posRaw = a['position'];
   final String position = posRaw == null ? 'bottom' : '$posRaw';
   final (double, double) xy = switch (position) {
-    'top' => (0.5, 0.15),
+    // The caption safe-area centres (caption_math), so a plan
+    // cue and a hand-made cue sit in the same place.
+    'top' => (0.5, captionYForPosition('top')),
     'center' => (0.5, 0.5),
-    'bottom' => (0.5, 0.85),
+    'bottom' => (0.5, captionYForPosition('bottom')),
     _ => _refuse("position must be 'top', 'center' or 'bottom' "
         'in Vydra.'),
   };
@@ -1265,17 +1268,39 @@ String _stepAddText(PlanWorkspace ws, Map<String, dynamic> a) {
     }
     colorArgb = parsed!;
   }
-  ws.texts.add(TextItem(
-    id: 'plan-${DateTime.now().microsecondsSinceEpoch}-${ws.texts.length}',
-    text: (textRaw as String).trim(),
-    startMs: startMs,
-    endMs: endMs,
-    x: xy.$1,
-    y: xy.$2,
-    size: size,
-    colorArgb: colorArgb,
-    bold: false,
-  ));
+  // Manual Captions: a bottom/top plan text IS a caption cue
+  // (it joins the Captions panel and the .srt export, wrapped
+  // to cards with the Classic pill; the plan's own colour and
+  // font size still win). A centre text is a title, not a
+  // caption, and stays a plain text exactly as before.
+  final bool asCaption = position != 'center';
+  final CaptionStyleSpec classic = captionStyleById('classic');
+  final List<CaptionCue> cards = asCaption
+      ? splitCaptionWindow((textRaw as String).trim(), startMs, endMs)
+      : <CaptionCue>[
+          (
+            startMs: startMs,
+            endMs: endMs,
+            text: (textRaw as String).trim(),
+          ),
+        ];
+  for (final CaptionCue card in cards) {
+    ws.texts.add(TextItem(
+      id: 'plan-${DateTime.now().microsecondsSinceEpoch}-${ws.texts.length}',
+      text: card.text,
+      startMs: card.startMs,
+      endMs: card.endMs,
+      x: xy.$1,
+      y: xy.$2,
+      size: size,
+      colorArgb: colorArgb,
+      bold: false,
+      isCaption: asCaption,
+      captionStyle: asCaption ? classic.id : null,
+      captionPosition: asCaption ? position : null,
+      captionBgArgb: asCaption ? classic.bgArgb : null,
+    ));
+  }
   return 'Add caption "${(textRaw as String).trim()}" '
       '(seconds ${_fmtNum(startMs / 1000)} to ${_fmtNum(endMs / 1000)})';
 }

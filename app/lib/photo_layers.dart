@@ -527,6 +527,156 @@ class LiquifySettings {
   Map<String, Object?> toNativeMap() => toJson();
 }
 
+/// Warp (+96): Photoshop grid Warp + Puppet Warp in one
+/// settings object, carried by an adjustment layer like
+/// Liquify. [mode] 'grid' drags the points of a regular
+/// [rows] x [cols] control grid (split lines); [points] is
+/// the flat destination list [x, y, ...] in canvas fractions
+/// (empty = the identity grid, untouched). [mode] 'puppet'
+/// drops pins on the layer's painted mask (the deform
+/// region — outside it the render is byte-identical) and
+/// drags them with MLS-rigid deformation; [pins] is flat
+/// [x, y, targetX, targetY, ...] in canvas fractions, a pin
+/// whose target equals its start is held fixed. [feather]
+/// is the puppet interior ramp as a fraction of the canvas
+/// short side. Maths: tools/warp_tools.py grid_warp /
+/// puppet_warp, Dart twin in warp_math.dart. Null (every
+/// old project) = off, bit-exact.
+class WarpSettings {
+  const WarpSettings({
+    this.mode = 'grid',
+    this.rows = 4,
+    this.cols = 4,
+    this.points = const <double>[],
+    this.pins = const <double>[],
+    this.feather = 0.012,
+  });
+
+  factory WarpSettings.fromJson(Map<String, Object?> json) {
+    int dim(String key) =>
+        (((json[key] as num?)?.toInt() ?? 4).clamp(2, 8)).toInt();
+    final int rows = dim('rows');
+    final int cols = dim('cols');
+    List<double> nums(String key) {
+      final Object? raw = json[key];
+      if (raw is! List) return const <double>[];
+      return raw
+          .whereType<num>()
+          .map((num n) => n.toDouble())
+          .where((double v) => v.isFinite)
+          .map((double v) => v.clamp(-0.25, 1.25).toDouble())
+          .toList();
+    }
+
+    final List<double> points = nums('points');
+    List<double> pins = nums('pins');
+    pins = pins.sublist(0, pins.length - pins.length % 4);
+    if (pins.length > 24 * 4) pins = pins.sublist(0, 24 * 4);
+    return WarpSettings(
+      mode: json['mode'] == 'puppet' ? 'puppet' : 'grid',
+      rows: rows,
+      cols: cols,
+      // A points list that does not match the grid shape is
+      // corrupt; fall back to the identity grid rather than
+      // guessing a reshape.
+      points: points.length == rows * cols * 2
+          ? points
+          : const <double>[],
+      pins: pins,
+      feather: (((json['feather'] as num?)?.toDouble() ?? 0.012)
+              .clamp(0.0, 0.1))
+          .toDouble(),
+    );
+  }
+
+  /// 'grid' | 'puppet'.
+  final String mode;
+
+  /// Grid control rows / columns, 2..8 each.
+  final int rows;
+  final int cols;
+
+  /// Grid destinations, flat canvas fractions, row-major;
+  /// empty = identity.
+  final List<double> points;
+
+  /// Puppet pins, flat [x, y, targetX, targetY, ...] canvas
+  /// fractions, at most 24 pins.
+  final List<double> pins;
+
+  /// Puppet mask-interior feather, fraction of short side.
+  final double feather;
+
+  bool get isPuppet => mode == 'puppet';
+
+  /// The destination grid, materialised: [points] when it
+  /// matches the shape, else the identity grid.
+  List<double> get effectivePoints {
+    if (points.length == rows * cols * 2) return points;
+    return <double>[
+      for (int r = 0; r < rows; r++)
+        for (int c = 0; c < cols; c++) ...<double>[
+          cols <= 1 ? 0.0 : c / (cols - 1),
+          rows <= 1 ? 0.0 : r / (rows - 1),
+        ],
+    ];
+  }
+
+  bool get isActive {
+    if (isPuppet) {
+      for (int i = 0; i + 3 < pins.length; i += 4) {
+        if ((pins[i + 2] - pins[i]).abs() > 0.0005 ||
+            (pins[i + 3] - pins[i + 1]).abs() > 0.0005) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (points.length != rows * cols * 2) return false;
+    for (int r = 0; r < rows; r++) {
+      for (int c = 0; c < cols; c++) {
+        final int i = (r * cols + c) * 2;
+        final double ix = cols <= 1 ? 0.0 : c / (cols - 1);
+        final double iy = rows <= 1 ? 0.0 : r / (rows - 1);
+        if ((points[i] - ix).abs() > 0.0005 ||
+            (points[i + 1] - iy).abs() > 0.0005) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  WarpSettings copyWith({
+    String? mode,
+    int? rows,
+    int? cols,
+    List<double>? points,
+    List<double>? pins,
+    double? feather,
+  }) {
+    return WarpSettings(
+      mode: mode ?? this.mode,
+      rows: (rows ?? this.rows).clamp(2, 8).toInt(),
+      cols: (cols ?? this.cols).clamp(2, 8).toInt(),
+      points: points ?? this.points,
+      pins: pins ?? this.pins,
+      feather: feather ?? this.feather,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'mode': mode,
+        'rows': rows,
+        'cols': cols,
+        if (points.isNotEmpty) 'points': points,
+        if (pins.isNotEmpty) 'pins': pins,
+        'feather': feather,
+      };
+
+  Map<String, Object?> toNativeMap() => toJson();
+}
+
 /// Background Eraser (+95): solid-colour background removal
 /// with partial-alpha recovery and colour decontamination
 /// (tools/bg_eraser_tools.py), carried by an adjustment
@@ -608,6 +758,64 @@ class BgEraseSettings {
   Map<String, Object?> toNativeMap() => toJson();
 }
 
+/// Enhancer (+96): the trained MobileEnhanceNet restorer
+/// (ai_models/custom_quality_enhancer.onnx) carried by an
+/// adjustment layer like Liquify. It restores the synthetic
+/// degradation family it was trained on — downscale blur,
+/// JPEG artefacts, mild noise — at 512x512 same-size; the
+/// native pass tiles it over the stack below at native
+/// resolution, blends by [strength], and applies a
+/// sharpness gate (effective strength halves until the
+/// blend is no softer than the original), so an already
+/// decent photo is never smoothed. Default strength is a
+/// gentle 0.25: full strength over-smooths good photos
+/// (measured sunset sharpness 6.45 -> 4.93). Null = off,
+/// bit-exact; old projects carry no 'enhancer' key.
+class EnhancerSettings {
+  const EnhancerSettings({
+    this.strength = 0.25,
+    this.enabled = true,
+  });
+
+  factory EnhancerSettings.fromJson(Map<String, Object?> json) {
+    return EnhancerSettings(
+      strength: (((json['strength'] as num?)?.toDouble() ?? 0.25)
+              .clamp(0.0, 1.0))
+          .toDouble(),
+      enabled: json['enabled'] != false,
+    );
+  }
+
+  /// 0..1 blend toward the restored picture (before the
+  /// native sharpness gate, which may lower it further).
+  final double strength;
+
+  /// Panel toggle; false keeps the layer but skips the pass.
+  final bool enabled;
+
+  bool get isActive => enabled && strength > 0;
+
+  EnhancerSettings copyWith({double? strength, bool? enabled}) =>
+      EnhancerSettings(
+        strength: strength ?? this.strength,
+        enabled: enabled ?? this.enabled,
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'strength': strength,
+        if (!enabled) 'enabled': false,
+      };
+
+  /// Native spec map; [modelPath] is the decoded cache path
+  /// of the bundled model (see _enhancerModelPath in
+  /// main.dart) — the native pass no-ops without it.
+  Map<String, Object?> toNativeMap(String modelPath) =>
+      <String, Object?>{
+        'strength': strength,
+        'modelPath': modelPath,
+      };
+}
+
 /// One layer of the photo stack.
 class PhotoLayer {
   const PhotoLayer({
@@ -651,7 +859,9 @@ class PhotoLayer {
     this.blendIf,
     this.autoBlend,
     this.liquify,
+    this.warp,
     this.bgErase,
+    this.enhancer,
     this.maskStrokes = const <PhotoMaskStroke>[],
     this.maskInverted = false,
     this.maskShiftFrac = 0.0,
@@ -780,10 +990,18 @@ class PhotoLayer {
   /// layer's mask. Null = off, bit-exact.
   final LiquifySettings? liquify;
 
+  /// Adjustment layers: Warp (+96) grid / puppet warp over
+  /// everything below. Null = off, bit-exact.
+  final WarpSettings? warp;
+
   /// Adjustment layers: Background Eraser (+95) solid-colour
   /// background removal over everything below. Null = off,
   /// bit-exact.
   final BgEraseSettings? bgErase;
+
+  /// Adjustment layers: Enhancer (+96) trained restoration
+  /// over everything below. Null = off, bit-exact.
+  final EnhancerSettings? enhancer;
 
   /// Selection modify (+88): contract/expand the painted
   /// mask boundary by this fraction of the canvas short side
@@ -859,8 +1077,12 @@ class PhotoLayer {
     bool clearAutoBlend = false,
     LiquifySettings? liquify,
     bool clearLiquify = false,
+    WarpSettings? warp,
+    bool clearWarp = false,
     BgEraseSettings? bgErase,
     bool clearBgErase = false,
+    EnhancerSettings? enhancer,
+    bool clearEnhancer = false,
     List<PhotoMaskStroke>? maskStrokes,
     bool? maskInverted,
     double? maskShiftFrac,
@@ -910,7 +1132,9 @@ class PhotoLayer {
       autoBlend:
           clearAutoBlend ? null : (autoBlend ?? this.autoBlend),
       liquify: clearLiquify ? null : (liquify ?? this.liquify),
+      warp: clearWarp ? null : (warp ?? this.warp),
       bgErase: clearBgErase ? null : (bgErase ?? this.bgErase),
+      enhancer: clearEnhancer ? null : (enhancer ?? this.enhancer),
       maskStrokes: maskStrokes ?? this.maskStrokes,
       maskInverted: maskInverted ?? this.maskInverted,
       maskShiftFrac: maskShiftFrac ?? this.maskShiftFrac,
@@ -963,7 +1187,9 @@ class PhotoLayer {
       if (autoBlend != null) 'autoBlend': autoBlend!.toJson(),
       if (liquify != null && liquify!.strokes.isNotEmpty)
         'liquify': liquify!.toJson(),
+      if (warp != null) 'warp': warp!.toJson(),
       if (bgErase != null) 'bgErase': bgErase!.toJson(),
+      if (enhancer != null) 'enhancer': enhancer!.toJson(),
       if (maskShiftFrac != 0.0) 'maskShift': maskShiftFrac,
       if (maskFeatherFrac != 0.0) 'maskFeather': maskFeatherFrac,
       if (maskStrokes.isNotEmpty)
@@ -981,7 +1207,9 @@ class PhotoLayer {
     final rawBlendIf = json['blendIf'];
     final rawAutoBlend = json['autoBlend'];
     final rawLiquify = json['liquify'];
+    final rawWarp = json['warp'];
     final rawBgErase = json['bgErase'];
+    final rawEnhancer = json['enhancer'];
     final rawPath = json['path'];
     final rawHandles = json['pathH'];
     return PhotoLayer(
@@ -1048,9 +1276,17 @@ class PhotoLayer {
           ? LiquifySettings.fromJson(
               rawLiquify.map((k, v) => MapEntry(k.toString(), v)))
           : null,
+      warp: rawWarp is Map
+          ? WarpSettings.fromJson(
+              rawWarp.map((k, v) => MapEntry(k.toString(), v)))
+          : null,
       bgErase: rawBgErase is Map
           ? BgEraseSettings.fromJson(
               rawBgErase.map((k, v) => MapEntry(k.toString(), v)))
+          : null,
+      enhancer: rawEnhancer is Map
+          ? EnhancerSettings.fromJson(
+              rawEnhancer.map((k, v) => MapEntry(k.toString(), v)))
           : null,
       maskShiftFrac: ((json['maskShift'] as num?)?.toDouble() ?? 0.0)
           .clamp(-0.05, 0.05)

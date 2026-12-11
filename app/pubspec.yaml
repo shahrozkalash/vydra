@@ -1,7 +1,7 @@
 name: vydra
 description: "Vydra — a mobile video editor. Edit by hand, or let your own AI drive the edit."
 publish_to: 'none'
-version: 0.11.77+95
+version: 0.11.78+96
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -41,3 +41,11 @@ flutter:
     # decodes it to the cache on first use so the native
     # cutout pass can load it from a file.
     - assets/models/custom_subject_finder.onnx.b64
+    # The on-device Enhancer model (MobileEnhanceNet, +96):
+    # same base64 text-asset route as the Finder, split in
+    # four parts (push size limit); decoded to the cache on
+    # first use (3943901 bytes).
+    - assets/models/custom_quality_enhancer.onnx.b64.part1
+    - assets/models/custom_quality_enhancer.onnx.b64.part2
+    - assets/models/custom_quality_enhancer.onnx.b64.part3
+    - assets/models/custom_quality_enhancer.onnx.b64.part4

@@ -641,6 +641,7 @@ class CompositeOverlay {
     this.bold = false,
     this.glowColorArgb,
     this.glowStrength = 0.6,
+    this.captionBgArgb,
     this.fracGeom = false,
     this.blendMode = 'normal',
     this.blur = 0,
@@ -698,6 +699,12 @@ class CompositeOverlay {
   /// [glowStrength] 0..1 scales the glow's spread and alpha.
   final int? glowColorArgb;
   final double glowStrength;
+
+  /// Caption background pill (Manual Captions, 'text' kind):
+  /// a translucent rounded box baked into the native text
+  /// bitmap behind the glyphs, matching the stage preview's
+  /// pill. Null = no pill (every plain text).
+  final int? captionBgArgb;
 
   /// Fraction geometry (Phase C, video overlays): when true,
   /// [x]/[y] are the quad's CENTRE as frame fractions and
@@ -790,6 +797,8 @@ class CompositeOverlay {
       'glowColorArgb': glowColorArgb,
     if (kind == 'text' && glowColorArgb != null && glowStrength != 0.6)
       'glowStrength': glowStrength,
+    if (kind == 'text' && captionBgArgb != null)
+      'captionBgArgb': captionBgArgb,
     if (fracGeom) 'fracGeom': true,
     if (blendMode != 'normal') 'blendMode': blendMode,
     if (blur != 0) 'blur': blur,
