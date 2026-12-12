@@ -5825,7 +5825,96 @@ internal class NativeMediaEngine(
                     (1.0 / (1.0 + kotlin.math.exp(-logit.toDouble()))).toFloat()
             }
         }
-        return mask
+        return refineCutoutMask(mask, w, h)
+    }
+
+    /** Stage-2 edge refinement for a soft subject mask
+     *  (2026-12-12): erode, then feather. Segmentation always
+     *  leaves a 1-2px ring of background spill on hair/pakol
+     *  edges; eroding (separable min filter) cuts that ring
+     *  before the feather softens the falloff, so the edge
+     *  blends instead of glowing. Radii scale with the short
+     *  side (passport_math.dart edgeRefineParamsFor /
+     *  passport_tools.refine_alpha are the twins; the Python
+     *  twin additionally does guided refine + edge colour
+     *  decontamination, which need the RGB frame). Borders
+     *  replicate, so a subject cut by the frame edge does not
+     *  grow a transparent line there. Values stay 0..1 in the
+     *  model's probability domain — callers map their own
+     *  soft band on top. */
+    private fun refineCutoutMask(
+        mask: FloatArray,
+        w: Int,
+        h: Int
+    ): FloatArray {
+        if (w < 3 || h < 3) return mask
+        val shortSide = min(w, h)
+        val erodePx = if (shortSide < 1440) 1 else 2
+        val sigma = if (shortSide < 1440) 0.9 else 1.6
+        // Erode: separable min filter (square element).
+        var cur = mask
+        repeat(erodePx) {
+            val horiz = FloatArray(w * h)
+            for (yy in 0 until h) {
+                val row = yy * w
+                for (xx in 0 until w) {
+                    val left = cur[row + max(0, xx - 1)]
+                    val mid = cur[row + xx]
+                    val right = cur[row + min(w - 1, xx + 1)]
+                    horiz[row + xx] = min(left, min(mid, right))
+                }
+            }
+            val vert = FloatArray(w * h)
+            for (yy in 0 until h) {
+                val up = max(0, yy - 1) * w
+                val row = yy * w
+                val down = min(h - 1, yy + 1) * w
+                for (xx in 0 until w) {
+                    vert[row + xx] = min(
+                        horiz[up + xx],
+                        min(horiz[row + xx], horiz[down + xx])
+                    )
+                }
+            }
+            cur = vert
+        }
+        // Feather: separable Gaussian, replicate borders.
+        val radius = max(1, kotlin.math.ceil(3.0 * sigma).toInt())
+        val kernel = DoubleArray(2 * radius + 1)
+        var kSum = 0.0
+        for (i in kernel.indices) {
+            val x = (i - radius).toDouble()
+            kernel[i] = kotlin.math.exp(
+                -(x * x) / (2.0 * sigma * sigma)
+            )
+            kSum += kernel[i]
+        }
+        for (i in kernel.indices) kernel[i] /= kSum
+        val tmp = FloatArray(w * h)
+        for (yy in 0 until h) {
+            val row = yy * w
+            for (xx in 0 until w) {
+                var acc = 0.0
+                for (k in kernel.indices) {
+                    val sx = (xx + k - radius).coerceIn(0, w - 1)
+                    acc += kernel[k] * cur[row + sx]
+                }
+                tmp[row + xx] = acc.toFloat()
+            }
+        }
+        val out = FloatArray(w * h)
+        for (yy in 0 until h) {
+            val row = yy * w
+            for (xx in 0 until w) {
+                var acc = 0.0
+                for (k in kernel.indices) {
+                    val sy = (yy + k - radius).coerceIn(0, h - 1)
+                    acc += kernel[k] * tmp[sy * w + xx]
+                }
+                out[row + xx] = acc.toFloat().coerceIn(0f, 1f)
+            }
+        }
+        return out
     }
 
     /** A 3×3-ish box blur of an I420 frame (radius in luma px),
@@ -6257,20 +6346,28 @@ internal class NativeMediaEngine(
         } finally {
             tensor.close()
         }
-        val out = Bitmap.createBitmap(
-            w, h, Bitmap.Config.ARGB_8888
-        )
-        val outPx = IntArray(w * h)
+        // Same stage-2 edge refinement as the video cutout.
+        val rawMask = FloatArray(w * h)
         for (yy in 0 until h) {
             val sy = (yy * size / h).coerceIn(0, size - 1)
             for (xx in 0 until w) {
                 val sx = (xx * size / w).coerceIn(0, size - 1)
                 val logit = logits[sy][sx]
-                val p = 1.0 / (1.0 + kotlin.math.exp(-logit.toDouble()))
-                val g = (p * 255.0).roundToInt().coerceIn(0, 255)
-                outPx[yy * w + xx] =
-                    (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+                rawMask[yy * w + xx] =
+                    (1.0 / (1.0 + kotlin.math.exp(-logit.toDouble())))
+                        .toFloat()
             }
+        }
+        val refined = refineCutoutMask(rawMask, w, h)
+        val out = Bitmap.createBitmap(
+            w, h, Bitmap.Config.ARGB_8888
+        )
+        val outPx = IntArray(w * h)
+        for (i in refined.indices) {
+            val g = (refined[i] * 255f).roundToInt()
+                .coerceIn(0, 255)
+            outPx[i] = (0xFF shl 24) or (g shl 16) or
+                (g shl 8) or g
         }
         out.setPixels(outPx, 0, w, 0, 0, w, h)
         File(outputPath).parentFile?.mkdirs()
