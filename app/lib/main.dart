@@ -25,6 +25,7 @@ import 'blend_math.dart';
 import 'caption_math.dart';
 import 'quality_math.dart';
 import 'photo_layers.dart';
+import 'photo_develop.dart';
 import 'passport_math.dart';
 import 'vanish_math.dart';
 import 'warp_math.dart';
@@ -12806,8 +12807,12 @@ class _EditorScreenState extends State<EditorScreen> {
                                   fullBleed: true,
                                 ),
                               ),
-                              _buildStageInfoRow(),
-                              const SizedBox(height: 6),
+                              if (_photoMode)
+                                _buildPhotoDevelopBar()
+                              else ...<Widget>[
+                                _buildStageInfoRow(),
+                                const SizedBox(height: 6),
+                              ],
                             ],
                           ),
                         ),
@@ -13076,6 +13081,7 @@ class _EditorScreenState extends State<EditorScreen> {
       case 1:
         return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
           (icon: Icons.tune, label: 'Add Adjustment', selected: false, onTap: _photoAddAdjustmentLayer),
+          (icon: Icons.show_chart, label: 'Develop', selected: _photoPanel == 'develop', onTap: () => _togglePhotoPanel('develop')),
           (icon: Icons.palette_outlined, label: 'Recolour', selected: false, onTap: _photoAddRecolourLayer),
           (icon: Icons.opacity, label: 'Layer Blend', selected: _photoPanel == 'adjust', onTap: selected == null ? null : () => _togglePhotoPanel('adjust')),
           (icon: Icons.auto_fix_high, label: 'Auto Blend', selected: _photoPanel == 'adjust' && selected?.autoBlend != null, onTap: selected?.type == 'image' ? () {
@@ -13460,7 +13466,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // makes the strip (the tab's tools) show instead.
     if (_photoMode &&
         const <String>{
-          'layers', 'adjust', 'mask', 'text', 'canvas', 'double', 'pen',
+          'layers', 'adjust', 'mask', 'text', 'canvas', 'double', 'pen', 'develop',
           'vanish', 'liquify', 'warp', 'bgerase', 'enhancer', 'passport',
         }.contains(_photoPanel)) {
       return (id: 'photo-$_photoPanel', panel: _buildPhotoPanel());
@@ -13770,7 +13776,10 @@ class _EditorScreenState extends State<EditorScreen> {
                             )
                           : _buildPreview(fill: true, fullBleed: true),
                     ),
-                  _buildStageInfoRow(),
+                  if (_photoMode)
+                    _buildPhotoDevelopBar()
+                  else
+                    _buildStageInfoRow(),
                   if (nxPortrait) _buildNxInspectorStrip(),
                   if (active != null && _photoMode)
                     Expanded(
@@ -14419,6 +14428,20 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Hold-to-compare (Phase 6f): while true the stage shows
   /// the bottom image layer's raw photo instead of the stack.
   bool _photoComparing = false;
+
+  /// Develop bar (Safelight template, 2026-12-13): Before
+  /// toggle (sticky version of hold-to-compare), Split
+  /// before/after, Proof soft-proof approximation, and the
+  /// Fit/Fill/100%/50% view-zoom mode. Rating/Pick/profile
+  /// persist on the PhotoDoc itself.
+  bool _photoBefore = false;
+  bool _photoSplit = false;
+  bool _photoProof = false;
+  String _photoZoomMode = 'fit';
+  Size _photoStageRectSize = Size.zero;
+  PhotoHistogram? _photoHistogram;
+  String? _photoHistogramPath;
+  bool _photoHistogramBusy = false;
 
   /// Photo stage view zoom (+81, Lightroom parity): a pure
   /// VIEW transform over the photo canvas — pinch (two
@@ -34697,7 +34720,8 @@ class _EditorScreenState extends State<EditorScreen> {
         break;
       }
     }
-    final bool comparing = _photoComparing && bottomImagePath != null;
+    final bool comparing =
+        (_photoComparing || _photoBefore) && bottomImagePath != null;
     final bool maskMode = _tab == 2 &&
         _photoPanel == 'mask' &&
         selected != null;
@@ -34750,6 +34774,7 @@ class _EditorScreenState extends State<EditorScreen> {
       builder: (BuildContext context, BoxConstraints constraints) {
         final Size box = Size(constraints.maxWidth, constraints.maxHeight);
         final Rect rect = _photoCanvasRect(box);
+        _photoStageRectSize = rect.size;
         // View zoom (+81): identity while the crop tool is
         // armed (crop maths is rect-space), and the pan is
         // re-clamped against the CURRENT rect on every build,
@@ -34795,14 +34820,49 @@ class _EditorScreenState extends State<EditorScreen> {
                             },
                           )
                         else if (_photoPreviewPath != null)
-                          fileImage(
-                            File(_photoPreviewPath!),
-                            fit: BoxFit.fill,
-                            gaplessPlayback: true,
-                            errorBuilder: (BuildContext context, Object error,
-                                StackTrace? stackTrace) {
-                              return const SizedBox.shrink();
-                            },
+                          ColorFiltered(
+                            colorFilter: _photoProof
+                                ? ColorFilter.matrix(kProofMatrix)
+                                : const ColorFilter.mode(
+                                    Colors.transparent, BlendMode.dst),
+                            child: fileImage(
+                              File(_photoPreviewPath!),
+                              fit: BoxFit.fill,
+                              gaplessPlayback: true,
+                              errorBuilder: (BuildContext context,
+                                  Object error,
+                                  StackTrace? stackTrace) {
+                                return const SizedBox.shrink();
+                              },
+                            ),
+                          ),
+                        // Split before/after: original clipped
+                        // to the left half, divider in middle.
+                        if (_photoSplit &&
+                            !comparing &&
+                            bottomImagePath != null)
+                          Positioned.fill(
+                            child: ClipRect(
+                              clipper: const _HalfClipper(),
+                              child: fileImage(
+                                File(bottomImagePath),
+                                fit: BoxFit.fill,
+                                errorBuilder: (BuildContext context,
+                                    Object error,
+                                    StackTrace? stackTrace) {
+                                  return const SizedBox.shrink();
+                                },
+                              ),
+                            ),
+                          ),
+                        if (_photoSplit &&
+                            !comparing &&
+                            bottomImagePath != null)
+                          const Positioned.fill(
+                            child: IgnorePointer(
+                              child: CustomPaint(
+                                  painter: _SplitDividerPainter()),
+                            ),
                           ),
                         if (selected != null && selected.visible)
                           Positioned.fill(
@@ -36510,12 +36570,462 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
+  // ---------------------------------------------------------------
+  // Develop bar + panel (Safelight template, Sheroz 2026-12-13:
+  // "Look at this template we need these too"). Features only,
+  // Vydra silver/blue design. Rating/Pick/profile persist on
+  // the PhotoDoc; profiles are real GradeSettings adjustment
+  // layers; histogram is computed from the rendered preview.
+  // ---------------------------------------------------------------
+
+  String? get _photoBottomImagePath {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return null;
+    for (final PhotoLayer layer in doc.layers) {
+      if (layer.type == 'image' && layer.sourcePath != null) {
+        return layer.sourcePath;
+      }
+    }
+    return null;
+  }
+
+  /// Persists rating/pick/profile without an undo entry or a
+  /// preview re-render (culling metadata, not an edit).
+  void _persistPhotoMeta(PhotoDoc doc) {
+    _photoDoc = doc;
+    widget.project.photoDoc = doc;
+    widget.store.update(widget.project);
+    if (mounted) setState(() {});
+  }
+
+  void _applyDevelopProfile(DevelopProfile profile) {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    final List<PhotoLayer> layers = List<PhotoLayer>.of(doc.layers);
+    final int i = layers.indexWhere(
+        (PhotoLayer l) => l.name.startsWith('Profile: '));
+    if (i >= 0) {
+      layers[i] = layers[i].copyWith(
+        name: 'Profile: ${profile.name}',
+        grade: profile.grade,
+      );
+    } else {
+      layers.add(PhotoLayer(
+        id: _newPhotoLayerId(),
+        name: 'Profile: ${profile.name}',
+        type: 'adjustment',
+        grade: profile.grade,
+      ));
+    }
+    _photoDoc = doc.copyWith(layers: layers, profile: profile.name);
+    _commitPhotoDoc();
+  }
+
+  void _resetDevelop() {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    setState(() {
+      _photoBefore = false;
+      _photoSplit = false;
+      _photoProof = false;
+      _photoZoomMode = 'fit';
+      _photoViewZoom = 1.0;
+      _photoViewPan = Offset.zero;
+    });
+    final List<PhotoLayer> layers = doc.layers
+        .where((PhotoLayer l) => !l.name.startsWith('Profile: '))
+        .toList();
+    if (layers.length != doc.layers.length ||
+        doc.profile != 'Standard') {
+      _photoDoc =
+          doc.copyWith(layers: layers, profile: 'Standard');
+      _commitPhotoDoc();
+    }
+  }
+
+  void _setPhotoZoomMode(String mode) {
+    final PhotoDoc? doc = _photoDoc;
+    final Size rect = _photoStageRectSize;
+    double zoom = 1.0;
+    if (doc != null && rect.width > 0) {
+      switch (mode) {
+        case 'fill':
+          // Canvas rect fits inside the stage; Fill scales it
+          // to cover the stage (crop the overflow visually).
+          final double stageAspect = rect.width / rect.height;
+          zoom = doc.aspect > stageAspect
+              ? doc.aspect / stageAspect
+              : stageAspect / doc.aspect;
+          break;
+        case '100':
+          zoom = doc.canvasWidth / rect.width;
+          break;
+        case '50':
+          zoom = doc.canvasWidth / rect.width / 2;
+          break;
+        default:
+          zoom = 1.0;
+      }
+    }
+    setState(() {
+      _photoZoomMode = mode;
+      _photoViewZoom = zoom.clamp(0.5, 4.0).toDouble();
+      _photoViewPan = Offset.zero;
+    });
+  }
+
+  Widget _developChip(String label, bool selected, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected
+              ? VydraColors.selection
+              : VydraColors.surfaceRaised,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            color: selected
+                ? Colors.white
+                : VydraColors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPhotoDevelopBar() {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return const SizedBox(height: 6);
+    final String? bottom = _photoBottomImagePath;
+    final String fileName =
+        bottom == null ? 'No photo' : bottom.split('/').last;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Flexible(
+                child: Text(
+                  fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: VydraColors.textSecondary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              for (int i = 1; i <= 5; i++)
+                GestureDetector(
+                  onTap: () => _persistPhotoMeta(
+                      doc.copyWith(rating: doc.rating == i ? 0 : i)),
+                  child: Icon(
+                    i <= doc.rating
+                        ? Icons.star
+                        : Icons.star_border,
+                    size: 17,
+                    color: i <= doc.rating
+                        ? const Color(0xFFFFC24B)
+                        : VydraColors.textTertiary,
+                  ),
+                ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () =>
+                    _persistPhotoMeta(doc.copyWith(pick: !doc.pick)),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.flag,
+                      size: 15,
+                      color: doc.pick
+                          ? VydraColors.selection
+                          : VydraColors.textTertiary,
+                    ),
+                    const SizedBox(width: 3),
+                    Text(
+                      'Pick',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: doc.pick
+                            ? VydraColors.textPrimary
+                            : VydraColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              _developChip('Before', _photoBefore, () {
+                setState(() {
+                  _photoBefore = !_photoBefore;
+                  if (_photoBefore) _photoSplit = false;
+                });
+              }),
+              const SizedBox(width: 6),
+              _developChip('Split', _photoSplit, () {
+                setState(() {
+                  _photoSplit = !_photoSplit;
+                  if (_photoSplit) _photoBefore = false;
+                });
+              }),
+              const SizedBox(width: 6),
+              _developChip('Reset', false, _resetDevelop),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Row(
+            children: <Widget>[
+              _developChip('Fit', _photoZoomMode == 'fit',
+                  () => _setPhotoZoomMode('fit')),
+              const SizedBox(width: 6),
+              _developChip('Fill', _photoZoomMode == 'fill',
+                  () => _setPhotoZoomMode('fill')),
+              const SizedBox(width: 6),
+              _developChip('100%', _photoZoomMode == '100',
+                  () => _setPhotoZoomMode('100')),
+              const SizedBox(width: 6),
+              _developChip('50%', _photoZoomMode == '50',
+                  () => _setPhotoZoomMode('50')),
+              const SizedBox(width: 10),
+              _developChip('Proof', _photoProof, () {
+                setState(() => _photoProof = !_photoProof);
+              }),
+              const Spacer(),
+              Text(
+                '${doc.canvasWidth} × ${doc.canvasHeight}',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: VydraColors.textTertiary,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _refreshPhotoHistogram() async {
+    final String? path = _photoPreviewPath;
+    if (path == null ||
+        path == _photoHistogramPath ||
+        _photoHistogramBusy) {
+      return;
+    }
+    _photoHistogramBusy = true;
+    try {
+      final Uint8List bytes = await File(path).readAsBytes();
+      final ui.Codec codec =
+          await ui.instantiateImageCodec(bytes, targetWidth: 320);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      final ByteData? rgba =
+          await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (rgba != null && mounted) {
+        setState(() {
+          _photoHistogram = computePhotoHistogram(
+            rgba.buffer.asUint8List(),
+            frame.image.width,
+            frame.image.height,
+          );
+          _photoHistogramPath = path;
+        });
+      }
+    } catch (_) {
+      // Histogram is advisory; a decode failure leaves the
+      // last good one (or the placeholder) on screen.
+    } finally {
+      _photoHistogramBusy = false;
+    }
+  }
+
+  Widget _buildPhotoDevelopPanel() {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return const SizedBox.shrink();
+    if (_photoPreviewPath != _photoHistogramPath) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _refreshPhotoHistogram();
+      });
+    }
+    final PhotoHistogram? hist = _photoHistogram;
+    final String? bottom = _photoBottomImagePath;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            const Text(
+              'HISTOGRAM',
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+                color: VydraColors.textTertiary,
+              ),
+            ),
+            const Spacer(),
+            Text(
+              '${doc.canvasWidth} × ${doc.canvasHeight}',
+              style: const TextStyle(
+                fontSize: 11,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Container(
+          height: 92,
+          decoration: BoxDecoration(
+            color: VydraColors.background,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: VydraColors.border),
+          ),
+          child: hist == null
+              ? const Center(
+                  child: Text(
+                    'Rendering…',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: VydraColors.textTertiary,
+                    ),
+                  ),
+                )
+              : CustomPaint(
+                  painter: _RgbHistogramPainter(hist),
+                  size: Size.infinite,
+                ),
+        ),
+        const SizedBox(height: 6),
+        if (hist != null)
+          Wrap(
+            spacing: 14,
+            children: <Widget>[
+              Text(
+                '■ Highlights '
+                '${hist.highlightClipPct.toStringAsFixed(1)}% clipped',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Color(0xFFFF6B5E),
+                ),
+              ),
+              Text(
+                '■ Shadows '
+                '${hist.shadowClipPct.toStringAsFixed(1)}% clipped',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Color(0xFF5EA8FF),
+                ),
+              ),
+            ],
+          ),
+        const SizedBox(height: 14),
+        const Text(
+          'PROFILE',
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1.4,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            for (final DevelopProfile profile in kDevelopProfiles)
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: GestureDetector(
+                    onTap: () => _applyDevelopProfile(profile),
+                    child: Column(
+                      children: <Widget>[
+                        Container(
+                          height: 52,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: doc.profile == profile.name
+                                  ? VydraColors.selection
+                                  : VydraColors.border,
+                              width:
+                                  doc.profile == profile.name ? 2 : 1,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: bottom == null
+                              ? const ColoredBox(
+                                  color: VydraColors.surfaceRaised)
+                              : ColorFiltered(
+                                  colorFilter: ColorFilter.matrix(
+                                      profile.thumbMatrix),
+                                  child: fileImage(
+                                    File(bottom),
+                                    fit: BoxFit.cover,
+                                    width: double.infinity,
+                                    height: 52,
+                                    errorBuilder: (BuildContext c,
+                                        Object e, StackTrace? st) {
+                                      return const ColoredBox(
+                                          color:
+                                              VydraColors.surfaceRaised);
+                                    },
+                                  ),
+                                ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          profile.name,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: doc.profile == profile.name
+                                ? VydraColors.textPrimary
+                                : VydraColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        const Text(
+          'Profile applies as a real adjustment layer '
+          '(preview + export). Proof in the bar under the '
+          'photo is a print approximation, not an ICC proof.',
+          style: TextStyle(
+            fontSize: 11,
+            height: 1.35,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildPhotoPanel() {
     switch (_photoPanel) {
       case 'layers':
         return _buildLayersPanel();
       case 'adjust':
         return _buildPhotoAdjustPanel();
+      case 'develop':
+        return _buildPhotoDevelopPanel();
       case 'mask':
         return _buildPhotoMaskPanel();
       case 'text':
@@ -47510,4 +48020,66 @@ class _VanishOverlayPainter extends CustomPainter {
   bool shouldRepaint(_VanishOverlayPainter oldDelegate) =>
       oldDelegate.settings != settings ||
       oldDelegate.activeHandle != activeHandle;
+}
+
+/// Left-half clip for Split before/after.
+class _HalfClipper extends CustomClipper<Rect> {
+  const _HalfClipper();
+  @override
+  Rect getClip(Size size) =>
+      Rect.fromLTWH(0, 0, size.width / 2, size.height);
+  @override
+  bool shouldReclip(_HalfClipper oldClipper) => false;
+}
+
+class _SplitDividerPainter extends CustomPainter {
+  const _SplitDividerPainter();
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Paint line = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 2;
+    canvas.drawLine(Offset(size.width / 2, 0),
+        Offset(size.width / 2, size.height), line);
+  }
+
+  @override
+  bool shouldRepaint(_SplitDividerPainter oldDelegate) => false;
+}
+
+/// Additive RGB histogram (Safelight template): each channel
+/// filled with screen-style alpha so overlaps read white-ish.
+class _RgbHistogramPainter extends CustomPainter {
+  const _RgbHistogramPainter(this.hist);
+  final PhotoHistogram hist;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    void channel(List<double> bins, Color color) {
+      final Path path = Path()..moveTo(0, size.height);
+      for (int i = 0; i < 256; i++) {
+        final double x = i / 255 * size.width;
+        final double y = size.height -
+            math.pow(bins[i], 0.55).toDouble() * (size.height - 4);
+        path.lineTo(x, y);
+      }
+      path
+        ..lineTo(size.width, size.height)
+        ..close();
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = color.withValues(alpha: 0.55)
+          ..blendMode = BlendMode.screen,
+      );
+    }
+
+    channel(hist.r, const Color(0xFFFF3B30));
+    channel(hist.g, const Color(0xFF34C759));
+    channel(hist.b, const Color(0xFF0A84FF));
+  }
+
+  @override
+  bool shouldRepaint(_RgbHistogramPainter oldDelegate) =>
+      oldDelegate.hist != hist;
 }

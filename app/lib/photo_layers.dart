@@ -1318,6 +1318,9 @@ class PhotoDoc {
     this.straightenDeg = 0.0,
     this.rotateDeg = 0,
     this.layers = const <PhotoLayer>[],
+    this.rating = 0,
+    this.pick = false,
+    this.profile = 'Standard',
   });
 
   /// The canvas size in pixels — also the full-res export
@@ -1343,6 +1346,17 @@ class PhotoDoc {
   /// Bottom first, top last.
   final List<PhotoLayer> layers;
 
+  /// Develop culling (Safelight template, 2026-12-13):
+  /// 0..5 star rating and the Pick flag, persisted with the
+  /// document so they survive reopening the project.
+  final int rating;
+  final bool pick;
+
+  /// Active develop profile name (Standard/Vivid/Portrait/
+  /// Landscape); the grade itself rides a named adjustment
+  /// layer, this records which profile is selected.
+  final String profile;
+
   double get aspect =>
       canvasHeight == 0 ? 1.0 : canvasWidth / canvasHeight;
 
@@ -1356,6 +1370,9 @@ class PhotoDoc {
     double? straightenDeg,
     int? rotateDeg,
     List<PhotoLayer>? layers,
+    int? rating,
+    bool? pick,
+    String? profile,
   }) {
     return PhotoDoc(
       canvasWidth: canvasWidth ?? this.canvasWidth,
@@ -1366,6 +1383,9 @@ class PhotoDoc {
       straightenDeg: straightenDeg ?? this.straightenDeg,
       rotateDeg: rotateDeg ?? this.rotateDeg,
       layers: layers ?? this.layers,
+      rating: rating ?? this.rating,
+      pick: pick ?? this.pick,
+      profile: profile ?? this.profile,
     );
   }
 
@@ -1377,6 +1397,9 @@ class PhotoDoc {
       if (cropRect != null) 'crop': cropRect,
       if (straightenDeg != 0.0) 'straighten': straightenDeg,
       if (rotateDeg != 0) 'rotate': rotateDeg,
+      if (rating != 0) 'rating': rating,
+      if (pick) 'pick': true,
+      if (profile != 'Standard') 'profile': profile,
       'layers': layers.map((l) => l.toJson()).toList(),
     };
   }
@@ -1393,6 +1416,9 @@ class PhotoDoc {
           : null,
       straightenDeg: (json['straighten'] as num?)?.toDouble() ?? 0.0,
       rotateDeg: (json['rotate'] as num?)?.toInt() ?? 0,
+      rating: ((json['rating'] as num?)?.toInt() ?? 0).clamp(0, 5),
+      pick: json['pick'] == true,
+      profile: json['profile'] as String? ?? 'Standard',
       layers: rawLayers is List
           ? rawLayers
               .whereType<Map>()
