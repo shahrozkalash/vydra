@@ -1,0 +1,50 @@
+# Build the Flutter web demo and deploy it to GitHub Pages.
+# NOTE: this file must live at the REPO ROOT .github/workflows/build-web.yml
+# to run (GitHub only reads workflows from the root). It is kept here under
+# app/ in the repo layout; copy it to the root to activate.
+name: Build web
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - ".github/workflows/build-web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter config --enable-web
+      - run: flutter pub get
+      - run: flutter build web --release --base-href "/vydra/"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: app/build/web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
