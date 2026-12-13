@@ -1,7 +1,5 @@
-# Build the Flutter web demo and deploy it to GitHub Pages.
-# NOTE: this file must live at the REPO ROOT .github/workflows/build-web.yml
-# to run (GitHub only reads workflows from the root). It is kept here under
-# app/ in the repo layout; copy it to the root to activate.
+# Build the Flutter web demo and deploy it to GitHub Pages via the
+# gh-pages branch (no artifact upload, so no artifact storage quota).
 name: Build web
 
 on:
@@ -13,9 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
   group: pages
@@ -35,16 +31,8 @@ jobs:
       - run: flutter config --enable-web
       - run: flutter pub get
       - run: flutter build web --release --base-href "/vydra/"
-      - uses: actions/upload-pages-artifact@v3
+      - uses: peaceiris/actions-gh-pages@v4
         with:
-          path: app/build/web
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: app/build/web
