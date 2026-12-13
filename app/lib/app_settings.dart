@@ -1,9 +1,9 @@
 import 'dart:convert';
-import 'dart:io';
+import 'io_shim.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
+import 'path_shim.dart';
 
 /// App-level user settings (Premium Feel round, 2026-12-05):
 /// today just the touch-feedback toggle, persisted as JSON in

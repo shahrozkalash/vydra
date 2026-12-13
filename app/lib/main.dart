@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'io_shim.dart';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_video_pro/mobile_video_pro.dart';
-import 'package:path_provider/path_provider.dart';
+import 'path_shim.dart';
 import 'package:video_player/video_player.dart';
 
 import 'ai_connect.dart';
@@ -25,6 +25,7 @@ import 'blend_math.dart';
 import 'caption_math.dart';
 import 'quality_math.dart';
 import 'photo_layers.dart';
+import 'passport_math.dart';
 import 'vanish_math.dart';
 import 'warp_math.dart';
 import 'project.dart';
@@ -2901,7 +2902,7 @@ class _ProjectCard extends StatelessWidget {
                 ? 'Video · Imported'
                 : 'Video';
     final Widget thumb = thumbPath != null
-        ? Image.file(
+        ? fileImage(
             File(thumbPath!),
             width: 124,
             height: 70,
@@ -4402,7 +4403,7 @@ class _EditorScreenState extends State<EditorScreen> {
       });
       return;
     }
-    final VideoPlayerController controller = VideoPlayerController.file(
+    final VideoPlayerController controller = fileVideoController(
       file,
       // mixWithOthers (+85 bug 6): the preview runs several
       // players at once — the V1 master plus one follower
@@ -4507,7 +4508,7 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     final VideoPlayerController controller =
-        VideoPlayerController.file(
+        fileVideoController(
       file,
       // mixWithOthers (+85 bug 6): the preview runs several
       // players at once — the V1 master plus one follower
@@ -4584,7 +4585,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final File file = File(path);
     if (!await file.exists()) return null;
     final VideoPlayerController controller =
-        VideoPlayerController.file(
+        fileVideoController(
       file,
       // mixWithOthers (+85 bug 6): the preview runs several
       // players at once — the V1 master plus one follower
@@ -5051,7 +5052,7 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     final VideoPlayerController controller =
-        VideoPlayerController.file(
+        fileVideoController(
       file,
       // mixWithOthers (+85 bug 6): the preview runs several
       // players at once — the V1 master plus one follower
@@ -11226,7 +11227,7 @@ class _EditorScreenState extends State<EditorScreen> {
         (frames != null && frames.isNotEmpty) ? frames.first : null;
     return _nxMediaTileShell(
       thumb: frame != null
-          ? Image.file(File(frame), fit: BoxFit.cover, gaplessPlayback: true)
+          ? fileImage(File(frame), fit: BoxFit.cover, gaplessPlayback: true)
           : const ColoredBox(
               color: Color(0xFF23262D),
               child: Icon(Icons.movie_outlined, color: _nxMuted),
@@ -11270,7 +11271,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Widget _nxImageMediaTile(ImageOverlay overlay) {
     return _nxMediaTileShell(
-      thumb: Image.file(
+      thumb: fileImage(
         File(overlay.sourcePath),
         fit: BoxFit.cover,
         gaplessPlayback: true,
@@ -13094,6 +13095,7 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.contrast, label: 'Blend If', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.show_chart, label: 'Curves', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.auto_awesome, label: 'Enhancer', selected: _photoPanel == 'enhancer', onTap: _photoOpenEnhancer),
+          (icon: Icons.badge_outlined, label: 'Passport', selected: _photoPanel == 'passport', onTap: () => _togglePhotoPanel('passport')),
         ];
       case 2:
         return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
@@ -13459,7 +13461,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_photoMode &&
         const <String>{
           'layers', 'adjust', 'mask', 'text', 'canvas', 'double', 'pen',
-          'vanish', 'liquify', 'warp', 'bgerase', 'enhancer',
+          'vanish', 'liquify', 'warp', 'bgerase', 'enhancer', 'passport',
         }.contains(_photoPanel)) {
       return (id: 'photo-$_photoPanel', panel: _buildPhotoPanel());
     }
@@ -14340,6 +14342,15 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// Background Eraser (+95): sample-point tap arm.
   bool _bgErasePickArmed = false;
+
+  /// Passport mode: panel choices (background swatch and
+  /// filter names from passport_math.dart) and the manual
+  /// slider state. Apply maps them onto the canvas + an
+  /// adjustment layer; nothing here is persisted until then.
+  String _passportBgName = 'Passport Blue';
+  String _passportFilterName = 'Passport Pro';
+  PassportAdjust _passportAdjust =
+      const PassportAdjust(sharpness: 0.6);
   final Map<String, QualifierSettings> _qualifierStash =
       <String, QualifierSettings>{};
 
@@ -17212,7 +17223,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         children: <Widget>[
                           ClipRRect(
                             borderRadius: BorderRadius.circular(10),
-                            child: Image.file(
+                            child: fileImage(
                               File(c.score.path!),
                               width: 104,
                               height: 72,
@@ -23791,7 +23802,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                   : ClipRRect(
                                       borderRadius:
                                           BorderRadius.circular(9),
-                                      child: Image.file(
+                                      child: fileImage(
                                         File(thumb),
                                         width: 52,
                                         height: 52,
@@ -27519,7 +27530,7 @@ class _EditorScreenState extends State<EditorScreen> {
             else if (_keyedStillPath != null)
               ClipRRect(
                 borderRadius: BorderRadius.circular(8),
-                child: Image.file(
+                child: fileImage(
                   File(_keyedStillPath!),
                   fit: BoxFit.contain,
                   errorBuilder: (
@@ -31900,7 +31911,7 @@ class _EditorScreenState extends State<EditorScreen> {
         : (_gradedFramePaths[
                 '$path|${gradeLayersSignature(_gradeLayers)}'] ??
             path);
-    final Widget image = Image.file(
+    final Widget image = fileImage(
       File(effectivePath),
       fit: BoxFit.cover,
       gaplessPlayback: true,
@@ -33687,7 +33698,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _photoPreviewBusy = false;
       });
       if (previous != null && previous != out) {
-        await FileImage(File(previous)).evict();
+        await evictFileImage(previous);
         try {
           await File(previous).delete();
         } catch (_) {}
@@ -34775,7 +34786,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         // Checkerboard behind transparency.
                         const CustomPaint(painter: _CheckerboardPainter()),
                         if (comparing)
-                          Image.file(
+                          fileImage(
                             File(bottomImagePath!),
                             fit: BoxFit.contain,
                             errorBuilder: (BuildContext context, Object error,
@@ -34784,7 +34795,7 @@ class _EditorScreenState extends State<EditorScreen> {
                             },
                           )
                         else if (_photoPreviewPath != null)
-                          Image.file(
+                          fileImage(
                             File(_photoPreviewPath!),
                             fit: BoxFit.fill,
                             gaplessPlayback: true,
@@ -34815,7 +34826,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                   Color(0xFFFF3B30),
                                   BlendMode.srcIn,
                                 ),
-                                child: Image.file(
+                                child: fileImage(
                                   File(_maskOverlayPath!),
                                   fit: BoxFit.fill,
                                   gaplessPlayback: true,
@@ -36385,6 +36396,13 @@ class _EditorScreenState extends State<EditorScreen> {
             selected: _photoPanel == 'enhancer',
             onTap: _photoOpenEnhancer,
           ),
+          _DockTile(
+            alwaysLabel: true,
+            icon: Icons.badge_outlined,
+            label: 'Passport',
+            selected: _photoPanel == 'passport',
+            onTap: () => _togglePhotoPanel('passport'),
+          ),
         ];
       case 2:
         return <Widget>[
@@ -36518,6 +36536,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildBgErasePanel();
       case 'enhancer':
         return _buildEnhancerPanel();
+      case 'passport':
+        return _buildPassportPanel();
       default:
         return const SizedBox.shrink();
     }
@@ -38455,6 +38475,311 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// Passport mode: the layout worth keeping from a
+  /// remove.bg-based reference (background swatches ->
+  /// filter chips -> sliders -> apply), rebuilt on Vydra's
+  /// own machinery — no API, no upload. Apply sets the
+  /// 35x45 canvas + background and writes the filter and
+  /// sliders into a 'Passport' adjustment layer (grade +
+  /// Enhancer). Background removal itself is the existing
+  /// Background Eraser / mask flow; the native restore
+  /// stages (Richardson-Lucy, CLAHE, guided alpha — proven
+  /// in tools/restore_tools.py) have no Kotlin twin yet, so
+  /// Sharpness maps to grade clarity + Enhancer strength
+  /// until that native leg lands.
+  void _applyPassport() {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) {
+      _showSnack(context, 'Add a photo first, then apply Passport.');
+      return;
+    }
+    final PassportFilter filter = passportFilters.firstWhere(
+      (PassportFilter f) => f.name == _passportFilterName,
+      orElse: () => passportFilters.first,
+    );
+    final PassportAdjust adj = _passportAdjust;
+    // Grade mapping (grade_lut.dart): exposure int = stops
+    // x50, contrast/saturation ints are multiplier-1 x100,
+    // temperature int is warmth x60 (positive = warmer).
+    final double stops =
+        math.log(filter.brightness * adj.brightness) / math.ln2 +
+            adj.exposureStops;
+    final GradeSettings grade = GradeSettings(
+      exposure: (stops * 50).round().clamp(-100, 100),
+      contrast: (((filter.contrast * adj.contrast) - 1) * 100)
+          .round()
+          .clamp(-100, 100),
+      saturation: (((filter.saturation * adj.saturation) - 1) * 100)
+          .round()
+          .clamp(-100, 100),
+      temperature: ((filter.warmth + adj.warmth) * 60)
+          .round()
+          .clamp(-100, 100),
+      // Sharpness: clarity is the spatial amount the photo
+      // compositor actually consumes (grade.sharpen rides
+      // only the video grade pass), scaled to the strong
+      // restore clarity of restoreStrengthFor; the Enhancer
+      // strength below carries the rest.
+      clarity: (adj.sharpness * 45).round().clamp(0, 100),
+      sharpen: (adj.sharpness * 60).round().clamp(0, 100),
+    );
+    final EnhancerSettings enhancer = EnhancerSettings(
+      strength: (0.2 + 0.4 * adj.sharpness).clamp(0.0, 1.0).toDouble(),
+    );
+    // Reuse the Passport adjustment layer when one exists
+    // (re-applying updates it in place); else add it on top.
+    final List<PhotoLayer> layers = List<PhotoLayer>.of(doc.layers);
+    int index = -1;
+    for (int i = 0; i < layers.length; i++) {
+      if (layers[i].type == 'adjustment' &&
+          layers[i].name == 'Passport') {
+        index = i;
+      }
+    }
+    final String passportId;
+    if (index >= 0) {
+      passportId = layers[index].id;
+      layers[index] =
+          layers[index].copyWith(grade: grade, enhancer: enhancer);
+    } else {
+      passportId = _newPhotoLayerId();
+      layers.add(PhotoLayer(
+        id: passportId,
+        name: 'Passport',
+        type: 'adjustment',
+        grade: grade,
+        enhancer: enhancer,
+      ));
+    }
+    setState(() {
+      _photoDoc = doc.copyWith(
+        canvasWidth: passportWidthPx,
+        canvasHeight: passportHeightPx,
+        backgroundArgb:
+            passportBackgrounds[_passportBgName] ?? 0xFF2F6FB2,
+        clearCrop: true,
+        straightenDeg: 0.0,
+        rotateDeg: 0,
+        layers: layers,
+      );
+      _selectedLayerId = passportId;
+    });
+    _commitPhotoDoc();
+    _showSnack(
+      context,
+      'Passport canvas applied — 35 × 45 mm. Position the '
+      'photo, erase its background if needed, then export.',
+    );
+  }
+
+  Widget _buildPassportPanel() {
+    final PassportAdjust adj = _passportAdjust;
+    void update(PassportAdjust next) {
+      setState(() {
+        _passportAdjust = next;
+      });
+    }
+
+    PassportAdjust withField({
+      double? brightness,
+      double? contrast,
+      double? saturation,
+      double? exposureStops,
+      double? warmth,
+      double? sharpness,
+    }) {
+      return PassportAdjust(
+        brightness: brightness ?? adj.brightness,
+        contrast: contrast ?? adj.contrast,
+        saturation: saturation ?? adj.saturation,
+        exposureStops: exposureStops ?? adj.exposureStops,
+        warmth: warmth ?? adj.warmth,
+        sharpness: sharpness ?? adj.sharpness,
+      );
+    }
+
+    Widget sectionLabel(String text) => Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 6),
+          child: Text(
+            text,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        );
+    return _aiCardShell(
+      studio: true,
+      title: 'Passport — 35 × 45 mm',
+      icon: Icons.badge_outlined,
+      children: <Widget>[
+        const Text(
+          'Studio passport photo on your own tools: pick a '
+          'background and a filter, tune the sliders, then '
+          'Apply. It sets the 1050 × 1350 canvas and grades '
+          'the photo — nothing leaves the phone.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        sectionLabel('Background'),
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final MapEntry<String, int> bg
+                in passportBackgrounds.entries)
+              GestureDetector(
+                onTap: () {
+                  setState(() {
+                    _passportBgName = bg.key;
+                  });
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: Color(bg.value),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: _passportBgName == bg.key
+                              ? VydraColors.silver
+                              : VydraColors.border,
+                          width: _passportBgName == bg.key ? 3 : 1,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      bg.key,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: _passportBgName == bg.key
+                            ? VydraColors.silver
+                            : VydraColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        sectionLabel('Filter'),
+        Wrap(
+          children: <Widget>[
+            for (final PassportFilter f in passportFilters)
+              _vanishChip(f.name, _passportFilterName == f.name, () {
+                setState(() {
+                  _passportFilterName = f.name;
+                });
+              }),
+          ],
+        ),
+        sectionLabel('Adjust'),
+        _photoSliderRow(
+          'Brightness',
+          adj.brightness,
+          0.5,
+          1.5,
+          adj.brightness.toStringAsFixed(2),
+          (double v) => update(withField(brightness: v)),
+        ),
+        _photoSliderRow(
+          'Contrast',
+          adj.contrast,
+          0.5,
+          1.8,
+          adj.contrast.toStringAsFixed(2),
+          (double v) => update(withField(contrast: v)),
+        ),
+        _photoSliderRow(
+          'Saturation',
+          adj.saturation,
+          0.0,
+          2.0,
+          adj.saturation.toStringAsFixed(2),
+          (double v) => update(withField(saturation: v)),
+        ),
+        _photoSliderRow(
+          'Exposure',
+          adj.exposureStops,
+          -1.0,
+          1.0,
+          '${adj.exposureStops >= 0 ? '+' : ''}'
+          '${adj.exposureStops.toStringAsFixed(2)} stops',
+          (double v) => update(withField(exposureStops: v)),
+        ),
+        _photoSliderRow(
+          'Warmth',
+          adj.warmth,
+          -1.0,
+          1.0,
+          adj.warmth.toStringAsFixed(2),
+          (double v) => update(withField(warmth: v)),
+        ),
+        _photoSliderRow(
+          'Sharpness',
+          adj.sharpness,
+          0.0,
+          1.0,
+          '${(adj.sharpness * 100).round()}%',
+          (double v) => update(withField(sharpness: v)),
+        ),
+        const Text(
+          'Sharpness drives the Enhancer brain plus clarity. '
+          'The deeper restore stages (deconvolution, CLAHE) '
+          'are proven in the toolbox and join once their '
+          'native pass lands.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: GlassButton.icon(
+                onPressed: _applyPassport,
+                icon: const Icon(Icons.badge_outlined, size: 16),
+                label: const Text('Apply Passport'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          children: <Widget>[
+            _vanishChip('Erase background', false, _photoOpenBgErase),
+            _vanishChip('Done', true, () {
+              setState(() {
+                _photoPanel = null;
+              });
+            }),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Background: for a plain wall or backdrop, Erase '
+          'background removes it and the colour above shows '
+          'through. For a busy background, mask the person '
+          'first (Mask tab). Export the finished photo from '
+          'the Export tab at full size.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+      ],
+    );
+  }
+
   void _photoAddAdjustmentLayer() {
     _insertPhotoLayer(PhotoLayer(
       id: _newPhotoLayerId(),
@@ -38806,7 +39131,7 @@ class _EditorScreenState extends State<EditorScreen> {
       case 'image':
         inner = layer.sourcePath == null
             ? const Icon(Icons.image_outlined, size: 20)
-            : Image.file(
+            : fileImage(
                 File(layer.sourcePath!),
                 fit: BoxFit.cover,
                 errorBuilder: (BuildContext context, Object error,
@@ -41160,7 +41485,7 @@ class _EditorScreenState extends State<EditorScreen> {
           const SizedBox(height: 10),
           ClipRRect(
             borderRadius: BorderRadius.circular(10),
-            child: Image.file(
+            child: fileImage(
               File(_photoExportedPath!),
               height: 140,
               fit: BoxFit.contain,
@@ -42591,7 +42916,7 @@ class _EditorScreenState extends State<EditorScreen> {
         : path;
     if (displayPath != null && !_videoMissing) {
       return _withMaskLayers(
-        Image.file(
+        fileImage(
           File(displayPath),
         fit: BoxFit.contain,
         width: double.infinity,
@@ -43254,7 +43579,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       !_previewingExport &&
                       _gradedStillPath != null)
                     Positioned.fill(
-                      child: Image.file(
+                      child: fileImage(
                         File(_gradedStillPath!),
                         fit: BoxFit.fill,
                         gaplessPlayback: true,
@@ -43788,7 +44113,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                                           ]
                                                         : null,
                                               ),
-                                              child: Image.file(
+                                              child: fileImage(
                                                 File(item.sourcePath),
                                                 width: w,
                                                 fit: BoxFit.contain,
@@ -45486,14 +45811,14 @@ class _BrushCutoutPageState extends State<_BrushCutoutPage> {
                       child: Stack(
                         fit: StackFit.expand,
                         children: <Widget>[
-                          Image.file(
+                          fileImage(
                             File(widget.framePath),
                             fit: BoxFit.fill,
                           ),
                           if (_useSeed && widget.seedPath != null)
                             Opacity(
                               opacity: 0.35,
-                              child: Image.file(
+                              child: fileImage(
                                 File(widget.seedPath!),
                                 fit: BoxFit.fill,
                               ),

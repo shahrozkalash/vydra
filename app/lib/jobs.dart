@@ -13,9 +13,9 @@
 library;
 
 import 'dart:convert';
-import 'dart:io';
+import 'io_shim.dart';
 
-import 'package:path_provider/path_provider.dart';
+import 'path_shim.dart';
 
 /// One background job's record.
 class JobRecord {

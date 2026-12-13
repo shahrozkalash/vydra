@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'io_shim.dart';
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_video_pro/mobile_video_pro.dart';
-import 'package:path_provider/path_provider.dart';
+import 'path_shim.dart';
 import 'package:video_player/video_player.dart';
 
 import 'audio_model.dart';
@@ -280,7 +280,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
       return _sourceDurations[path];
     }
     final VideoPlayerController probe =
-        VideoPlayerController.file(File(path));
+        fileVideoController(File(path));
     try {
       await probe.initialize();
       final int ms = probe.value.duration.inMilliseconds;
@@ -529,7 +529,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     final int keepPosition = _positionMs;
     final bool keepPlaying = _playing;
     final VideoPlayerController next =
-        VideoPlayerController.file(File(path));
+        fileVideoController(File(path));
     await next.initialize();
     next.addListener(_onControllerTick);
     final VideoPlayerController? old = _controller;

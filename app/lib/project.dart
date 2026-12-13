@@ -1,7 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
+import 'io_shim.dart';
 
-import 'package:path_provider/path_provider.dart';
+import 'path_shim.dart';
 
 import 'audio_model.dart';
 import 'photo_layers.dart';
@@ -3361,6 +3361,7 @@ GradeSettings spatialMergeOf(List<GradeLayer> layers) {
     vignette: pick((GradeSettings g) => g.vignette),
     grain: pick((GradeSettings g) => g.grain),
     clarity: pick((GradeSettings g) => g.clarity),
+    polish: pick((GradeSettings g) => g.polish),
     noiseReduction: pick((GradeSettings g) => g.effNrLuminance),
     nrLuminance: pick((GradeSettings g) => g.effNrLuminance),
     nrColor: pick((GradeSettings g) => g.effNrColor),
@@ -3574,6 +3575,7 @@ class GradeSettings {
     this.vignette = 0,
     this.grain = 0,
     this.clarity = 0,
+    this.polish = 0,
     this.noiseReduction = 0,
     this.nrLuminance = 0,
     this.nrColor = 0,
@@ -3632,6 +3634,7 @@ class GradeSettings {
       vignette: readAmount('vignette'),
       grain: readAmount('grain'),
       clarity: readAmount('clarity'),
+      polish: readAmount('polish'),
       noiseReduction: readAmount('noiseReduction'),
       nrLuminance: readAmount('nrLuminance'),
       nrColor: readAmount('nrColor'),
@@ -3670,6 +3673,16 @@ class GradeSettings {
   final int vignette;
   final int grain;
   final int clarity;
+
+  /// Frequency-separation polish 0..100 (Sheroz 2026-12-11:
+  /// upgrade everything). Spatial stage — tone evening +
+  /// shadow lift + noise-gated soft-limited detail (v7 gentle
+  /// recipe in tools/color_grade.py _apply_polish /
+  /// clarity_tools polish). Cannot bake into the LUT; rides
+  /// spatialParams to the native grade pass, which must
+  /// implement it (queued native work — until then the value
+  /// is stored/merged but has no visual effect in-app).
+  final int polish;
 
   /// The legacy single noise-reduction amount (pre-split
   /// projects carry only this). Kept as a mirror of
@@ -3833,6 +3846,7 @@ class GradeSettings {
       vignette == 0 &&
       grain == 0 &&
       clarity == 0 &&
+      polish == 0 &&
       noiseReduction == 0 &&
       nrLuminance == 0 &&
       nrColor == 0 &&
@@ -3871,6 +3885,7 @@ class GradeSettings {
       vignette > 0 ||
       grain > 0 ||
       clarity > 0 ||
+      polish > 0 ||
       effNrLuminance > 0 ||
       effNrColor > 0 ||
       sharpen > 0;
@@ -3884,7 +3899,7 @@ class GradeSettings {
     final StringBuffer b = StringBuffer()
       ..write('$exposure,$contrast,$highlights,$shadows,'
           '$whites,$blacks,$brilliance,$fade,$saturation,$vibrance,'
-          '$temperature,$tint|$vignette,$grain,$clarity,'
+          '$temperature,$tint|$vignette,$grain,$clarity,$polish,'
           '$effNrLuminance,$effNrColor,$effNrDetail,$sharpen|'
           '$perspectiveH,$perspectiveV|');
     for (int i = 0; i < 8; i++) {
@@ -3929,6 +3944,7 @@ class GradeSettings {
       'vignette': vignette / 100.0,
       'grain': grain / 100.0,
       'clarity': clarity / 100.0,
+      'polish': polish / 100.0,
       'noiseReduction': effNrLuminance / 100.0,
       'nrLuminance': effNrLuminance / 100.0,
       'nrColor': effNrColor / 100.0,
@@ -3957,6 +3973,7 @@ class GradeSettings {
     int? vignette,
     int? grain,
     int? clarity,
+    int? polish,
     int? noiseReduction,
     int? nrLuminance,
     int? nrColor,
@@ -3986,6 +4003,7 @@ class GradeSettings {
       vignette: vignette ?? this.vignette,
       grain: grain ?? this.grain,
       clarity: clarity ?? this.clarity,
+      polish: polish ?? this.polish,
       noiseReduction: noiseReduction ?? this.noiseReduction,
       nrLuminance: nrLuminance ?? this.nrLuminance,
       nrColor: nrColor ?? this.nrColor,
@@ -4019,6 +4037,7 @@ class GradeSettings {
       if (vignette != 0) 'vignette': vignette,
       if (grain != 0) 'grain': grain,
       if (clarity != 0) 'clarity': clarity,
+      if (polish != 0) 'polish': polish,
       if (noiseReduction != 0) 'noiseReduction': noiseReduction,
       if (nrLuminance != 0) 'nrLuminance': nrLuminance,
       if (nrColor != 0) 'nrColor': nrColor,

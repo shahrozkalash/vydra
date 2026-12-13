@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'io_shim.dart';
 
 import 'ai_config.dart';
 
