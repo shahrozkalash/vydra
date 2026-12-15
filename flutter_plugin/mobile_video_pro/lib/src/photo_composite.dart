@@ -33,6 +33,7 @@ class PhotoCompositeLayer {
     this.clarity = 0.0,
     this.bgErase,
     this.enhancer,
+    this.skinRetouch,
   });
 
   /// 'image' | 'solid' | 'adjustment'. Text and shape layers
@@ -180,6 +181,18 @@ class PhotoCompositeLayer {
   /// model file no-ops safely. Absent = off, bit-exact.
   final Map<String, Object?>? enhancer;
 
+  /// Adjustment layers: Skin Retouch (+98) as the flat map
+  /// SkinRetouchSettings.toNativeMap builds (strength +
+  /// detailKeep). The native pass locates the face from a
+  /// classical skin-cluster blob,
+  /// then applies tools/skin_retouch_tools.py's two-scale
+  /// Lab frequency separation (pore detail kept, tone layer
+  /// corrected, mean skin colour preserved) inside a
+  /// skin-weighted face mask — after grade and qualifier,
+  /// before Clarity. No face / missing model = identity.
+  /// Absent = off, bit-exact.
+  final Map<String, Object?>? skinRetouch;
+
   Map<String, Object?> toMap() {
     return <String, Object?>{
       'kind': kind,
@@ -208,6 +221,7 @@ class PhotoCompositeLayer {
       if (clarity > 0) 'clarity': clarity,
       if (bgErase != null) 'bgErase': bgErase,
       if (enhancer != null) 'enhancer': enhancer,
+      if (skinRetouch != null) 'skinRetouch': skinRetouch,
     };
   }
 }

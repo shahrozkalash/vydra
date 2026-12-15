@@ -652,6 +652,7 @@ const List<EditorTab> kPhotoTabs = <EditorTab>[
       EditorTool('Add Adjustment', Icons.tune),
       EditorTool('Layer Blend', Icons.opacity),
       EditorTool('Auto Blend', Icons.auto_fix_high),
+      EditorTool('Skin Retouch', Icons.face_retouching_natural),
     ],
   ),
   EditorTab(
@@ -13101,6 +13102,7 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.contrast, label: 'Blend If', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.show_chart, label: 'Curves', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.auto_awesome, label: 'Enhancer', selected: _photoPanel == 'enhancer', onTap: _photoOpenEnhancer),
+          (icon: Icons.face_retouching_natural, label: 'Skin Retouch', selected: _photoPanel == 'skinretouch', onTap: _photoOpenSkinRetouch),
           (icon: Icons.badge_outlined, label: 'Passport', selected: _photoPanel == 'passport', onTap: () => _togglePhotoPanel('passport')),
         ];
       case 2:
@@ -33860,6 +33862,11 @@ class _EditorScreenState extends State<EditorScreen> {
                       enhancerModelPath != null
                   ? layer.enhancer
                   : null;
+          // Skin Retouch (+98) rides the same pass.
+          final SkinRetouchSettings? skinRetouch =
+              (layer.skinRetouch?.isActive ?? false)
+                  ? layer.skinRetouch
+                  : null;
           if (grade.isNeutral &&
               !qualLive &&
               recolour == null &&
@@ -33867,7 +33874,8 @@ class _EditorScreenState extends State<EditorScreen> {
               liquify == null &&
               warp == null &&
               bgErase == null &&
-              enhancer == null) {
+              enhancer == null &&
+              skinRetouch == null) {
             continue;
           }
           // The native qualifier pass applies the mini-grade
@@ -33892,6 +33900,7 @@ class _EditorScreenState extends State<EditorScreen> {
             warp: warp?.toNativeMap(),
             bgErase: bgErase?.toNativeMap(),
             enhancer: enhancer?.toNativeMap(enhancerModelPath!),
+            skinRetouch: skinRetouch?.toNativeMap(),
             // Clarity (+95) rides the same pass as a plain
             // amount; 0 omits the key (bit-exact off).
             clarity: grade.clarity / 100.0,
@@ -36458,6 +36467,13 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
           _DockTile(
             alwaysLabel: true,
+            icon: Icons.face_retouching_natural,
+            label: 'Skin Retouch',
+            selected: _photoPanel == 'skinretouch',
+            onTap: _photoOpenSkinRetouch,
+          ),
+          _DockTile(
+            alwaysLabel: true,
             icon: Icons.badge_outlined,
             label: 'Passport',
             selected: _photoPanel == 'passport',
@@ -37046,6 +37062,8 @@ class _EditorScreenState extends State<EditorScreen> {
         return _buildBgErasePanel();
       case 'enhancer':
         return _buildEnhancerPanel();
+      case 'skinretouch':
+        return _buildSkinRetouchPanel();
       case 'passport':
         return _buildPassportPanel();
       default:
@@ -38964,6 +38982,171 @@ class _EditorScreenState extends State<EditorScreen> {
               setState(() {
                 _setPhotoLayer(
                     layer.copyWith(clearEnhancer: true));
+                _photoPanel = null;
+              });
+              _commitPhotoDoc();
+            }),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            const Spacer(),
+            _vanishChip('Done', true, () {
+              setState(() {
+                _photoPanel = null;
+              });
+            }),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// Skin Retouch (+98): open the panel on the selected
+  /// layer when it already carries one, else add a fresh
+  /// Skin Retouch adjustment layer above the stack
+  /// (conservative pro default strength 60% — pore detail
+  /// kept, tone corrected; measured in
+  /// tools/VERIFICATION_skin_retouch.md). Manual creative
+  /// tool only; never part of the Passport pipeline.
+  void _photoOpenSkinRetouch() {
+    if (_photoPanel == 'skinretouch') {
+      setState(() {
+        _photoPanel = null;
+      });
+      return;
+    }
+    final PhotoLayer? selected = _selectedPhotoLayer;
+    if (selected?.skinRetouch != null) {
+      setState(() {
+        _photoPanel = 'skinretouch';
+      });
+      return;
+    }
+    _insertPhotoLayer(PhotoLayer(
+      id: _newPhotoLayerId(),
+      name: 'Skin Retouch',
+      type: 'adjustment',
+      grade: const GradeSettings(),
+      skinRetouch: const SkinRetouchSettings(),
+    ));
+    setState(() {
+      _photoPanel = 'skinretouch';
+    });
+  }
+
+  Widget _buildSkinRetouchPanel() {
+    final PhotoLayer? layer = _selectedPhotoLayer;
+    final SkinRetouchSettings? settings = layer?.skinRetouch;
+    if (layer == null || settings == null) {
+      return _aiCardShell(
+        studio: true,
+        title: 'Skin Retouch',
+        icon: Icons.face_retouching_natural,
+        children: const <Widget>[
+          Text(
+            'Select a Skin Retouch layer, or tap Skin '
+            'Retouch in the Adjust tab to even skin tone '
+            'professionally — pores stay real.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+    void apply(SkinRetouchSettings next, {bool commit = true}) {
+      setState(() {
+        _setPhotoLayer(layer.copyWith(skinRetouch: next));
+      });
+      if (commit) {
+        _commitPhotoDoc();
+      } else {
+        // Face locate + full-frame Lab passes: preview at
+        // half cap while the slider drags (the Enhancer
+        // pattern), full render lands on release.
+        _schedulePhotoPreview(maxEdge: 512);
+      }
+    }
+
+    return _aiCardShell(
+      studio: true,
+      title: 'Skin Retouch — ${layer.name}',
+      icon: Icons.face_retouching_natural,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            const Expanded(
+              child: Text(
+                'Skin Retouch',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textSecondary,
+                ),
+              ),
+            ),
+            Switch(
+              value: settings.enabled,
+              onChanged: (bool v) =>
+                  apply(settings.copyWith(enabled: v)),
+            ),
+          ],
+        ),
+        const Text(
+          'Professional frequency-separation retouch: skin '
+          'tone, redness blotches and shine are evened on '
+          'the tone layer while pore detail stays original, '
+          'so skin never goes plastic. Eyes, lips, hat and '
+          'background are protected. No face found = no '
+          'change.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textSecondary,
+          ),
+        ),
+        _photoSliderRow(
+          'Strength',
+          settings.strength * 100,
+          0,
+          100,
+          '${(settings.strength * 100).round()}%',
+          (double value) => apply(
+            settings.copyWith(strength: value / 100),
+            commit: false,
+          ),
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        _photoSliderRow(
+          'Pore Detail',
+          settings.detailKeep * 100,
+          0,
+          120,
+          '${(settings.detailKeep * 100).round()}%',
+          (double value) => apply(
+            settings.copyWith(detailKeep: value / 100),
+            commit: false,
+          ),
+          onChangeEnd: (_) => _commitPhotoDoc(),
+        ),
+        const Text(
+          'Pore Detail 100% keeps texture untouched; lower '
+          'softens it, higher adds bite. Mean skin colour '
+          'is preserved at every strength.',
+          style: TextStyle(
+            fontSize: 12,
+            color: VydraColors.textTertiary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          children: <Widget>[
+            _vanishChip('Remove', false, () {
+              setState(() {
+                _setPhotoLayer(
+                    layer.copyWith(clearSkinRetouch: true));
                 _photoPanel = null;
               });
               _commitPhotoDoc();

@@ -816,6 +816,77 @@ class EnhancerSettings {
       };
 }
 
+/// Skin Retouch (+98): professional frequency-separation
+/// retouch (tools/skin_retouch_tools.py maths) carried by an
+/// adjustment layer like Enhancer. Two-scale Lab separation:
+/// the pore detail layer stays original, only the tone layer
+/// is corrected (dodge & burn evening, colour-blotch pull,
+/// blemish outlier clamp, shine compression), mean skin
+/// colour preserved, mask = face ellipse x skin weight x
+/// Finder subject alpha x gradient edge-protect, so eyes,
+/// lips, pakol and background change ~0 (measured: tone
+/// deviation -6/-17/-19%, pore detail 0.99-1.01, hue shift
+/// <0.5 deg on Sheroz's gate portraits). Manual creative
+/// tool only — never in the Passport pipeline. Null = off,
+/// bit-exact; old projects carry no 'skinRetouch' key.
+class SkinRetouchSettings {
+  const SkinRetouchSettings({
+    this.strength = 0.6,
+    this.detailKeep = 1.0,
+    this.enabled = true,
+  });
+
+  factory SkinRetouchSettings.fromJson(Map<String, Object?> json) {
+    return SkinRetouchSettings(
+      strength: (((json['strength'] as num?)?.toDouble() ?? 0.6)
+              .clamp(0.0, 1.0))
+          .toDouble(),
+      detailKeep: (((json['detailKeep'] as num?)?.toDouble() ?? 1.0)
+              .clamp(0.0, 1.2))
+          .toDouble(),
+      enabled: json['enabled'] != false,
+    );
+  }
+
+  /// 0..1 master correction strength (0.6 = conservative pro
+  /// default from the toolbox measurements).
+  final double strength;
+
+  /// Pore detail layer gain (1.0 = pores untouched).
+  final double detailKeep;
+
+  /// Panel toggle; false keeps the layer but skips the pass.
+  final bool enabled;
+
+  bool get isActive => enabled && strength > 0;
+
+  SkinRetouchSettings copyWith({
+    double? strength,
+    double? detailKeep,
+    bool? enabled,
+  }) =>
+      SkinRetouchSettings(
+        strength: strength ?? this.strength,
+        detailKeep: detailKeep ?? this.detailKeep,
+        enabled: enabled ?? this.enabled,
+      );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'strength': strength,
+        if (detailKeep != 1.0) 'detailKeep': detailKeep,
+        if (!enabled) 'enabled': false,
+      };
+
+  /// Native spec map. The native pass locates the face
+  /// classically (skin-cluster blob — measured on the gate
+  /// portraits; the Finder subject alpha was too weak there)
+  /// and no-ops with no face.
+  Map<String, Object?> toNativeMap() => <String, Object?>{
+        'strength': strength,
+        'detailKeep': detailKeep,
+      };
+}
+
 /// One layer of the photo stack.
 class PhotoLayer {
   const PhotoLayer({
@@ -862,6 +933,7 @@ class PhotoLayer {
     this.warp,
     this.bgErase,
     this.enhancer,
+    this.skinRetouch,
     this.maskStrokes = const <PhotoMaskStroke>[],
     this.maskInverted = false,
     this.maskShiftFrac = 0.0,
@@ -1003,6 +1075,11 @@ class PhotoLayer {
   /// over everything below. Null = off, bit-exact.
   final EnhancerSettings? enhancer;
 
+  /// Adjustment layers: Skin Retouch (+98) professional
+  /// frequency-separation retouch over everything below.
+  /// Null = off, bit-exact.
+  final SkinRetouchSettings? skinRetouch;
+
   /// Selection modify (+88): contract/expand the painted
   /// mask boundary by this fraction of the canvas short side
   /// (negative contracts — the lips reel's contract-by-6px is
@@ -1083,6 +1160,8 @@ class PhotoLayer {
     bool clearBgErase = false,
     EnhancerSettings? enhancer,
     bool clearEnhancer = false,
+    SkinRetouchSettings? skinRetouch,
+    bool clearSkinRetouch = false,
     List<PhotoMaskStroke>? maskStrokes,
     bool? maskInverted,
     double? maskShiftFrac,
@@ -1135,6 +1214,9 @@ class PhotoLayer {
       warp: clearWarp ? null : (warp ?? this.warp),
       bgErase: clearBgErase ? null : (bgErase ?? this.bgErase),
       enhancer: clearEnhancer ? null : (enhancer ?? this.enhancer),
+      skinRetouch: clearSkinRetouch
+          ? null
+          : (skinRetouch ?? this.skinRetouch),
       maskStrokes: maskStrokes ?? this.maskStrokes,
       maskInverted: maskInverted ?? this.maskInverted,
       maskShiftFrac: maskShiftFrac ?? this.maskShiftFrac,
@@ -1190,6 +1272,7 @@ class PhotoLayer {
       if (warp != null) 'warp': warp!.toJson(),
       if (bgErase != null) 'bgErase': bgErase!.toJson(),
       if (enhancer != null) 'enhancer': enhancer!.toJson(),
+      if (skinRetouch != null) 'skinRetouch': skinRetouch!.toJson(),
       if (maskShiftFrac != 0.0) 'maskShift': maskShiftFrac,
       if (maskFeatherFrac != 0.0) 'maskFeather': maskFeatherFrac,
       if (maskStrokes.isNotEmpty)
@@ -1210,6 +1293,7 @@ class PhotoLayer {
     final rawWarp = json['warp'];
     final rawBgErase = json['bgErase'];
     final rawEnhancer = json['enhancer'];
+    final rawSkinRetouch = json['skinRetouch'];
     final rawPath = json['path'];
     final rawHandles = json['pathH'];
     return PhotoLayer(
@@ -1287,6 +1371,10 @@ class PhotoLayer {
       enhancer: rawEnhancer is Map
           ? EnhancerSettings.fromJson(
               rawEnhancer.map((k, v) => MapEntry(k.toString(), v)))
+          : null,
+      skinRetouch: rawSkinRetouch is Map
+          ? SkinRetouchSettings.fromJson(
+              rawSkinRetouch.map((k, v) => MapEntry(k.toString(), v)))
           : null,
       maskShiftFrac: ((json['maskShift'] as num?)?.toDouble() ?? 0.0)
           .clamp(-0.05, 0.05)

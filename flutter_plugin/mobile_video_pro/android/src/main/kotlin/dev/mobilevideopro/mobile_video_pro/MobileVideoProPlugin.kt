@@ -4670,12 +4670,15 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val bgErase = layer["bgErase"] as? Map<String, Any?>
         @Suppress("UNCHECKED_CAST")
         val enhancer = layer["enhancer"] as? Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val skinRetouch = layer["skinRetouch"] as? Map<String, Any?>
         val blendIf = parseBlendIf(layer)
         val maskPath = layer["maskPath"] as? String
         if (cube == null && qual == null && recolour == null &&
             vanish == null && liquify == null && warp == null &&
             clarity <= 0.0 &&
-            bgErase == null && enhancer == null
+            bgErase == null && enhancer == null &&
+            skinRetouch == null
         ) return
         val matte = layer["qualifierMatte"] == true && qual != null
         val span = (size - 1).toDouble()
@@ -4791,6 +4794,13 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             // Clarity can add bite back over the restored
             // picture. No-ops safely on a missing model.
             stage = applyEnhancer(stage, w, h, enhancer)
+        }
+        if (skinRetouch != null) {
+            // Skin Retouch (+98) professional retouch over
+            // the graded / qualified / enhanced stage, before
+            // Clarity. Manual tool only, never Passport.
+            // No-ops safely with no face / missing model.
+            stage = applySkinRetouch(stage, w, h, skinRetouch)
         }
         if (clarity > 0.0) {
             // Clarity (+95) midtone local contrast over the
@@ -6680,6 +6690,597 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             }
         }
         return doubleArrayOf(r, g, b)
+    }
+
+    /** One separable box blur, replicate borders, sliding
+     *  window O(n) at any radius. */
+    private fun boxBlurPlane(
+        src: FloatArray,
+        w: Int,
+        h: Int,
+        radius: Int
+    ): FloatArray {
+        if (radius <= 0) return src.copyOf()
+        val tmp = FloatArray(src.size)
+        val win = 2 * radius + 1
+        for (y in 0 until h) {
+            val row = y * w
+            var sum = 0.0
+            for (k in -radius..radius) {
+                sum += src[row + k.coerceIn(0, w - 1)]
+            }
+            for (x in 0 until w) {
+                tmp[row + x] = (sum / win).toFloat()
+                val outX = (x - radius).coerceIn(0, w - 1)
+                val inX = (x + radius + 1).coerceIn(0, w - 1)
+                sum += src[row + inX] - src[row + outX]
+            }
+        }
+        val out = FloatArray(src.size)
+        for (x in 0 until w) {
+            var sum = 0.0
+            for (k in -radius..radius) {
+                sum += tmp[k.coerceIn(0, h - 1) * w + x]
+            }
+            for (y in 0 until h) {
+                out[y * w + x] = (sum / win).toFloat()
+                val outY = (y - radius).coerceIn(0, h - 1)
+                val inY = (y + radius + 1).coerceIn(0, h - 1)
+                sum += tmp[inY * w + x] - tmp[outY * w + x]
+            }
+        }
+        return out
+    }
+
+    /** Gaussian blur of one plane, replicate borders (cv2
+     *  GaussianBlur BORDER_REPLICATE in the toolbox). Small
+     *  sigma: direct kernel truncated at 3 sigma. Large
+     *  sigma: three box blurs (standard Gaussian
+     *  approximation, O(n) — the wide tone reference at
+     *  export resolution must not cost O(n * sigma)). */
+    private fun gaussianBlurPlane(
+        src: FloatArray,
+        w: Int,
+        h: Int,
+        sigma: Double
+    ): FloatArray {
+        if (sigma <= 0.05) return src.copyOf()
+        if (sigma < 2.0) {
+            val radius = max(1, kotlin.math.ceil(3.0 * sigma).toInt())
+            val kernel = DoubleArray(2 * radius + 1)
+            var kSum = 0.0
+            for (i in kernel.indices) {
+                val x = (i - radius).toDouble()
+                kernel[i] = Math.exp(-(x * x) / (2.0 * sigma * sigma))
+                kSum += kernel[i]
+            }
+            for (i in kernel.indices) kernel[i] /= kSum
+            val tmp = FloatArray(src.size)
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 0 until w) {
+                    var accV = 0.0
+                    for (k in kernel.indices) {
+                        val sx = (x + k - radius).coerceIn(0, w - 1)
+                        accV += kernel[k] * src[row + sx]
+                    }
+                    tmp[row + x] = accV.toFloat()
+                }
+            }
+            val out = FloatArray(src.size)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    var accV = 0.0
+                    for (k in kernel.indices) {
+                        val sy = (y + k - radius).coerceIn(0, h - 1)
+                        accV += kernel[k] * tmp[sy * w + x]
+                    }
+                    out[y * w + x] = accV.toFloat()
+                }
+            }
+            return out
+        }
+        // Three-box approximation widths for this sigma.
+        val wIdeal = kotlin.math.sqrt(
+            12.0 * sigma * sigma / 3.0 + 1.0
+        )
+        var wl = kotlin.math.floor(wIdeal).toInt()
+        if (wl % 2 == 0) wl -= 1
+        if (wl < 1) wl = 1
+        val wu = wl + 2
+        val mIdeal = (12.0 * sigma * sigma - 3.0 * wl * wl -
+            12.0 * wl - 3.0) / (-4.0 * wl - 4.0)
+        val m = kotlin.math.round(mIdeal).toInt().coerceIn(0, 3)
+        var cur = src
+        for (i in 0 until 3) {
+            val width = if (i < m) wl else wu
+            cur = boxBlurPlane(cur, w, h, (width - 1) / 2)
+        }
+        return cur
+    }
+
+    /** 9x9 morphological close (dilate then erode) on a
+     *  small locate mask — bridges the pakol-shadow split
+     *  in the face skin blob (toolbox locate parity). */
+    private fun morphClose9(
+        src: BooleanArray,
+        w: Int,
+        h: Int
+    ): BooleanArray {
+        fun pass(input: BooleanArray, dilate: Boolean): BooleanArray {
+            val out = BooleanArray(input.size)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    var v = !dilate
+                    var done = false
+                    for (dy in -4..4) {
+                        if (done) break
+                        val sy = (y + dy).coerceIn(0, h - 1)
+                        for (dx in -4..4) {
+                            val sx = (x + dx).coerceIn(0, w - 1)
+                            val p = input[sy * w + sx]
+                            if (dilate && p) {
+                                v = true
+                                done = true
+                                break
+                            }
+                            if (!dilate && !p) {
+                                v = false
+                                done = true
+                                break
+                            }
+                        }
+                    }
+                    out[y * w + x] = v
+                }
+            }
+            return out
+        }
+        return pass(pass(src, true), false)
+    }
+
+    /** Largest plausible face skin blob as
+     *  [x, y, width, height] in mask pixels, or null.
+     *  Rules measured on the gate set (see applySkinRetouch):
+     *  area 0.3-12% of frame, width 8-60% of frame width,
+     *  aspect h/w 0.8-2.2, centroid above 60% height, not
+     *  touching left/right edges (earth-tone fields do),
+     *  fill ratio above 0.35. */
+    private fun largestFaceBlob(
+        blob: BooleanArray,
+        w: Int,
+        h: Int
+    ): DoubleArray? {
+        val label = IntArray(blob.size) { -1 }
+        var best: DoubleArray? = null
+        var bestArea = 0
+        val stack = IntArray(blob.size)
+        for (start in blob.indices) {
+            if (!blob[start] || label[start] >= 0) continue
+            var sp = 0
+            stack[sp++] = start
+            label[start] = start
+            var area = 0
+            var minX = w
+            var maxX = -1
+            var minY = h
+            var maxY = -1
+            var sumY = 0L
+            while (sp > 0) {
+                val cur = stack[--sp]
+                val cxp = cur % w
+                val cyp = cur / w
+                area++
+                sumY += cyp
+                if (cxp < minX) minX = cxp
+                if (cxp > maxX) maxX = cxp
+                if (cyp < minY) minY = cyp
+                if (cyp > maxY) maxY = cyp
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
+                        val nx = cxp + dx
+                        val ny = cyp + dy
+                        if (nx < 0 || nx >= w || ny < 0 || ny >= h) {
+                            continue
+                        }
+                        val ni = ny * w + nx
+                        if (blob[ni] && label[ni] < 0) {
+                            label[ni] = start
+                            stack[sp++] = ni
+                        }
+                    }
+                }
+            }
+            val bw = maxX - minX + 1
+            val bh = maxY - minY + 1
+            val areaFrac = area.toDouble() / (w * h)
+            val fill = area.toDouble() / (bw * bh)
+            val centroidY = sumY.toDouble() / area / h
+            val plausible = areaFrac > 0.003 && areaFrac < 0.12 &&
+                bw.toDouble() / w > 0.08 && bw.toDouble() / w < 0.6 &&
+                bh.toDouble() / bw > 0.8 &&
+                bh.toDouble() / bw < 2.2 &&
+                centroidY < 0.6 && minX > 2 && maxX < w - 3 &&
+                fill > 0.35
+            if (plausible && area > bestArea) {
+                bestArea = area
+                best = doubleArrayOf(
+                    minX.toDouble(), minY.toDouble(),
+                    bw.toDouble(), bh.toDouble()
+                )
+            }
+        }
+        return best
+    }
+
+    /** Skin Retouch (+98): professional frequency-separation
+     *  retouch, the photo compositor port of
+     *  tools/skin_retouch_tools.py. Face locate is a
+     *  classical skin-cluster blob (skin weight > 0.45,
+     *  morph-close, largest plausible component — measured
+     *  on the gate portraits, where the Finder subject
+     *  alpha was too weak and GrabCut has no phone twin;
+     *  sunset/terrace earth tones reject by component
+     *  shape). Two-scale
+     *  Lab separation: pore detail (sigma face_w/70) kept
+     *  from the original, tone layer corrected underneath —
+     *  dodge & burn evening, colour-blotch pull, blemish
+     *  outlier clamp, shine compression — mean skin colour
+     *  preserved, mask = face ellipse (below forehead, so
+     *  pakol/hair protected) x skin weight x gradient
+     *  edge-protect. Measured on Sheroz's gate
+     *  portraits in VERIFICATION_skin_retouch.md. Manual
+     *  creative tool only — never in the Passport pipeline.
+     *  No face / any failure returns the
+     *  input unchanged; alpha preserved, a == 0 untouched. */
+    private fun applySkinRetouch(
+        stage: IntArray,
+        w: Int,
+        h: Int,
+        skin: Map<String, Any?>
+    ): IntArray {
+        val strength = ((skin["strength"] as? Number)
+            ?.toDouble() ?: 0.0).coerceIn(0.0, 1.0)
+        val detailKeep = ((skin["detailKeep"] as? Number)
+            ?.toDouble() ?: 1.0).coerceIn(0.0, 1.2)
+        if (strength <= 0.0 || w <= 0 || h <= 0) {
+            return stage
+        }
+        return try {
+            skinRetouchStage(stage, w, h, strength, detailKeep)
+        } catch (t: Throwable) {
+            stage
+        }
+    }
+
+    private fun skinRetouchStage(
+        stage: IntArray,
+        w: Int,
+        h: Int,
+        strength: Double,
+        detailKeep: Double
+    ): IntArray {
+        val n = w * h
+        // Skin weight (passport_tools.skin_weight: YCrCb
+        // chroma cluster, feathered by distance).
+        val skinW = FloatArray(n)
+        val gray = FloatArray(n)
+        for (i in 0 until n) {
+            val px = stage[i]
+            val r = ((px shr 16) and 0xFF).toDouble()
+            val g = ((px shr 8) and 0xFF).toDouble()
+            val b = (px and 0xFF).toDouble()
+            val yy = 0.299 * r + 0.587 * g + 0.114 * b
+            gray[i] = yy.toFloat()
+            val cr = (r - yy) * 0.713 + 128.0
+            val cb = (b - yy) * 0.564 + 128.0
+            val dcb = (cb - 105.0) / 28.0
+            val dcr = (cr - 155.0) / 24.0
+            val d = kotlin.math.sqrt(dcb * dcb + dcr * dcr)
+            var wgt = (1.15 - d).coerceIn(0.0, 1.0)
+            if (yy <= 25.0) wgt *= 0.5
+            skinW[i] = wgt.toFloat()
+        }
+        val skinBlur = gaussianBlurPlane(skinW, w, h, 2.0)
+        // Skin-cluster face locate on a <=512-wide mask
+        // (toolbox locate also downscales first): threshold,
+        // 9x9 morph-close, connected components, keep the
+        // largest plausible face blob. Rules measured on
+        // the gate set: portraits pass, sunset/terrace
+        // earth-tone fields reject (edge-touching / fill /
+        // aspect).
+        val locScale = min(1.0, 512.0 / w)
+        val lw = max(1, (w * locScale).toInt())
+        val lh = max(1, (h * locScale).toInt())
+        var blob = BooleanArray(lw * lh)
+        for (y in 0 until lh) {
+            val sy = (y * h / lh).coerceIn(0, h - 1)
+            for (x in 0 until lw) {
+                val sx = (x * w / lw).coerceIn(0, w - 1)
+                blob[y * lw + x] = skinBlur[sy * w + sx] > 0.45f
+            }
+        }
+        blob = morphClose9(blob, lw, lh)
+        val comp = largestFaceBlob(blob, lw, lh) ?: return stage
+        // Blob -> face box (full-res): expand modestly; the
+        // ellipse + forehead fade do the shaping, the skin
+        // gate does the protecting.
+        val bx = comp[0] / locScale
+        val by = comp[1] / locScale
+        val bw = comp[2] / locScale
+        val bh = comp[3] / locScale
+        val x0 = max(0.0, bx - 0.25 * bw)
+        val x1 = min(w.toDouble(), bx + 1.25 * bw)
+        val y0 = max(0.0, by - 0.55 * bh)
+        val y1 = min(h.toDouble(), by + 1.0 * bh)
+        if (x1 - x0 < 24 || y1 - y0 < 24) return stage
+        val fw = x1 - x0
+        val fh = y1 - y0
+        val cx = bx + bw / 2
+
+        // Face ellipse mask (face_fix_tools._face_mask,
+        // feather 9 -> cv2 sigma 3.2, forehead fade reapplied
+        // after blur so it cannot leak into the hat zone).
+        val cy = y0 + 0.52 * fh
+        val rx = max(4.0, fw * 0.54)
+        val ry = max(4.0, fh * 0.52)
+        val topLine = y0 + 0.16 * fh
+        val faceMask = FloatArray(n)
+        val fade = FloatArray(n)
+        for (y in 0 until h) {
+            val f = ((y - topLine) / max(1.0, 0.06 * fh))
+                .coerceIn(0.0, 1.0)
+            for (x in 0 until w) {
+                val i = y * w + x
+                fade[i] = f.toFloat()
+                val dx = (x - cx) / rx
+                val dy = (y - cy) / ry
+                val d = dx * dx + dy * dy
+                faceMask[i] =
+                    ((1.15 - d).coerceIn(0.0, 1.0) * f).toFloat()
+            }
+        }
+        val faceBlur = gaussianBlurPlane(faceMask, w, h, 3.2)
+        for (i in 0 until n) {
+            faceBlur[i] = (faceBlur[i] * fade[i])
+                .coerceIn(0f, 1f)
+        }
+
+        // Gradient edge-protect (eyes/lips/nostrils/beard).
+        val edgeRaw = FloatArray(n)
+        for (y in 0 until h) {
+            val ym = max(0, y - 1)
+            val yp = min(h - 1, y + 1)
+            for (x in 0 until w) {
+                val xm = max(0, x - 1)
+                val xp = min(w - 1, x + 1)
+                val gx = (gray[ym * w + xp] + 2f * gray[y * w + xp] +
+                    gray[yp * w + xp] - gray[ym * w + xm] -
+                    2f * gray[y * w + xm] - gray[yp * w + xm])
+                val gy = (gray[yp * w + xm] + 2f * gray[yp * w + x] +
+                    gray[yp * w + xp] - gray[ym * w + xm] -
+                    2f * gray[ym * w + x] - gray[ym * w + xp])
+                val grad = kotlin.math.sqrt(
+                    (gx * gx + gy * gy).toDouble()
+                ) / 4.0
+                edgeRaw[y * w + x] =
+                    (1.0 - (grad - 18.0) / 40.0)
+                        .coerceIn(0.0, 1.0).toFloat()
+            }
+        }
+        val edge = gaussianBlurPlane(edgeRaw, w, h, 2.0)
+
+        // Skin mask: ellipse x skin gate x edge.
+        // Gate low enough that red blotches (skin weight
+        // ~0.27 measured) stay inside — they are the target.
+        val mask = FloatArray(n)
+        for (i in 0 until n) {
+            val gate = ((skinBlur[i] - 0.15) / 0.4)
+                .coerceIn(0.0, 1.0)
+            mask[i] = (faceBlur[i] * gate * edge[i])
+                .toFloat().coerceIn(0f, 1f)
+        }
+
+        // RGB -> Lab (OpenCV scaling: L 0..255, a/b +128).
+        val labL = FloatArray(n)
+        val labA = FloatArray(n)
+        val labB = FloatArray(n)
+        for (i in 0 until n) {
+            val px = stage[i]
+            val lab = rgbToLab(
+                (px shr 16) and 0xFF,
+                (px shr 8) and 0xFF,
+                px and 0xFF
+            )
+            labL[i] = lab[0]
+            labA[i] = lab[1]
+            labB[i] = lab[2]
+        }
+        // Frequency separation: pore detail vs tone base.
+        val sd = max(0.8, fw / 70.0)
+        val baseL = gaussianBlurPlane(labL, w, h, sd)
+        val baseA = gaussianBlurPlane(labA, w, h, sd)
+        val baseB = gaussianBlurPlane(labB, w, h, sd)
+        // Tone radius slider 0.5 -> face_w/16 (toolbox).
+        val r = max(3.0, fw / 16.0)
+        val toneL = gaussianBlurPlane(baseL, w, h, r / 2)
+        val toneA = gaussianBlurPlane(baseA, w, h, r / 2)
+        val toneB = gaussianBlurPlane(baseB, w, h, r / 2)
+        // Wider reference tone, masked blur (background/hair
+        // must not bleed into the skin reference).
+        val wgt = FloatArray(n)
+        for (i in 0 until n) {
+            val subjW = faceBlur[i] * 0.35f
+            wgt[i] = max(mask[i], subjW)
+        }
+        val sig = r * 1.7
+        val den = gaussianBlurPlane(wgt, w, h, sig)
+        fun wideOf(tone: FloatArray): FloatArray {
+            val num = FloatArray(n) { tone[it] * wgt[it] }
+            val numBlur = gaussianBlurPlane(num, w, h, sig)
+            return FloatArray(n) {
+                numBlur[it] / max(den[it], 1e-3f)
+            }
+        }
+        val wideL = wideOf(toneL)
+        val wideA = wideOf(toneA)
+        val wideB = wideOf(toneB)
+
+        // Dodge & burn (L) + blotch (a/b) correction with
+        // blemish outlier clamp; shine compression on L.
+        val corrL = FloatArray(n)
+        val corrA = FloatArray(n)
+        val corrB = FloatArray(n)
+        val compMask = FloatArray(n)
+        val thr = doubleArrayOf(6.0, 3.5, 3.5)
+        val coef = doubleArrayOf(0.55, 0.50, 0.50)
+        for (i in 0 until n) {
+            val devL = (toneL[i] - wideL[i]).toDouble()
+            val devA = (toneA[i] - wideA[i]).toDouble()
+            val devB = (toneB[i] - wideB[i]).toDouble()
+            fun corrOf(dev: Double, c: Int): Double {
+                val excess = kotlin.math.sign(dev) *
+                    max(kotlin.math.abs(dev) - thr[c], 0.0)
+                return (dev * coef[c] +
+                    excess * (1.0 - coef[c])) * strength
+            }
+            var cL = corrOf(devL, 0)
+            corrA[i] = corrOf(devA, 1).toFloat()
+            corrB[i] = corrOf(devB, 2).toFloat()
+            // Shine: bright + low chroma vs local tone, still
+            // skin-like (shirt/eye-white guard).
+            val da = labA[i] - 128f
+            val db = labB[i] - 128f
+            val chroma = kotlin.math.sqrt(
+                (da * da + db * db).toDouble()
+            )
+            val shineW = ((devL - 9.0) / 16.0).coerceIn(0.0, 1.0) *
+                (1.0 - (chroma - 13.0) / 16.0).coerceIn(0.0, 1.0)
+            cL += strength * 0.6 * shineW * max(devL - 5.0, 0.0)
+            corrL[i] = cL.toFloat()
+            val shineGate = ((skinBlur[i] - 0.12) / 0.3)
+                .coerceIn(0.0, 1.0)
+            val shineZone = faceBlur[i] * edge[i] *
+                shineGate.toFloat()
+            compMask[i] = max(
+                mask[i], (shineZone * shineW * 0.9).toFloat()
+            ).coerceIn(0f, 1f)
+        }
+        // Mean-colour preservation over the skin mask.
+        var wSum = 0.0
+        var meanL = 0.0
+        var meanA = 0.0
+        var meanB = 0.0
+        for (i in 0 until n) {
+            val m = mask[i].toDouble()
+            wSum += m
+            meanL += corrL[i] * m
+            meanA += corrA[i] * m
+            meanB += corrB[i] * m
+        }
+        wSum = max(wSum, 1e-6)
+        meanL /= wSum
+        meanA /= wSum
+        meanB /= wSum
+
+        val out = IntArray(n)
+        for (i in 0 until n) {
+            val px = stage[i]
+            val a = (px ushr 24) and 0xFF
+            val m = compMask[i].toDouble()
+            if (a == 0 || m <= 0.0) {
+                out[i] = px
+                continue
+            }
+            val outL = (baseL[i] - (corrL[i] - meanL)) +
+                (labL[i] - baseL[i]) * detailKeep
+            val outA = (baseA[i] - (corrA[i] - meanA)) +
+                (labA[i] - baseA[i]) * detailKeep
+            val outB = (baseB[i] - (corrB[i] - meanB)) +
+                (labB[i] - baseB[i]) * detailKeep
+            val rgb = labToRgb(
+                outL.coerceIn(0.0, 255.0),
+                outA.coerceIn(0.0, 255.0),
+                outB.coerceIn(0.0, 255.0)
+            )
+            fun mix(shift: Int, corrected: Int): Int {
+                val orig = (px shr shift) and 0xFF
+                return (orig + (corrected - orig) * m)
+                    .roundToInt().coerceIn(0, 255)
+            }
+            out[i] = (a shl 24) or (mix(16, rgb[0]) shl 16) or
+                (mix(8, rgb[1]) shl 8) or mix(0, rgb[2])
+        }
+        return out
+    }
+
+    /** sRGB -> CIE Lab, OpenCV 8-bit scaling (L*255/100,
+     *  a/b +128), D65. */
+    private fun rgbToLab(r: Int, g: Int, b: Int): FloatArray {
+        fun lin(v: Int): Double {
+            val s = v / 255.0
+            return if (s <= 0.04045) s / 12.92
+            else Math.pow((s + 0.055) / 1.055, 2.4)
+        }
+        val rl = lin(r)
+        val gl = lin(g)
+        val bl = lin(b)
+        val x = (rl * 0.4124564 + gl * 0.3575761 +
+            bl * 0.1804375) / 0.95047
+        val y = rl * 0.2126729 + gl * 0.7151522 + bl * 0.0721750
+        val z = (rl * 0.0193339 + gl * 0.1191920 +
+            bl * 0.9503041) / 1.08883
+        fun f(t: Double): Double =
+            if (t > 0.008856) Math.cbrt(t)
+            else 7.787 * t + 16.0 / 116.0
+        val fx = f(x)
+        val fy = f(y)
+        val fz = f(z)
+        val l = 116.0 * fy - 16.0
+        val a = 500.0 * (fx - fy)
+        val bb = 200.0 * (fy - fz)
+        return floatArrayOf(
+            (l * 255.0 / 100.0).toFloat(),
+            (a + 128.0).toFloat(),
+            (bb + 128.0).toFloat()
+        )
+    }
+
+    /** CIE Lab (OpenCV 8-bit scaling) -> sRGB 0..255. */
+    private fun labToRgb(
+        lScaled: Double,
+        aScaled: Double,
+        bScaled: Double
+    ): IntArray {
+        val l = lScaled * 100.0 / 255.0
+        val a = aScaled - 128.0
+        val b = bScaled - 128.0
+        val fy = (l + 16.0) / 116.0
+        val fx = fy + a / 500.0
+        val fz = fy - b / 200.0
+        fun inv(t: Double): Double {
+            val t3 = t * t * t
+            return if (t3 > 0.008856) t3
+            else (t - 16.0 / 116.0) / 7.787
+        }
+        val x = inv(fx) * 0.95047
+        val y = if (l > 7.9996) {
+            val t = (l + 16.0) / 116.0
+            t * t * t
+        } else {
+            l / 903.3
+        }
+        val z = inv(fz) * 1.08883
+        val rl = x * 3.2404542 + y * -1.5371385 + z * -0.4985314
+        val gl = x * -0.9692660 + y * 1.8760108 + z * 0.0415560
+        val bl = x * 0.0556434 + y * -0.2040259 + z * 1.0572252
+        fun enc(v: Double): Int {
+            val s = if (v <= 0.0031308) 12.92 * v
+            else 1.055 * Math.pow(max(v, 0.0), 1.0 / 2.4) - 0.055
+            return (s * 255.0).roundToInt().coerceIn(0, 255)
+        }
+        return intArrayOf(enc(rl), enc(gl), enc(bl))
     }
 
     /** Clarity (+95): midtone local contrast, the photo
