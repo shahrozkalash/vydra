@@ -1136,6 +1136,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
 async
+cli_util
 collection
 mime
 stream_channel
@@ -1988,6 +1989,7 @@ path_provider_android
 path_provider_foundation
 path_provider_linux
 path_provider_platform_interface
+path_provider_windows
 vector_math
 video_player
 video_player_android
@@ -21490,7 +21492,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 --------------------------------------------------------------------------------
 image_picker_linux
 image_picker_windows
-path_provider_windows
 plugin_platform_interface
 video_player_web
 xdg_directories
