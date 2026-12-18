@@ -64,8 +64,16 @@ class PassProducts {
 
 /// The entitlement kind a Pass product grants: subscriptions
 /// renew (and can lapse), the lifetime product is permanent.
+/// Only the three known product IDs grant anything — any other
+/// product id (a different in-app product, a forged record, a
+/// fake-store purchase) is not a Pass. Fail closed, fixed
+/// 2026-12-18: this used to map every non-lifetime id to a
+/// subscription, so any product at all counted as premium.
 String passKindForProduct(String productId) =>
     productId == PassProducts.lifetime ? 'lifetime' : 'sub';
+
+bool isPassProductId(String productId) =>
+    PassProducts.all.contains(productId);
 
 /// One Pass plan as display data for the Premium screen. Prices
 /// are NOT hardcoded: the store purchase sheet shows the real
@@ -194,6 +202,7 @@ class PremiumState {
   PremiumState({
     this.fingerprint,
     this.firstSeenMs,
+    this.lastSeenMs,
     this.cardPremiumUntilMs,
     this.cardLast4,
     this.storePurchases = const <StorePurchaseRecord>[],
@@ -211,6 +220,13 @@ class PremiumState {
   /// When the trial clock started on this device. Written once,
   /// never moved.
   int? firstSeenMs;
+
+  /// High-water mark of the wall clock (fixed 2026-12-18): the
+  /// latest time this state has ever observed. Derivation uses
+  /// max(now, lastSeenMs), so setting the phone clock back
+  /// cannot stretch the trial or a card grant — time only ever
+  /// moves forward in here.
+  int? lastSeenMs;
 
   /// Card-granted premium expiry. Set ONLY by a verified grant
   /// (the online code check, server era) — the same entitlement
@@ -242,6 +258,7 @@ class PremiumState {
         'v': 1,
         'fingerprint': fingerprint,
         'firstSeenMs': firstSeenMs,
+        'lastSeenMs': lastSeenMs,
         'cardPremiumUntilMs': cardPremiumUntilMs,
         'cardLast4': cardLast4,
         'storePurchases': <Map<String, dynamic>>[
@@ -266,6 +283,7 @@ class PremiumState {
     return PremiumState(
       fingerprint: m['fingerprint'] is String ? m['fingerprint'] as String : null,
       firstSeenMs: m['firstSeenMs'] is num ? (m['firstSeenMs'] as num).toInt() : null,
+      lastSeenMs: m['lastSeenMs'] is num ? (m['lastSeenMs'] as num).toInt() : null,
       cardPremiumUntilMs: m['cardPremiumUntilMs'] is num
           ? (m['cardPremiumUntilMs'] as num).toInt()
           : null,
@@ -329,10 +347,40 @@ class PremiumStatus {
   }
 }
 
+/// Whether a stored purchase record may count as an
+/// entitlement at all (fail closed, fixed 2026-12-18). A
+/// record counts only when it names a known Pass product,
+/// its kind matches that product, it carries a non-empty
+/// store purchase token, and its purchase/verification stamps
+/// are real and not from the future (one day of clock skew
+/// allowed). Before this, ANY active record — unknown
+/// product, empty token, zero stamps, kind 'lifetime' on a
+/// subscription product — derived as premium forever.
+///
+/// What this cannot do: prove the token is genuinely
+/// store-signed. That needs the Play public key / server
+/// verification at M6; until then the Keystore-encrypted blob
+/// is the barrier, and a patched client remains out of scope
+/// for local checks (the shield's signature pin is the M6
+/// answer there too).
+bool isValidStorePurchase(StorePurchaseRecord p, int nowMs) {
+  if (!p.active) return false;
+  if (!isPassProductId(p.productId)) return false;
+  if (p.kind != passKindForProduct(p.productId)) return false;
+  if (p.purchaseToken.trim().isEmpty) return false;
+  final int skewLimit = nowMs + kDayMs;
+  if (p.purchasedMs <= 0 || p.purchasedMs > skewLimit) return false;
+  if (p.verifiedMs <= 0 || p.verifiedMs > skewLimit) return false;
+  if (p.expiryMs != null && p.expiryMs! <= p.purchasedMs) return false;
+  return true;
+}
+
 /// The entitlement derivation — a direct port of
 /// premium_tools._status_info: a live card grant or store
 /// entitlement wins; else the device trial window; else
-/// blocked.
+/// blocked. [nowMs] should already be the high-water time
+/// (see PremiumState.lastSeenMs); the controller guarantees
+/// that, pure callers pass the time they mean.
 PremiumStatus derivePremiumStatus(PremiumState s, int nowMs) {
   if (s.tamper) {
     return const PremiumStatus(
@@ -346,13 +394,19 @@ PremiumStatus derivePremiumStatus(PremiumState s, int nowMs) {
   bool lifetime = false;
   bool subLive = false;
   for (final StorePurchaseRecord p in s.storePurchases) {
-    if (!p.active) continue;
+    if (!isValidStorePurchase(p, nowMs)) continue;
     if (p.kind == 'lifetime') {
       lifetime = true;
     } else if (p.expiryMs == null || p.expiryMs! > nowMs) {
       // A subscription the store reports owned and current is
       // a live entitlement; its expiry, when the store reports
-      // one, extends the premium horizon.
+      // one, extends the premium horizon. KNOWN GAP (M6): the
+      // on-device billing layer reports no expiry, so a
+      // cancelled subscription stays live until a restore
+      // query succeeds and finds it gone — a user who then
+      // keeps billing unreachable keeps the Pass. Real expiry
+      // needs server-side Play verification; do not invent a
+      // local grace period here without a product decision.
       subLive = true;
       if (p.expiryMs != null && (until == null || p.expiryMs! > until)) {
         until = p.expiryMs;
@@ -377,6 +431,18 @@ PremiumStatus derivePremiumStatus(PremiumState s, int nowMs) {
     );
   }
   final int? firstSeen = s.firstSeenMs;
+  if (firstSeen != null && firstSeen > nowMs + kDayMs) {
+    // A trial start more than a day in the future cannot be
+    // legitimate (the high-water clock keeps effective now at
+    // or past firstSeen) — fail closed instead of granting a
+    // stretched trial.
+    return const PremiumStatus(
+      kind: PremiumKind.blocked,
+      daysLeft: 0,
+      premiumUntilMs: null,
+      tamper: false,
+    );
+  }
   if (firstSeen == null) {
     return const PremiumStatus(
       kind: PremiumKind.trial,
@@ -386,9 +452,14 @@ PremiumStatus derivePremiumStatus(PremiumState s, int nowMs) {
     );
   }
   if (nowMs < firstSeen + kTrialDays * kDayMs) {
+    // Clamp: a firstSeen stamp in the future (clock set ahead
+    // at install, then corrected) must not report — or grant —
+    // more than the trial length.
+    final int rawDays =
+        ((firstSeen + kTrialDays * kDayMs - nowMs) / kDayMs).ceil();
     return PremiumStatus(
       kind: PremiumKind.trial,
-      daysLeft: ((firstSeen + kTrialDays * kDayMs - nowMs) / kDayMs).ceil(),
+      daysLeft: rawDays > kTrialDays ? kTrialDays : rawDays,
       premiumUntilMs: null,
       tamper: false,
     );
@@ -448,36 +519,76 @@ class PremiumController extends ChangeNotifier {
 
   PremiumState _state = PremiumState();
   bool _loaded = false;
+
+  /// True when the last load() hit an unexpected error. Gates
+  /// fail CLOSED while this is set (fixed 2026-12-18: before,
+  /// a load that never completed left every gate open). A
+  /// later load() retries and clears it.
+  bool _loadFailed = false;
   String? _fingerprint;
 
   bool get loaded => _loaded;
   PremiumState get state => _state;
 
-  int get _nowMs => DateTime.now().millisecondsSinceEpoch;
+  /// Effective now: the wall clock, but never behind the
+  /// stored high-water mark — rolling the phone clock back
+  /// cannot stretch the trial or a grant.
+  int get _nowMs {
+    final int wall = DateTime.now().millisecondsSinceEpoch;
+    final int highWater = _state.lastSeenMs ?? 0;
+    return wall > highWater ? wall : highWater;
+  }
+
+  /// Advances and persists the high-water mark when the wall
+  /// clock has moved past it.
+  Future<void> _stampHighWater() async {
+    final int wall = DateTime.now().millisecondsSinceEpoch;
+    if ((_state.lastSeenMs ?? 0) < wall) {
+      _state.lastSeenMs = wall;
+      await _save();
+    }
+  }
 
   /// Loads the stored state (starting the device trial on
   /// first launch) — called from the project list and again
   /// from the editor, so the facts are re-read on more than
   /// one route into the app.
   Future<void> load() async {
-    _fingerprint ??= await _channel.deviceFingerprint();
-    final PremiumState stored = await _readStored();
-    if (stored.fingerprint != null &&
-        _fingerprint != null &&
-        stored.fingerprint != _fingerprint) {
-      // Records belong to a device fingerprint, as in the
-      // toolbox store: a blob naming a different device is not
-      // honoured here. (On one physical device the Keystore
-      // blob cannot move at all — decryption fails first; this
-      // covers an ANDROID_ID change.)
-      _state = PremiumState(fingerprint: _fingerprint);
-    } else {
-      _state = stored;
-      _state.fingerprint ??= _fingerprint;
-    }
-    if (!_state.tamper && _state.firstSeenMs == null) {
-      _state.firstSeenMs = _nowMs;
-      await _save();
+    try {
+      _fingerprint ??= await _channel.deviceFingerprint();
+      final PremiumState stored = await _readStored();
+      if (stored.fingerprint != null &&
+          _fingerprint != null &&
+          stored.fingerprint != _fingerprint) {
+        // Records belong to a device fingerprint: a blob naming
+        // a different device is not honoured here. Fail closed
+        // (fixed 2026-12-18): this used to discard the blob and
+        // start a FRESH trial, so an ANDROID_ID change reset
+        // the clock. Now it is the safe tamper response —
+        // premium locks, projects untouched, reinstall from
+        // the store is the remedy. (On one physical device the
+        // Keystore blob cannot move at all — decryption fails
+        // first; this covers an ANDROID_ID change.)
+        _state = PremiumState(fingerprint: _fingerprint, tamper: true);
+      } else {
+        _state = stored;
+        _state.fingerprint ??= _fingerprint;
+      }
+      if (_state.tamper) {
+        // Persist the tombstone over whatever was stored
+        // (including a corrupt-blob marker), so the verdict
+        // survives restarts.
+        await _save();
+      } else if (_state.firstSeenMs == null) {
+        _state.firstSeenMs = _nowMs;
+        await _save();
+      }
+      await _stampHighWater();
+      _loadFailed = false;
+    } catch (_) {
+      // Unexpected load failure: fail closed, never open. The
+      // block screen shows; a later load() retries.
+      _loadFailed = true;
     }
     _loaded = true;
     notifyListeners();
@@ -522,17 +633,33 @@ class PremiumController extends ChangeNotifier {
   }
 
   Future<PremiumState> _readStored() async {
-    final String? raw = await _channel.loadBlob();
+    final String? raw;
+    try {
+      raw = await _channel.loadBlob();
+    } on LicenseCorruptException {
+      // A blob exists but does not decrypt (tampered prefs, a
+      // rotated Keystore key). Fail closed (fixed 2026-12-18):
+      // this used to read as "no state", which silently
+      // started a fresh 15-day trial — corrupting the license
+      // store was a trial-reset button. Now it is the safe
+      // tamper response: premium locks, projects untouched.
+      return PremiumState(tamper: true);
+    }
+    // No blob at all: genuinely a first launch (or a platform
+    // with no license store — web demo / iOS), trial may start.
     if (raw == null || raw.isEmpty) return PremiumState();
     try {
       final dynamic decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
+      if (decoded is Map<String, dynamic> && decoded['v'] == 1) {
         return PremiumState.fromJson(decoded);
       }
     } on FormatException {
-      // A corrupt blob reads as no state, never as premium.
+      // Falls through to the tamper verdict below.
     }
-    return PremiumState();
+    // Stored bytes that are not a v1 state — corrupt, forged,
+    // or from an unknown future format (downgrade). Same safe
+    // response; never a fresh trial.
+    return PremiumState(tamper: true);
   }
 
   Future<void> _save() async {
@@ -545,23 +672,42 @@ class PremiumController extends ChangeNotifier {
 
   /// Route A+B over the in-memory facts: card/store
   /// entitlement, then the trial window. Used by the Premium
-  /// screen, the app-bar chip and the audio panels.
-  PremiumStatus statusNow() => derivePremiumStatus(_state, _nowMs);
+  /// screen, the app-bar chip and the audio panels. A failed
+  /// load reads as blocked — never as trial or premium.
+  PremiumStatus statusNow() {
+    if (_loadFailed) {
+      return const PremiumStatus(
+        kind: PremiumKind.blocked,
+        daysLeft: 0,
+        premiumUntilMs: null,
+        tamper: false,
+      );
+    }
+    return derivePremiumStatus(_state, _nowMs);
+  }
 
   /// Route B only: is a Pass entitlement (card grant or store
   /// purchase) live right now, ignoring the trial? Used where
   /// the question is specifically "does this user hold a
-  /// Pass" (e.g. the Vydra AI Pass quota tier).
+  /// Pass" (e.g. the Vydra AI Pass quota tier). False until
+  /// the state has loaded — gates fail closed, not open
+  /// (fixed 2026-12-18).
   bool passEntitlementLive() {
+    if (!_loaded || _loadFailed) return false;
     final PremiumStatus s = derivePremiumStatus(_state, _nowMs);
     return s.isPremium;
   }
 
   /// Route A only: the trial window, re-derived from the
   /// stored first-seen stamp. Used by the door's plan gate.
+  /// False until loaded, on load failure, on tamper, and when
+  /// no trial start is recorded (fixed 2026-12-18: a missing
+  /// stamp used to mean "trial open").
   bool trialWindowOpen() {
+    if (!_loaded || _loadFailed || _state.tamper) return false;
     final int? firstSeen = _state.firstSeenMs;
-    if (firstSeen == null) return true;
+    if (firstSeen == null) return false;
+    if (firstSeen > _nowMs + kDayMs) return false;
     return _nowMs < firstSeen + kTrialDays * kDayMs;
   }
 
@@ -576,13 +722,27 @@ class PremiumController extends ChangeNotifier {
   /// stamp is more than a day old.
   Future<PremiumStatus> nativeRecheck() async {
     final PremiumState stored = await _readStored();
-    if (stored.fingerprint == null || _fingerprint == null ||
-        stored.fingerprint == _fingerprint) {
+    if (stored.fingerprint != null &&
+        _fingerprint != null &&
+        stored.fingerprint != _fingerprint) {
+      // Same fail-closed verdict as load(): a blob naming a
+      // different device is a tamper tombstone, not a fresh
+      // trial and not silently ignored.
+      _state = PremiumState(fingerprint: _fingerprint, tamper: true);
+    } else if (stored.firstSeenMs == null &&
+        !stored.tamper &&
+        _state.firstSeenMs != null) {
+      // The store reads empty (blob deleted, or a platform
+      // with no store) but this session already holds facts:
+      // keep them. A vanished blob must not reset the trial
+      // clock mid-session.
+    } else {
       _state = stored;
       _state.fingerprint ??= _fingerprint;
     }
     _state.lastNativeCheckMs = _nowMs;
     await _save();
+    await _stampHighWater();
     notifyListeners();
     return statusNow();
   }
@@ -598,9 +758,17 @@ class PremiumController extends ChangeNotifier {
   /// Records store purchase data handed over by the billing
   /// layer. This is the ONLY way store entitlements enter the
   /// state — from store-signed purchase data, never from user
-  /// input.
+  /// input. Records that fail validation (unknown product,
+  /// empty token, impossible stamps) are dropped here as well
+  /// as ignored at derivation, and nothing records over a
+  /// tamper tombstone — reinstalling from the store is the
+  /// remedy there, not a purchase event (fixed 2026-12-18).
   Future<void> recordStorePurchases(List<StorePurchaseRecord> purchases) async {
-    _state.storePurchases = purchases;
+    if (_state.tamper) return;
+    _state.storePurchases = <StorePurchaseRecord>[
+      for (final StorePurchaseRecord p in purchases)
+        if (isValidStorePurchase(p, _nowMs)) p,
+    ];
     await _save();
     notifyListeners();
   }
@@ -635,6 +803,9 @@ class PremiumController extends ChangeNotifier {
   }
 
   Future<void> _onBillingPurchase(BillingPurchaseData data) async {
+    // Only the three Pass products grant anything; a purchase
+    // event for any other product is not an entitlement.
+    if (!isPassProductId(data.productId)) return;
     final List<StorePurchaseRecord> next = <StorePurchaseRecord>[
       for (final StorePurchaseRecord r in _state.storePurchases)
         if (r.productId != data.productId ||
@@ -659,8 +830,14 @@ class PremiumController extends ChangeNotifier {
   }
 
   /// Records a verified card grant (online check, server era)
-  /// through the same entitlement path.
+  /// through the same entitlement path. The caller must have
+  /// verified the code online — this only sanity-checks the
+  /// grant shape and refuses to write over a tamper tombstone
+  /// (fixed 2026-12-18).
   Future<void> recordCardGrant(int premiumUntilMs, String last4) async {
+    if (_state.tamper) return;
+    if (premiumUntilMs <= _nowMs) return;
+    if (!RegExp(r'^[0-9]{4}$').hasMatch(last4)) return;
     _state.cardPremiumUntilMs = premiumUntilMs;
     _state.cardLast4 = last4;
     await _save();

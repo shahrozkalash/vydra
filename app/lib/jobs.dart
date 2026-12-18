@@ -109,10 +109,16 @@ class JobsStore {
 
   Future<void> saveAll(List<JobRecord> jobs) async {
     final File file = await _file();
-    await file.writeAsString(
+    // Atomic save (2026-12-18): temp file + rename, so a crash
+    // mid-write cannot leave a truncated jobs.json that the
+    // next load reads as "no jobs".
+    final File tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(
       jsonEncode(<Map<String, dynamic>>[
         for (final JobRecord j in jobs) j.toJson(),
       ]),
+      flush: true,
     );
+    await tmp.rename(file.path);
   }
 }

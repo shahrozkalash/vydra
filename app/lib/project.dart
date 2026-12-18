@@ -4695,39 +4695,121 @@ class ProjectStore {
     return File('${dir.path}/projects.json');
   }
 
-  /// Reads projects.json into memory. A missing or unreadable file just
-  /// means "no projects yet" — the home screen's empty state covers it.
+  /// Reads projects.json into memory.
+  ///
+  /// DATA-LOSS FIX (2026-12-18): this used to treat ANY failure
+  /// — a truncated file from a crash mid-write, one malformed
+  /// entry among many — as "no projects", and the next save
+  /// then overwrote projects.json with that empty list,
+  /// destroying every project record. Now:
+  /// - entries are parsed one by one; a bad entry never takes
+  ///   the good ones down with it;
+  /// - if the main file is unreadable, the last-good backup
+  ///   (projects.json.bak, written by [_save]) is tried;
+  /// - an unreadable main file is quarantined to
+  ///   projects.corrupt-<stamp>.json — copied, never deleted —
+  ///   before any later save can replace it, so the original
+  ///   bytes survive for recovery.
   Future<List<Project>> load() async {
-    try {
-      final File file = await _storeFile();
-      if (await file.exists()) {
-        final String raw = await file.readAsString();
-        if (raw.trim().isNotEmpty) {
-          final List<dynamic> decoded = jsonDecode(raw) as List<dynamic>;
-          _projects = decoded
-              .map(
-                (dynamic e) => Project.fromJson(e as Map<String, dynamic>),
-              )
-              .toList()
-            ..sort(
-              (Project a, Project b) => b.createdAt.compareTo(a.createdAt),
-            );
-          return projects;
-        }
-      }
-    } catch (_) {
-      // Corrupt store: start clean rather than crash the home screen.
-      _projects = <Project>[];
+    final File file = await _storeFile();
+    final List<Project>? main = await _tryRead(file);
+    if (main != null) {
+      _projects = main;
+      return projects;
     }
+    final File bak = File('${file.path}.bak');
+    final List<Project>? backup = await _tryRead(bak);
+    await _quarantine(file);
+    _projects = backup ?? <Project>[];
     return projects;
   }
 
-  Future<void> _save() async {
+  /// Parses one store file, or null when it is missing, empty
+  /// in a way that means "never written", or unreadable. An
+  /// existing-but-corrupt file also returns null — the caller
+  /// quarantines it; the distinction that matters (missing vs
+  /// corrupt) is preserved by [_quarantine] only copying when
+  /// a non-empty file is actually there.
+  Future<List<Project>?> _tryRead(File file) async {
+    try {
+      if (!await file.exists()) return null;
+      final String raw = await file.readAsString();
+      if (raw.trim().isEmpty) return null;
+      final dynamic decoded = jsonDecode(raw);
+      if (decoded is! List) return null;
+      final List<Project> out = <Project>[];
+      bool anyBad = false;
+      for (final dynamic e in decoded) {
+        try {
+          if (e is Map<String, dynamic>) {
+            out.add(Project.fromJson(e));
+          } else {
+            anyBad = true;
+          }
+        } catch (_) {
+          anyBad = true;
+        }
+      }
+      // Some entries unreadable: keep the good ones, but signal
+      // partial corruption by quarantining the original too.
+      if (anyBad) await _quarantine(file);
+      out.sort(
+        (Project a, Project b) => b.createdAt.compareTo(a.createdAt),
+      );
+      return out;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Copies an unreadable store file aside under a timestamped
+  /// name. Never deletes or moves the original; a quarantine
+  /// failure must not break loading.
+  Future<void> _quarantine(File file) async {
+    try {
+      if (!await file.exists()) return;
+      if (await file.length() == 0) return;
+      final String stamp =
+          '${DateTime.now().microsecondsSinceEpoch}';
+      await file.copy('${file.path}.corrupt-$stamp.json');
+    } catch (_) {
+      // Best effort only.
+    }
+  }
+
+  /// Serializes saves: overlapping update() calls used to race
+  /// their whole-file writes, and the slower (staler) write
+  /// could land last and silently revert the newer change.
+  Future<void> _saveChain = Future<void>.value();
+
+  Future<void> _save() {
+    final Future<void> run = _saveChain.then((_) => _saveNow());
+    // Keep the chain alive across a failed save; the caller of
+    // THIS save still sees its own error via [run].
+    _saveChain = run.catchError((_) {});
+    return run;
+  }
+
+  /// Atomic save (2026-12-18): write the new list to a temp
+  /// file, keep the previous good file as projects.json.bak,
+  /// then rename over projects.json. A crash at any point
+  /// leaves either the old or the new complete file — never a
+  /// truncated one (the old in-place write could).
+  Future<void> _saveNow() async {
     final File file = await _storeFile();
     final String raw = jsonEncode(
       _projects.map((Project p) => p.toJson()).toList(),
     );
-    await file.writeAsString(raw, flush: true);
+    final File tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(raw, flush: true);
+    try {
+      if (await file.exists() && await file.length() > 0) {
+        await file.copy('${file.path}.bak');
+      }
+    } catch (_) {
+      // A failed backup must not block the save itself.
+    }
+    await tmp.rename(file.path);
   }
 
   /// Creates, persists and returns a new project with [name] and

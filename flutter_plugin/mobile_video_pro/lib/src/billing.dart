@@ -24,12 +24,19 @@ class BillingPurchaseData {
   static BillingPurchaseData? fromMap(Map<dynamic, dynamic> map) {
     final String? productId = map['productId'] as String?;
     final String? token = map['purchaseToken'] as String?;
-    if (productId == null || token == null) return null;
+    final int purchaseTimeMs =
+        (map['purchaseTimeMs'] as num?)?.toInt() ?? 0;
+    // Fail closed (fixed 2026-12-18): an empty product/token or
+    // a missing purchase time is not purchase data and must
+    // never become an entitlement record.
+    if (productId == null || productId.trim().isEmpty) return null;
+    if (token == null || token.trim().isEmpty) return null;
+    if (purchaseTimeMs <= 0) return null;
     return BillingPurchaseData(
       productId: productId,
       orderId: map['orderId'] as String?,
       purchaseToken: token,
-      purchaseTimeMs: (map['purchaseTimeMs'] as num?)?.toInt() ?? 0,
+      purchaseTimeMs: purchaseTimeMs,
     );
   }
 }

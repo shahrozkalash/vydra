@@ -529,8 +529,9 @@ class OpenRouterProvider implements AiProvider {
 /// server secret and enforces a per-device daily quota (small
 /// free, generous with Vydra Pass). The app sends its device
 /// fingerprint as the quota identity and — while a Pass is
-/// live — the entitlement token (a documented stub until M6
-/// replaces it with a store-signed token; see ai_config.dart).
+/// live — the entitlement token (a stub the server fails
+/// closed on since 2026-12-18, until M6 replaces it with a
+/// store-signed token; see ai_config.dart).
 ///
 /// The provider is only ever constructed when
 /// kVydraAiEndpoint is configured (M6, after the server is

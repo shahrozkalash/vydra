@@ -15,17 +15,50 @@
 // worker instances are ephemeral, so counts reset whenever an
 // instance recycles. Bind KV before real use (see README).
 //
-// ENTITLEMENT: isPassToken() is a STUB. Until M6 it accepts
-// the app's documented stub token form so the two quota tiers
-// can be exercised end to end. M6 replaces it with real
-// verification of a store-signed entitlement token. Nothing in
-// production should trust the stub.
+// ENTITLEMENT — FAIL CLOSED (fixed 2026-12-18): the old stub
+// accepted any token starting with 'stub-pass-', so anyone who
+// guessed that form got the 300/day Pass quota without paying
+// — hiding the button is not authorization. Now a stub token
+// counts ONLY when BOTH hold: the ALLOW_STUB_PASS_TOKENS env
+// var is exactly 'true' (local dev only, never set it on a
+// deployed worker) AND no QUOTA KV is bound (a bound KV means
+// production, where stubs are always rejected). Every other
+// request gets the free tier. M6 replaces this with real
+// verification of a store-signed entitlement token.
 
 const FREE_DAILY_LIMIT = 20;
 const PASS_DAILY_LIMIT = 300;
+// Per-connection ceiling (fixed 2026-12-18): deviceId is
+// client-supplied, so rotating fake deviceIds used to mint
+// unlimited free quota and spend the server Gemini key
+// without bound. Every chat also counts against a daily cap
+// for the connecting IP (hashed, never stored raw), set at
+// one Pass allowance. Residual risk, M6: a determined
+// attacker rotating IPs still needs Play Integrity /
+// store-signed entitlement to fully close this, and a large
+// shared NAT can hit the ceiling — revisit the number with
+// real traffic before announcing.
+const IP_DAILY_LIMIT = 300;
 const MODEL = 'gemini-2.5-flash';
 
 const memoryQuota = new Map();
+
+// Serializes the quota check-and-reserve critical section
+// within this isolate (fixed 2026-12-18): without it, a
+// parallel burst all read the same "used" count, all pass,
+// and all write back used+1 — the daily limit was whatever
+// the burst size was. Cross-isolate KV races remain possible
+// (KV has no atomic increment); a Durable Object / D1 counter
+// is the M6-grade fix if abuse shows up.
+let quotaChain = Promise.resolve();
+function withQuotaLock(fn) {
+  const run = quotaChain.then(fn, fn);
+  quotaChain = run.then(
+    () => {},
+    () => {}
+  );
+  return run;
+}
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -34,8 +67,13 @@ function json(obj, status = 200) {
   });
 }
 
-function isPassToken(token) {
-  // STUB (M6: verify a store-signed token here instead).
+function isPassToken(token, env) {
+  // Fail closed: no dev flag, no Pass. A bound QUOTA KV means
+  // production, where stub tokens are rejected even if the
+  // flag was set by mistake. (M6: verify a store-signed token
+  // here instead, and delete the stub path entirely.)
+  if (!env || env.ALLOW_STUB_PASS_TOKENS !== 'true') return false;
+  if (env.QUOTA) return false;
   return typeof token === 'string' && token.startsWith('stub-pass-');
 }
 
@@ -47,14 +85,27 @@ async function quotaUsed(env, key) {
   return memoryQuota.get(key) || 0;
 }
 
-async function quotaBump(env, key, used) {
+async function quotaSet(env, key, value) {
   if (env.QUOTA) {
-    await env.QUOTA.put(key, String(used + 1), {
+    await env.QUOTA.put(key, String(value), {
       expirationTtl: 60 * 60 * 26,
     });
   } else {
-    memoryQuota.set(key, used + 1);
+    memoryQuota.set(key, value);
   }
+}
+
+async function ipQuotaKey(request, day) {
+  const ip = request.headers.get('cf-connecting-ip');
+  if (!ip) return null; // local dev: no Cloudflare edge header
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(ip)
+  );
+  const hex = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return 'qip:' + hex.slice(0, 32) + ':' + day;
 }
 
 export default {
@@ -78,21 +129,15 @@ export default {
     if (!deviceId) {
       return json({ error: 'This device could not be identified.' }, 400);
     }
-    const pass = isPassToken(body.entitlementToken);
+    if (!env || !env.GEMINI_API_KEY) {
+      // Misconfigured deploy fails closed, spends no quota.
+      return json({ error: 'Vydra AI is busy — try again in a moment.' }, 502);
+    }
+    const pass = isPassToken(body.entitlementToken, env);
     const limit = pass ? PASS_DAILY_LIMIT : FREE_DAILY_LIMIT;
     const day = new Date().toISOString().slice(0, 10);
     const quotaKey = 'q:' + deviceId + ':' + day;
-    const used = await quotaUsed(env, quotaKey);
-    if (used >= limit) {
-      return json(
-        {
-          error: pass
-            ? 'Today\'s Vydra AI chats are used up — the limit resets tomorrow.'
-            : 'Today\'s free Vydra AI chats are used up — Vydra Pass raises the limit, or connect your own AI in the app.',
-        },
-        429
-      );
-    }
+    const ipKey = await ipQuotaKey(request, day);
 
     const messages = Array.isArray(body.messages)
       ? body.messages.slice(-20)
@@ -104,6 +149,50 @@ export default {
     if (contents.length === 0) {
       return json({ error: 'Say something first, then send.' }, 400);
     }
+
+    // Reserve one chat against BOTH quotas before the model
+    // call, serialized per isolate; refunded below if the
+    // model call fails, so only successful chats count.
+    const reservation = await withQuotaLock(async () => {
+      const used = await quotaUsed(env, quotaKey);
+      if (used >= limit) return { blocked: 'device' };
+      let ipUsed = 0;
+      if (ipKey) {
+        ipUsed = await quotaUsed(env, ipKey);
+        if (ipUsed >= IP_DAILY_LIMIT) return { blocked: 'ip' };
+      }
+      await quotaSet(env, quotaKey, used + 1);
+      if (ipKey) await quotaSet(env, ipKey, ipUsed + 1);
+      return { blocked: null };
+    });
+    if (reservation.blocked === 'device') {
+      return json(
+        {
+          error: pass
+            ? 'Today\'s Vydra AI chats are used up — the limit resets tomorrow.'
+            : 'Today\'s free Vydra AI chats are used up — Vydra Pass raises the limit, or connect your own AI in the app.',
+        },
+        429
+      );
+    }
+    if (reservation.blocked === 'ip') {
+      return json(
+        {
+          error:
+            'Today\'s Vydra AI chats from this connection are used up — the limit resets tomorrow, or connect your own AI in the app.',
+        },
+        429
+      );
+    }
+    const refund = () =>
+      withQuotaLock(async () => {
+        const used = await quotaUsed(env, quotaKey);
+        if (used > 0) await quotaSet(env, quotaKey, used - 1);
+        if (ipKey) {
+          const ipUsed = await quotaUsed(env, ipKey);
+          if (ipUsed > 0) await quotaSet(env, ipKey, ipUsed - 1);
+        }
+      });
     const payload = {
       contents,
       generationConfig: { maxOutputTokens: 1200 },
@@ -130,9 +219,11 @@ export default {
         }
       );
     } catch (e) {
+      await refund();
       return json({ error: 'Vydra AI is busy — try again in a moment.' }, 502);
     }
     if (!res.ok) {
+      await refund();
       return json({ error: 'Vydra AI is busy — try again in a moment.' }, 502);
     }
     const data = await res.json();
@@ -144,8 +235,7 @@ export default {
       reply = '';
     }
 
-    // Only successful chats count against the quota.
-    await quotaBump(env, quotaKey, used);
+    // The reservation stands: only successful chats count.
     return json({ reply });
   },
 };

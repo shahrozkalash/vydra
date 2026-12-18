@@ -17,9 +17,10 @@
 const String kVydraAiEndpoint = '';
 
 /// The entitlement token the app sends the server when a Pass
-/// is live. STUB until M6: the server accepts this documented
-/// stub form so the quota tiers can be exercised end to end;
+/// is live. STUB until M6 — and since 2026-12-18 the server
+/// FAILS CLOSED on it: this form grants the Pass quota only on
+/// a local dev worker with ALLOW_STUB_PASS_TOKENS=true and no
+/// QUOTA KV bound. A deployed server treats it as free tier.
 /// M6 replaces it with a store-signed token verified properly
-/// server-side. It grants nothing by itself today — there is
-/// no deployed server for it to fool.
+/// server-side.
 const String kVydraPassTokenStub = 'stub-pass-v1';

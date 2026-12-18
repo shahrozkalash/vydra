@@ -7,29 +7,46 @@ import 'package:flutter/services.dart';
 /// core. On Android the native side encrypts it with the same
 /// Android Keystore AES/GCM key as the Connect AI key store
 /// before it touches SharedPreferences, so the stored state is
-/// not a plain flag in a writable file: editing the preferences
-/// breaks decryption and the blob reads back as "no state",
-/// never as premium. The blob is also bound to a device
-/// fingerprint (a SHA-256 of the device's ANDROID_ID and the
-/// app package) computed natively; the Dart core refuses to
-/// honour a blob whose fingerprint names a different device.
+/// not a plain flag in a writable file. The blob is also bound
+/// to a device fingerprint (a SHA-256 of the device's
+/// ANDROID_ID and the app package) computed natively; the Dart
+/// core refuses to honour a blob whose fingerprint names a
+/// different device.
 ///
-/// iOS returns "no state" / no fingerprint until its build
-/// lands; reads never throw, so callers can treat any platform
-/// problem as "no stored state".
+/// FAIL CLOSED (fixed 2026-12-18): a stored blob that does not
+/// decrypt is NOT "no state" — that reading silently started a
+/// fresh trial, making prefs corruption a trial-reset button.
+/// It now throws [LicenseCorruptException] and the premium
+/// core answers with the safe tamper response (premium locks,
+/// projects untouched). Only a genuinely absent blob (first
+/// launch, or a platform with no store — web demo / iOS)
+/// returns null.
+class LicenseCorruptException implements Exception {
+  const LicenseCorruptException();
+
+  @override
+  String toString() => 'LicenseCorruptException';
+}
+
 class LicenseChannel {
   static const _methods = MethodChannel('mobile_video_pro/export');
 
-  /// The decrypted license blob, or null when none is stored,
-  /// the stored copy is corrupt, or the platform cannot
-  /// provide one.
+  /// The decrypted license blob, or null when none is stored
+  /// or the platform has no license store. Throws
+  /// [LicenseCorruptException] when a stored blob exists but
+  /// cannot be decrypted or read.
   Future<String?> loadBlob() async {
     try {
       return await _methods.invokeMethod<String>('licenseLoad');
     } on MissingPluginException {
       return null;
-    } on PlatformException {
-      return null;
+    } on PlatformException catch (e) {
+      if (e.code == 'license_corrupt') {
+        throw const LicenseCorruptException();
+      }
+      // Any other platform failure reading an existing store
+      // also fails closed rather than posing as first launch.
+      throw const LicenseCorruptException();
     }
   }
 

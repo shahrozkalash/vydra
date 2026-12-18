@@ -24,14 +24,30 @@ Behaviour:
 
 - Quota identity is the app's device fingerprint. Limits:
   **20/day free, 300/day with a Pass token** (constants at the top
-  of `worker.js`). Only successful chats count.
+  of `worker.js`). Only successful chats count (the quota is
+  reserved before the model call and refunded on failure, and
+  the check-and-reserve is serialized per isolate so a parallel
+  burst cannot overshoot).
+- `deviceId` is client-supplied, so chats also count against a
+  **per-connection ceiling of 300/day** keyed by a SHA-256 hash
+  of the connecting IP (raw IPs are never stored) — rotating
+  fake deviceIds from one connection cannot mint unlimited
+  quota. Residual M6 work: IP rotation still needs Play
+  Integrity / store-signed entitlement to fully close, the
+  ceiling may pinch a large shared NAT, and KV has no atomic
+  increment so cross-isolate races remain theoretically
+  possible (a Durable Object counter is the grade-up).
 - With the `QUOTA` KV binding, counts persist per day (26 h TTL).
   Without it, an in-memory map is used — **development only**,
   counts reset when the worker instance recycles.
-- `isPassToken()` is a **stub**: it accepts the app's documented
-  stub token (`stub-pass-*`) so the tiers can be exercised end to
-  end. M6 replaces it with verification of a store-signed
-  entitlement token before any real user relies on it.
+- `isPassToken()` **fails closed** (fixed 2026-12-18): a stub
+  token (`stub-pass-*`) counts only when
+  `ALLOW_STUB_PASS_TOKENS` is exactly `true` **and** no `QUOTA`
+  KV is bound — local dev only. A deployed worker (KV bound,
+  flag unset) always treats stub tokens as free tier, so
+  guessing the stub form grants nothing. M6 replaces the stub
+  path with verification of a store-signed entitlement token.
+  Tests: `node --test worker.test.mjs`.
 - Nothing is logged: no keys, no message content, no bodies.
 
 ## Deploy at M6
@@ -56,10 +72,11 @@ Behaviour:
    `app/lib/ai_config.dart`, bump the version, rebuild. The
    Connect AI panel's Vydra AI row then offers **Connect**, and
    the built-in door is live.
-8. Before announcing: replace the `isPassToken` stub with real
-   store-signed token verification, and re-check the quota limits
-   against the Gemini free-tier/paid budget the Pass price has to
-   carry.
+8. Before announcing: replace the `isPassToken` stub path with
+   real store-signed token verification (never set
+   `ALLOW_STUB_PASS_TOKENS` on the deployed worker), and
+   re-check the quota limits against the Gemini free-tier/paid
+   budget the Pass price has to carry.
 
 ## Costs
 

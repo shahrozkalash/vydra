@@ -350,6 +350,18 @@ PlanCheck checkPlan(
       parseError: 'A plan needs at least one step.',
     );
   }
+  // Bound the work a pasted / deep-linked plan can demand
+  // (2026-12-18): an unbounded step list is a hang-the-editor
+  // button, and no real edit plan needs hundreds of steps.
+  if (rawSteps.length > 200) {
+    return const PlanCheck(
+      steps: <PlanStep>[],
+      outcomes: <PlanStepOutcome>[],
+      effects: <PlanEffect>[],
+      parseError: 'That plan has too many steps (over 200) — '
+          'ask your AI to split it into smaller plans.',
+    );
+  }
   final List<PlanStep> steps = <PlanStep>[];
   final List<PlanStepOutcome> outcomes = <PlanStepOutcome>[];
   final List<PlanEffect> effects = <PlanEffect>[];

@@ -347,9 +347,21 @@ class BillingManager(
             val c = billingClient()
             val collected = mutableListOf<Map<String, Any?>>()
             var pending = 2
+            var anyQueryFailed = false
             fun done() {
                 pending -= 1
-                if (pending == 0) once.success(collected.toList())
+                if (pending == 0) {
+                    // A failed query means "unknown", never "owns
+                    // nothing": returning an empty list here would
+                    // wipe a paying user's stored entitlement on a
+                    // transient Play error (fixed 2026-12-18).
+                    // Null tells the Dart side to change nothing.
+                    if (anyQueryFailed) {
+                        once.success(null)
+                    } else {
+                        once.success(collected.toList())
+                    }
+                }
             }
             for (type in listOf(
                 BillingClient.ProductType.SUBS,
@@ -370,6 +382,8 @@ class BillingManager(
                                 collected.add(purchaseMap(p))
                             }
                         }
+                    } else {
+                        anyQueryFailed = true
                     }
                     done()
                 }

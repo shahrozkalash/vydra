@@ -663,9 +663,11 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
     // start, store purchases, card grants) encrypted at rest with
     // the same Keystore AES/GCM key as the AI keys, in its own
     // private SharedPreferences file. The plaintext is never
-    // logged. A tampered ciphertext fails GCM decryption and
-    // reads back as "no state" — bit-flipping can destroy the
-    // entitlement record, never forge one.
+    // logged. FAIL CLOSED (fixed 2026-12-18): a tampered
+    // ciphertext fails GCM decryption and is reported as
+    // license_corrupt with a persistent marker — it used to
+    // read back as "no state", which silently restarted the
+    // free trial, so corrupting prefs was a trial-reset button.
     // ------------------------------------------------------------------
 
     private fun licensePrefs() = appContext.getSharedPreferences(
@@ -705,6 +707,14 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             result.success(null)
             return
         }
+        if (packed == "corrupt_v1") {
+            result.error(
+                "license_corrupt",
+                "The stored license data could not be read.",
+                null
+            )
+            return
+        }
         try {
             val parts = packed.split(":")
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -720,11 +730,19 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP))
             result.success(String(plain, Charsets.UTF_8))
         } catch (e: Exception) {
-            // Corrupt or tampered entry: wipe it and report "no
-            // state" rather than failing. A forged blob can only
-            // ever cost the entitlement, never create one.
-            licensePrefs().edit().remove("blob_v1").apply()
-            result.success(null)
+            // Corrupt or tampered entry: leave a persistent
+            // marker (so the next launch reaches the same
+            // verdict) and report license_corrupt. The Dart
+            // core answers with the safe tamper response and
+            // overwrites the marker with an encrypted tombstone.
+            // Never report "no state" here — that restarted the
+            // trial (fixed 2026-12-18).
+            licensePrefs().edit().putString("blob_v1", "corrupt_v1").apply()
+            result.error(
+                "license_corrupt",
+                "The stored license data could not be read.",
+                null
+            )
         }
     }
 
@@ -788,8 +806,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
     }
 
     /** SHA-256 of this device's ANDROID_ID and the app package:
-     *  the value the license blob binds to. Identifies the
-     *  device to the app itself only; never leaves the phone. */
+     *  the value the license blob binds to. It also leaves the
+     *  phone in exactly one place: as the quota identity sent
+     *  to Vydra's own AI server when the built-in Vydra AI door
+     *  is connected (see ai_connect.dart). Nowhere else. */
     private fun deviceFingerprint(): String {
         val androidId = Settings.Secure.getString(
             appContext.contentResolver, Settings.Secure.ANDROID_ID

@@ -1216,7 +1216,15 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       listenable: PremiumController.instance,
       builder: (BuildContext context, Widget? _) {
         final PremiumController pc = PremiumController.instance;
-        if (pc.loaded && pc.statusNow().isBlocked) {
+        // Fail closed while loading (fixed 2026-12-18): the
+        // shell/editor must not render before the entitlement
+        // verdict exists — a blocked device never sees them.
+        if (!pc.loaded) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (pc.statusNow().isBlocked) {
           return BlockedScreen(tamper: pc.statusNow().tamper);
         }
         return _buildShell(context);
@@ -9676,7 +9684,15 @@ class _EditorScreenState extends State<EditorScreen> {
       listenable: PremiumController.instance,
       builder: (BuildContext context, Widget? _) {
         final PremiumController pc = PremiumController.instance;
-        if (pc.loaded && pc.statusNow().isBlocked) {
+        // Fail closed while loading (fixed 2026-12-18): the
+        // shell/editor must not render before the entitlement
+        // verdict exists — a blocked device never sees them.
+        if (!pc.loaded) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (pc.statusNow().isBlocked) {
           return BlockedScreen(tamper: pc.statusNow().tamper);
         }
         return OrientationBuilder(
@@ -14685,7 +14701,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// exist and how long they run.
   Set<String> _planSources(dynamic decoded) {
     final Set<String> out = <String>{};
-    void walk(dynamic v) {
+    // Depth-bounded (2026-12-18): a pasted / deep-linked plan
+    // is untrusted input — deeply nested JSON must not recurse
+    // the editor into a stack overflow.
+    void walk(dynamic v, int depth) {
+      if (depth > 12 || out.length > 64) return;
       if (v is Map) {
         for (final MapEntry<dynamic, dynamic> e in v.entries) {
           if ((e.key == 'source' ||
@@ -14694,18 +14714,35 @@ class _EditorScreenState extends State<EditorScreen> {
               e.value is String) {
             out.add(e.value as String);
           } else {
-            walk(e.value);
+            walk(e.value, depth + 1);
           }
         }
       } else if (v is List) {
         for (final dynamic item in v) {
-          walk(item);
+          walk(item, depth + 1);
         }
       }
     }
 
-    walk(decoded);
+    walk(decoded, 0);
     return out;
+  }
+
+  /// Media extensions a plan may name as a source. A plan is
+  /// untrusted input (paste / vydra:// link): without this, a
+  /// plan could name any file the app can read — its own
+  /// projects.json, the encrypted license/key prefs — and have
+  /// it copied into the project media folder on Apply. Only
+  /// media files are ever legitimate plan sources.
+  static const Set<String> _kPlanSourceExtensions = <String>{
+    '.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v', '.3gp',
+    '.mp3', '.m4a', '.aac', '.wav', '.ogg', '.flac', '.opus',
+    '.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic',
+  };
+
+  bool _isPlanMediaSource(String path) {
+    final String lower = path.toLowerCase();
+    return _kPlanSourceExtensions.any(lower.endsWith);
   }
 
   Future<void> _pastePlan() async {
@@ -15400,10 +15437,18 @@ class _EditorScreenState extends State<EditorScreen> {
     });
     final PlanEnvironment env = PlanEnvironment();
     final Set<String> sources = _planSources(decoded);
-    for (final EditClip c in _clips) {
-      sources.add(c.sourcePath);
-    }
+    final Set<String> ownClipPaths = <String>{
+      for (final EditClip c in _clips) c.sourcePath,
+    };
+    sources.addAll(ownClipPaths);
     for (final String source in sources) {
+      // Plan-named sources must be media files (see
+      // _kPlanSourceExtensions); the project's own clips are
+      // exempt — they were picked by the user, extension or not.
+      if (!ownClipPaths.contains(source) &&
+          !_isPlanMediaSource(source)) {
+        continue;
+      }
       bool exists = false;
       try {
         exists = await File(source).exists();
@@ -15455,11 +15500,17 @@ class _EditorScreenState extends State<EditorScreen> {
     // plan stays free, as does everything else in the app;
     // only the apply is gated, and a refusal changes nothing.
     final PremiumController pc = PremiumController.instance;
-    if (pc.loaded && !pc.featuresOpenNow()) {
+    // Fail closed while loading too (fixed 2026-12-18): an
+    // unloaded entitlement state is not an open gate, which
+    // also covers a vydra://plan deep link racing the load.
+    if (!pc.featuresOpenNow()) {
       setState(() {
-        _planNote = 'AI Edit Session and Match This Edit are '
-            'Vydra Pass features and your trial has ended — '
-            'unlock Pass to apply plans. Nothing was changed.';
+        _planNote = pc.loaded
+            ? 'AI Edit Session and Match This Edit are '
+                'Vydra Pass features and your trial has ended — '
+                'unlock Pass to apply plans. Nothing was changed.'
+            : 'Checking your Vydra Pass — tap Apply again in a '
+                'moment. Nothing was changed.';
       });
       _showSnack(context, 'Applying plans needs Vydra Pass');
       openPremiumScreen(context);
@@ -15476,8 +15527,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // everywhere in the door. (With the feature gate above this
     // can only fire if the two derivations ever disagree — the
     // shield's scattered-gates design keeps both.)
-    if (pc.loaded &&
-        check.outcomes.any((PlanStepOutcome o) => o.premium) &&
+    if (check.outcomes.any((PlanStepOutcome o) => o.premium) &&
         !pc.featuresOpenNow()) {
       setState(() {
         _planNote = 'This plan uses Vydra Pass features and your '
@@ -18510,11 +18560,20 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Pass it refuses, with a plain-words snack (throttled,
   /// because continuous controls can reach a gate many times a
   /// second) and, for discrete actions, a route to the Premium
-  /// screen. While the entitlement state is still loading it
-  /// never traps the user on the race.
+  /// screen. While the entitlement state is still loading the
+  /// gate stays CLOSED (fixed 2026-12-18: it used to open on
+  /// the race, so a load that hung or failed left every Pass
+  /// feature open) — the user just retries a moment later.
   bool _passGateOpen(String feature, {bool routeToPaywall = false}) {
     final PremiumController pc = PremiumController.instance;
-    if (!pc.loaded) return true;
+    if (!pc.loaded) {
+      final int now = DateTime.now().millisecondsSinceEpoch;
+      if (now - _lastPassSnackMs > 4000) {
+        _lastPassSnackMs = now;
+        _showSnack(context, 'Checking your Vydra Pass — try again.');
+      }
+      return false;
+    }
     if (pc.featuresOpenNow()) return true;
     final int now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastPassSnackMs > 4000) {
