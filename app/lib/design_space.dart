@@ -286,6 +286,7 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
   final List<String> _undo = <String>[];
   final List<String> _redo = <String>[];
   bool _exporting = false;
+  String? _panel; // null=tool row, templates|canvas|layers|edit
 
   DesignLayer? get _sel {
     for (final DesignLayer l in _doc.layers) {
@@ -727,31 +728,101 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
     );
   }
 
-  // ---------- flat ----------
+  // ---------- portrait layout ----------
+  // Canvas big on top; tools are a bottom row; tapping a
+  // tool opens its panel BELOW the canvas, replacing the
+  // tool-row area (never a side rail squeezing the canvas).
+  // Close (X) returns to the tool row.
 
-  Widget _railButton(IconData icon, String label,
-      VoidCallback? onTap) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: SizedBox(
-          width: 58,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+  void _openPanel(String? panel) =>
+      setState(() => _panel = _panel == panel ? null : panel);
+
+  void _addLayer(DesignLayer l) {
+    _mutate(() {
+      _doc.layers.add(l);
+      _selectedId = l.id;
+    });
+    setState(() => _panel = 'edit');
+  }
+
+  Widget _toolButton(IconData icon, String label,
+      VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: SizedBox(
+        width: 64,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Icon(icon, size: 24, color: VydraColors.inkWhite),
+            const SizedBox(height: 4),
+            Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontSize: 10,
+                    color: VydraColors.textSecondary)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _toolRow() {
+    return Container(
+      height: 84,
+      decoration: const BoxDecoration(
+          gradient: VydraColors.panelGradient),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Row(
             children: <Widget>[
-              Icon(icon,
-                  size: 21,
-                  color: onTap == null
-                      ? VydraColors.textSecondary
-                      : VydraColors.inkWhite),
-              Text(label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 9,
-                      color: VydraColors.textSecondary)),
+              _toolButton(Icons.dashboard_customize_outlined,
+                  'Templates', () => _openPanel('templates')),
+              _toolButton(Icons.add_photo_alternate_outlined,
+                  'Image', () async {
+                await _addImage();
+                if (mounted && _sel != null) {
+                  setState(() => _panel = 'edit');
+                }
+              }),
+              _toolButton(Icons.content_cut,
+                  kIsWeb ? 'Image +' : 'Cutout', () async {
+                await _addImage(cutout: true);
+                if (mounted && _sel != null) {
+                  setState(() => _panel = 'edit');
+                }
+              }),
+              _toolButton(Icons.text_fields, 'Text', () {
+                _addLayer(DesignLayer(
+                    id: _id(), type: 'text',
+                    text: 'Double-tap to edit',
+                    color: 0xFFFFFFFF));
+              }),
+              _toolButton(Icons.crop_square, 'Shape', () {
+                _addLayer(DesignLayer(
+                    id: _id(), type: 'shape', w: 0.5, h: 0.25));
+              }),
+              _toolButton(Icons.gradient, 'Gradient', () {
+                _addLayer(DesignLayer(
+                    id: _id(), type: 'gradient',
+                    w: 1, h: 0.4, y: 0.8,
+                    color: 0x00000000, color2: 0xE6101010));
+              }),
+              _toolButton(Icons.local_offer_outlined, 'Badge',
+                  () {
+                _addLayer(DesignLayer(
+                    id: _id(), type: 'badge', text: 'NEW',
+                    w: 0.26, h: 0.1));
+              }),
+              _toolButton(Icons.aspect_ratio, 'Canvas',
+                  () => _openPanel('canvas')),
+              _toolButton(Icons.layers_outlined, 'Layers',
+                  () => _openPanel('layers')),
             ],
           ),
         ),
@@ -759,299 +830,410 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
     );
   }
 
-  Widget _toolRail() {
+  Widget _panelShell(String title, Widget child) {
     return Container(
-      width: 68,
+      height: 320,
       decoration: const BoxDecoration(
-          gradient: VydraColors.panelGradient),
-      child: SingleChildScrollView(
+          gradient: VydraColors.cardGradientReverse,
+          borderRadius:
+              BorderRadius.vertical(top: Radius.circular(20))),
+      child: SafeArea(
+        top: false,
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            _railButton(Icons.dashboard_customize_outlined,
-                'Templates', _showTemplates),
-            _railButton(Icons.add_photo_alternate_outlined,
-                'Image', () => _addImage()),
-            _railButton(Icons.content_cut,
-                kIsWeb ? 'Image +' : 'Cutout',
-                () => _addImage(cutout: true)),
-            _railButton(Icons.text_fields, 'Text', () {
-              _mutate(() {
-                final DesignLayer l = DesignLayer(
-                    id: _id(), type: 'text',
-                    text: 'Double-tap to edit',
-                    color: 0xFFFFFFFF);
-                _doc.layers.add(l);
-                _selectedId = l.id;
-              });
-            }),
-            _railButton(Icons.crop_square, 'Shape', () {
-              _mutate(() {
-                final DesignLayer l = DesignLayer(
-                    id: _id(), type: 'shape', w: 0.5, h: 0.25);
-                _doc.layers.add(l);
-                _selectedId = l.id;
-              });
-            }),
-            _railButton(Icons.gradient, 'Gradient', () {
-              _mutate(() {
-                final DesignLayer l = DesignLayer(
-                    id: _id(), type: 'gradient',
-                    w: 1, h: 0.4, y: 0.8,
-                    color: 0x00000000, color2: 0xE6101010);
-                _doc.layers.add(l);
-                _selectedId = l.id;
-              });
-            }),
-            _railButton(Icons.local_offer_outlined, 'Badge',
-                () {
-              _mutate(() {
-                final DesignLayer l = DesignLayer(
-                    id: _id(), type: 'badge', text: 'NEW',
-                    w: 0.26, h: 0.1);
-                _doc.layers.add(l);
-                _selectedId = l.id;
-              });
-            }),
-            _railButton(Icons.aspect_ratio, 'Canvas',
-                _showCanvasSizes),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 6, 2),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(title,
+                        style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.2,
+                            color: VydraColors.inkWhite)),
+                  ),
+                  IconButton(
+                    tooltip: 'Close panel',
+                    icon: const Icon(Icons.close, size: 20),
+                    onPressed: () =>
+                        setState(() => _panel = null),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(child: child),
           ],
         ),
       ),
     );
   }
 
-  void _showTemplates() {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (BuildContext ctx) => SafeArea(
-        child: Wrap(
+  Widget _templatesPanel() {
+    return _panelShell(
+      'TEMPLATES',
+      ListView(
+        children: <Widget>[
+          for (final String t in kDesignTemplates)
+            ListTile(
+              leading: const Icon(
+                  Icons.dashboard_customize_outlined),
+              title: Text(t),
+              onTap: () {
+                setState(() => _panel = null);
+                _loadTemplate(t);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _canvasPanel() {
+    return _panelShell(
+      'CANVAS',
+      SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            for (final String t in kDesignTemplates)
-              ListTile(
-                leading: const Icon(
-                    Icons.dashboard_customize_outlined),
-                title: Text(t),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _loadTemplate(t);
-                },
-              ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final String c in kDesignCanvases.keys)
+                  ChoiceChip(
+                    label: Text(
+                        '$c ${kDesignCanvases[c]!.$1}×${kDesignCanvases[c]!.$2}'),
+                    selected: _doc.canvas == c,
+                    onSelected: (_) =>
+                        _mutate(() => _doc.canvas = c),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            const Text('Background',
+                style: TextStyle(
+                    fontSize: 12,
+                    color: VydraColors.textSecondary)),
+            const SizedBox(height: 8),
+            _swatches(_doc.bg,
+                (int c) => _mutate(() => _doc.bg = c)),
           ],
         ),
       ),
     );
   }
 
-  void _showCanvasSizes() {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (BuildContext ctx) => SafeArea(
-        child: Wrap(
-          children: <Widget>[
-            for (final String c in kDesignCanvases.keys)
-              ListTile(
-                leading: const Icon(Icons.aspect_ratio),
-                title: Text(
-                    '$c  ${kDesignCanvases[c]!.$1}×${kDesignCanvases[c]!.$2}'),
-                trailing: _doc.canvas == c
-                    ? const Icon(Icons.check,
-                        color: VydraColors.selection)
-                    : null,
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _mutate(() => _doc.canvas = c);
-                },
+  Widget _swatches(int current, ValueChanged<int> onPick) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: <Widget>[
+        for (final int c in kDesignPalette)
+          GestureDetector(
+            onTap: () => onPick(c),
+            child: Container(
+              width: 30, height: 30,
+              decoration: BoxDecoration(
+                color: Color(c),
+                shape: BoxShape.circle,
+                border: Border.all(
+                    color: current == c
+                        ? VydraColors.accent2
+                        : VydraColors.border,
+                    width: current == c ? 2.4 : 1),
               ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _selectedControls(DesignLayer sel) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        _swatches(sel.color,
+            (int c) => _mutate(() => sel.color = c)),
+        Row(
+          children: <Widget>[
+            const Text('Opacity',
+                style: TextStyle(fontSize: 12)),
+            Expanded(
+              child: Slider(
+                value: sel.opacity.clamp(0, 1),
+                onChanged: (double v) =>
+                    setState(() => sel.opacity = v),
+                onChangeEnd: (_) => _save(),
+              ),
+            ),
+            Text('${(sel.opacity * 100).round()}%',
+                style: const TextStyle(fontSize: 12)),
           ],
         ),
-      ),
+        Wrap(
+          spacing: 2,
+          children: <Widget>[
+            IconButton(
+              tooltip: 'Bring forward',
+              icon: const Icon(Icons.arrow_upward, size: 19),
+              onPressed: () => _mutate(() {
+                final int i = _doc.layers.indexOf(sel);
+                if (i < _doc.layers.length - 1) {
+                  _doc.layers.removeAt(i);
+                  _doc.layers.insert(i + 1, sel);
+                }
+              }),
+            ),
+            IconButton(
+              tooltip: 'Send backward',
+              icon: const Icon(Icons.arrow_downward, size: 19),
+              onPressed: () => _mutate(() {
+                final int i = _doc.layers.indexOf(sel);
+                if (i > 0) {
+                  _doc.layers.removeAt(i);
+                  _doc.layers.insert(i - 1, sel);
+                }
+              }),
+            ),
+            IconButton(
+              tooltip: 'Duplicate',
+              icon: const Icon(Icons.copy, size: 19),
+              onPressed: () => _mutate(() {
+                final DesignLayer c = sel.copy();
+                final DesignLayer n = DesignLayer.fromJson(
+                    c.toJson()
+                      ..['id'] = _id()
+                      ..['x'] = math.min(1.1, c.x + 0.04)
+                      ..['y'] = math.min(1.1, c.y + 0.04));
+                _doc.layers.add(n);
+                _selectedId = n.id;
+              }),
+            ),
+            if (sel.type == 'image' || sel.type == 'cutout')
+              IconButton(
+                tooltip: 'Fill image',
+                icon: const Icon(
+                    Icons.add_photo_alternate_outlined,
+                    size: 19),
+                onPressed: _fillSelectedImage,
+              ),
+            if (sel.type == 'text' || sel.type == 'badge')
+              IconButton(
+                tooltip: 'Edit text',
+                icon: const Icon(Icons.edit, size: 19),
+                onPressed: () => _editText(sel),
+              ),
+            IconButton(
+              tooltip: 'Delete layer',
+              icon: const Icon(Icons.delete_outline, size: 19),
+              onPressed: () => _mutate(() {
+                _doc.layers.remove(sel);
+                _selectedId = null;
+              }),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _editPanel() {
+    final DesignLayer? sel = _sel;
+    return _panelShell(
+      sel == null ? 'EDIT' : 'EDIT — ${sel.label}',
+      sel == null
+          ? const Center(
+              child: Text('Tap a layer on the canvas first.',
+                  style: TextStyle(
+                      color: VydraColors.textSecondary)))
+          : SingleChildScrollView(
+              padding:
+                  const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              child: _selectedControls(sel),
+            ),
     );
   }
 
   Widget _layersPanel() {
     final DesignLayer? sel = _sel;
-    return Container(
-      width: 212,
-      decoration: const BoxDecoration(
-          gradient: VydraColors.cardGradientReverse),
-      child: Column(
+    return _panelShell(
+      'LAYERS',
+      Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          const Padding(
-            padding: EdgeInsets.fromLTRB(12, 10, 12, 4),
-            child: Text('LAYERS',
-                style: TextStyle(
-                    fontSize: 10,
-                    letterSpacing: 2,
-                    color: VydraColors.textSecondary)),
-          ),
           Expanded(
-            child: ListView(
-              children: <Widget>[
-                for (final DesignLayer l
-                    in _doc.layers.reversed)
-                  ListTile(
-                    dense: true,
-                    selected: l.id == _selectedId,
-                    title: Text(l.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12)),
-                    leading: Icon(
-                      switch (l.type) {
-                        'image' => Icons.image_outlined,
-                        'cutout' => Icons.content_cut,
-                        'text' => Icons.text_fields,
-                        'gradient' => Icons.gradient,
-                        'badge' => Icons.local_offer_outlined,
-                        _ => Icons.crop_square,
-                      },
-                      size: 16,
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        IconButton(
-                          iconSize: 16,
-                          icon: Icon(l.hidden
-                              ? Icons.visibility_off_outlined
-                              : Icons.visibility_outlined),
-                          onPressed: () =>
-                              _mutate(() => l.hidden = !l.hidden),
+            child: _doc.layers.isEmpty
+                ? const Center(
+                    child: Text('No layers yet.',
+                        style: TextStyle(
+                            color:
+                                VydraColors.textSecondary)))
+                : ListView(
+                    children: <Widget>[
+                      for (final DesignLayer l
+                          in _doc.layers.reversed)
+                        ListTile(
+                          dense: true,
+                          selected: l.id == _selectedId,
+                          selectedTileColor:
+                              VydraColors.accentSoft,
+                          title: Text(l.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style:
+                                  const TextStyle(fontSize: 13)),
+                          leading: Icon(
+                            switch (l.type) {
+                              'image' => Icons.image_outlined,
+                              'cutout' => Icons.content_cut,
+                              'text' => Icons.text_fields,
+                              'gradient' => Icons.gradient,
+                              'badge' =>
+                                Icons.local_offer_outlined,
+                              _ => Icons.crop_square,
+                            },
+                            size: 17,
+                            color: l.id == _selectedId
+                                ? VydraColors.accent2
+                                : VydraColors.inkWhite,
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              IconButton(
+                                tooltip: l.hidden
+                                    ? 'Show layer'
+                                    : 'Hide layer',
+                                iconSize: 18,
+                                icon: Icon(l.hidden
+                                    ? Icons
+                                        .visibility_off_outlined
+                                    : Icons
+                                        .visibility_outlined),
+                                onPressed: () => _mutate(
+                                    () => l.hidden = !l.hidden),
+                              ),
+                              IconButton(
+                                tooltip: l.locked
+                                    ? 'Unlock layer'
+                                    : 'Lock layer',
+                                iconSize: 18,
+                                icon: Icon(l.locked
+                                    ? Icons.lock_outline
+                                    : Icons.lock_open_outlined),
+                                onPressed: () => _mutate(
+                                    () => l.locked = !l.locked),
+                              ),
+                            ],
+                          ),
+                          onTap: () => setState(
+                              () => _selectedId = l.id),
                         ),
-                        IconButton(
-                          iconSize: 16,
-                          icon: Icon(l.locked
-                              ? Icons.lock_outline
-                              : Icons.lock_open_outlined),
-                          onPressed: () =>
-                              _mutate(() => l.locked = !l.locked),
-                        ),
-                      ],
-                    ),
-                    onTap: () =>
-                        setState(() => _selectedId = l.id),
+                    ],
                   ),
-              ],
-            ),
           ),
           if (sel != null) ...<Widget>[
             const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Wrap(
-                    spacing: 6,
-                    children: <Widget>[
-                      for (final int c in kDesignPalette)
-                        GestureDetector(
-                          onTap: () =>
-                              _mutate(() => sel.color = c),
-                          child: Container(
-                            width: 22, height: 22,
-                            decoration: BoxDecoration(
-                              color: Color(c),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                  color: VydraColors.border),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  Row(
-                    children: <Widget>[
-                      const Text('Opacity',
-                          style: TextStyle(fontSize: 11)),
-                      Expanded(
-                        child: Slider(
-                          value: sel.opacity,
-                          onChanged: (double v) => setState(
-                              () => sel.opacity = v),
-                          onChangeEnd: (_) => _save(),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Wrap(
-                    spacing: 4,
-                    children: <Widget>[
-                      IconButton(
-                        tooltip: 'Bring forward',
-                        icon: const Icon(Icons.arrow_upward,
-                            size: 18),
-                        onPressed: () => _mutate(() {
-                          final int i =
-                              _doc.layers.indexOf(sel);
-                          if (i < _doc.layers.length - 1) {
-                            _doc.layers.removeAt(i);
-                            _doc.layers.insert(i + 1, sel);
-                          }
-                        }),
-                      ),
-                      IconButton(
-                        tooltip: 'Send backward',
-                        icon: const Icon(Icons.arrow_downward,
-                            size: 18),
-                        onPressed: () => _mutate(() {
-                          final int i =
-                              _doc.layers.indexOf(sel);
-                          if (i > 0) {
-                            _doc.layers.removeAt(i);
-                            _doc.layers.insert(i - 1, sel);
-                          }
-                        }),
-                      ),
-                      IconButton(
-                        tooltip: 'Duplicate',
-                        icon: const Icon(Icons.copy, size: 18),
-                        onPressed: () => _mutate(() {
-                          final DesignLayer c = sel.copy();
-                          final DesignLayer n = DesignLayer
-                              .fromJson(c.toJson()
-                                ..['id'] = _id()
-                                ..['x'] =
-                                    math.min(1.1, c.x + 0.04)
-                                ..['y'] =
-                                    math.min(1.1, c.y + 0.04));
-                          _doc.layers.add(n);
-                          _selectedId = n.id;
-                        }),
-                      ),
-                      if (sel.type == 'image' ||
-                          sel.type == 'cutout')
-                        IconButton(
-                          tooltip: 'Fill image',
-                          icon: const Icon(
-                              Icons.add_photo_alternate_outlined,
-                              size: 18),
-                          onPressed: _fillSelectedImage,
-                        ),
-                      if (sel.type == 'text' ||
-                          sel.type == 'badge')
-                        IconButton(
-                          tooltip: 'Edit text',
-                          icon: const Icon(Icons.edit, size: 18),
-                          onPressed: () => _editText(sel),
-                        ),
-                      IconButton(
-                        tooltip: 'Delete layer',
-                        icon: const Icon(Icons.delete_outline,
-                            size: 18),
-                        onPressed: () => _mutate(() {
-                          _doc.layers.remove(sel);
-                          _selectedId = null;
-                        }),
-                      ),
-                    ],
-                  ),
-                ],
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 168),
+              child: SingleChildScrollView(
+                padding:
+                    const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                child: _selectedControls(sel),
               ),
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _bottomArea() {
+    return switch (_panel) {
+      'templates' => _templatesPanel(),
+      'canvas' => _canvasPanel(),
+      'layers' => _layersPanel(),
+      'edit' => _editPanel(),
+      _ => _toolRow(),
+    };
+  }
+
+  Widget _topBar() {
+    return Container(
+      decoration: const BoxDecoration(
+          gradient: VydraColors.panelGradient),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: 56,
+          child: Row(
+            children: <Widget>[
+              IconButton(
+                tooltip: 'Back',
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () => Navigator.maybePop(context),
+              ),
+              IconButton(
+                tooltip: 'Undo',
+                icon: const Icon(Icons.undo),
+                onPressed: _undo.isEmpty ? null : _doUndo,
+              ),
+              IconButton(
+                tooltip: 'Redo',
+                icon: const Icon(Icons.redo),
+                onPressed: _redo.isEmpty ? null : _doRedo,
+              ),
+              Expanded(
+                child: Text(widget.project.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 13,
+                        color: VydraColors.textSecondary)),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: InkWell(
+                  onTap: _exporting ? null : _export,
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 9),
+                    decoration: BoxDecoration(
+                      gradient: VydraColors.primaryGradient,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (_exporting)
+                          const SizedBox(
+                              width: 15, height: 15,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white))
+                        else
+                          const Icon(Icons.ios_share,
+                              size: 16, color: Colors.white),
+                        const SizedBox(width: 6),
+                        Text(
+                            'Export ${_doc.size.$1}×${_doc.size.$2}',
+                            style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1060,47 +1242,36 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.transparent,
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF182A3E),
-        title: Text('Design Space — ${widget.project.name}',
-            style: const TextStyle(fontSize: 15)),
-        actions: <Widget>[
-          IconButton(
-            tooltip: 'Undo',
-            icon: const Icon(Icons.undo),
-            onPressed: _undo.isEmpty ? null : _doUndo,
-          ),
-          IconButton(
-            tooltip: 'Redo',
-            icon: const Icon(Icons.redo),
-            onPressed: _redo.isEmpty ? null : _doRedo,
-          ),
-          TextButton.icon(
-            onPressed: _exporting ? null : _export,
-            icon: _exporting
-                ? const SizedBox(
-                    width: 16, height: 16,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2))
-                : const Icon(Icons.ios_share, size: 18),
-            label: Text(
-                'Export ${_doc.size.$1}×${_doc.size.$2}'),
-          ),
-        ],
-      ),
-      body: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _toolRail(),
-          Expanded(
-            child: Container(
-              color: Colors.transparent,
-              padding: const EdgeInsets.all(14),
-              child: _stage(),
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+            gradient: VydraColors.interfaceWash),
+        child: Column(
+          children: <Widget>[
+            _topBar(),
+            // Canvas: big, centred, fits width, ~55% of the
+            // screen height; the bottom area takes the rest.
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                        color: VydraColors.border),
+                    boxShadow: const <BoxShadow>[
+                      BoxShadow(
+                          color: Color(0x40000000),
+                          blurRadius: 18,
+                          offset: Offset(0, 8)),
+                    ],
+                  ),
+                  child: _stage(),
+                ),
+              ),
             ),
-          ),
-          _layersPanel(),
-        ],
+            _bottomArea(),
+          ],
+        ),
       ),
     );
   }
