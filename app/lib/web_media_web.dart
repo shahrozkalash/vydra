@@ -128,17 +128,14 @@ Future<wa.AudioBuffer> _decodeAudio(
   wa.BaseAudioContext context,
   Uint8List bytes,
 ) {
-  final ByteBuffer buffer = bytes.buffer.asByteBuffer(
-    bytes.offsetInBytes,
-    bytes.lengthInBytes,
-  );
+  final ByteBuffer buffer = Uint8List.fromList(bytes).buffer;
   return context.decodeAudioData(buffer);
 }
 
 Uint8List _encodeWav(wa.AudioBuffer buffer) {
-  final int channels = math.min(2, buffer.numberOfChannels);
-  final int frames = buffer.length;
-  final int sampleRate = buffer.sampleRate.round();
+  final int channels = math.min(2, buffer.numberOfChannels ?? 1);
+  final int frames = buffer.length ?? 0;
+  final int sampleRate = (buffer.sampleRate ?? 48000).round();
   final List<Float32List> data = <Float32List>[
     for (int c = 0; c < channels; c++) buffer.getChannelData(c),
   ];
@@ -245,14 +242,14 @@ Future<List<double>?> webAudioPeaks({
     final wa.AudioBuffer buffer = await _decodeAudio(context, bytes);
     final Float32List left = buffer.getChannelData(0);
     final Float32List? right =
-        buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
-    final int start = (startMs * buffer.sampleRate / 1000)
+        (buffer.numberOfChannels ?? 1) > 1 ? buffer.getChannelData(1) : null;
+    final int start = (startMs * (buffer.sampleRate ?? 48000) / 1000)
         .floor()
-        .clamp(0, buffer.length)
+        .clamp(0, buffer.length ?? 0)
         .toInt();
-    final int end = (endMs * buffer.sampleRate / 1000)
+    final int end = (endMs * (buffer.sampleRate ?? 48000) / 1000)
         .ceil()
-        .clamp(start, buffer.length)
+        .clamp(start, buffer.length ?? 0)
         .toInt();
     final List<double> peaks = List<double>.filled(buckets, 0);
     final int span = math.max(1, end - start);
@@ -387,7 +384,7 @@ Future<WebExportResult?> exportWebVideo({
 
   final html.VideoElement video = html.VideoElement()
     ..muted = false
-    ..playsInline = true
+    ..setAttribute('playsinline', '')
     ..preload = 'auto'
     ..style.display = 'none';
   html.document.body?.append(video);
@@ -423,10 +420,7 @@ Future<WebExportResult?> exportWebVideo({
   if (audioContext != null && audioDestination != null) {
     for (final WebAudioSegment clip in audio) {
       try {
-        final ByteBuffer buffer = clip.bytes.buffer.asByteBuffer(
-          clip.bytes.offsetInBytes,
-          clip.bytes.lengthInBytes,
-        );
+        final ByteBuffer buffer = Uint8List.fromList(clip.bytes).buffer;
         final Object decoded = await js_util.promiseToFuture<Object>(
           js_util.callMethod<Object>(
             audioContext,
@@ -636,7 +630,7 @@ Future<Uint8List?> captureWebVideoFrame({
   final String url = html.Url.createObjectUrlFromBlob(blob);
   final html.VideoElement video = html.VideoElement()
     ..muted = true
-    ..playsInline = true
+    ..setAttribute('playsinline', '')
     ..preload = 'auto'
     ..style.display = 'none';
   html.document.body?.append(video);

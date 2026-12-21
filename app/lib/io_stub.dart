@@ -8,6 +8,8 @@ import 'dart:async';
 import 'dart:convert';
 // ignore: deprecated_member_use
 import 'dart:html' as html;
+// ignore: deprecated_member_use
+import 'dart:indexed_db' as idb;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -17,7 +19,7 @@ final Map<String, Uint8List> _memFiles = <String, Uint8List>{};
 final Set<String> _memDirs = <String>{'/', '/vydra-web'};
 final Set<String> _hydrated = <String>{};
 final Map<String, String> _objectUrls = <String, String>{};
-Future<html.Database?>? _dbFuture;
+Future<idb.Database?>? _dbFuture;
 
 bool _isUrlPath(String path) =>
     path.startsWith('blob:') ||
@@ -30,17 +32,17 @@ bool _shouldPersist(String path) =>
 
 String _localKey(String path) => 'vydra.web.file.$path';
 
-Future<html.Database?> _openDb() {
+Future<idb.Database?> _openDb() {
   return _dbFuture ??= () async {
     try {
-      final html.IdbFactory? factory = html.window.indexedDB;
+      final idb.IdbFactory? factory = html.window.indexedDB;
       if (factory == null) return null;
       return await factory.open(
         'vydra-web-files',
         version: 1,
-        onUpgradeNeeded: (html.VersionChangeEvent event) {
-          final html.Database db =
-              (event.target as html.Request).result as html.Database;
+        onUpgradeNeeded: (idb.VersionChangeEvent event) {
+          final idb.Database db =
+              (event.target as idb.Request).result as idb.Database;
           if (!db.objectStoreNames!.contains('files')) {
             db.createObjectStore('files');
           }
@@ -68,7 +70,7 @@ Future<Uint8List?> _loadPersisted(String path) async {
   if (!_shouldPersist(path) || _hydrated.contains(path)) return null;
   _hydrated.add(path);
   try {
-    final html.Database? db = await _openDb();
+    final idb.Database? db = await _openDb();
     if (db != null) {
       final Object? value = await db
           .transactionStore('files', 'readonly')
@@ -97,7 +99,7 @@ Future<void> _persist(String path, Uint8List bytes) async {
   _hydrated.add(path);
   bool stored = false;
   try {
-    final html.Database? db = await _openDb();
+    final idb.Database? db = await _openDb();
     if (db != null) {
       await db
           .transactionStore('files', 'readwrite')
@@ -116,7 +118,7 @@ Future<void> _persist(String path, Uint8List bytes) async {
 Future<void> _deletePersisted(String path) async {
   if (!_shouldPersist(path)) return;
   try {
-    final html.Database? db = await _openDb();
+    final idb.Database? db = await _openDb();
     if (db != null) {
       await db
           .transactionStore('files', 'readwrite')
