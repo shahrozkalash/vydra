@@ -86,10 +86,19 @@ Future<bool> downloadWebBytes(
   final String url = html.Url.createObjectUrlFromBlob(blob);
   final html.AnchorElement anchor = html.AnchorElement(href: url)
     ..download = filename
-    ..style.display = 'none';
+    ..id = 'vydra-download-link'
+    ..style.position = 'fixed'
+    ..style.left = '0'
+    ..style.bottom = '0'
+    ..style.width = '1px'
+    ..style.height = '1px'
+    ..style.opacity = '0.01';
   html.document.body?.append(anchor);
   anchor.click();
-  anchor.remove();
+  Future<void>.delayed(
+    const Duration(seconds: 2),
+    () => anchor.remove(),
+  );
   Future<void>.delayed(
     const Duration(seconds: 5),
     () => html.Url.revokeObjectUrl(url),
@@ -286,7 +295,15 @@ Future<WebExportResult?> exportWebVideo({
 }) async {
   if (segments.isEmpty || width <= 0 || height <= 0) return null;
   final html.CanvasElement canvas =
-      html.CanvasElement(width: width, height: height);
+      html.CanvasElement(width: width, height: height)
+        ..style.position = 'fixed'
+        ..style.left = '0'
+        ..style.bottom = '0'
+        ..style.width = '2px'
+        ..style.height = '2px'
+        ..style.opacity = '0.01'
+        ..style.pointerEvents = 'none';
+  html.document.body?.append(canvas);
   final html.CanvasRenderingContext2D ctx = canvas.context2D;
   ctx
     ..fillStyle = '#000000'
@@ -311,6 +328,11 @@ Future<WebExportResult?> exportWebVideo({
       'AudioContext',
     );
     audioContext = js_util.callConstructor<Object>(ctor, const <Object>[]);
+    try {
+      await js_util.promiseToFuture<Object?>(
+        js_util.callMethod<Object>(audioContext, 'resume', const <Object>[]),
+      );
+    } catch (_) {}
     audioDestination = js_util.callMethod<Object>(
       audioContext,
       'createMediaStreamDestination',
@@ -373,14 +395,18 @@ Future<WebExportResult?> exportWebVideo({
     mime = js_util.getProperty<String>(recorder, 'mimeType');
   }
 
-  final List<html.Blob> chunks = <html.Blob>[];
+  final List<Object> chunks = <Object>[];
   final Completer<void> stopped = Completer<void>();
   js_util.setProperty(
     recorder,
     'ondataavailable',
     js_util.allowInterop((Object event) {
       final Object? data = js_util.getProperty<Object?>(event, 'data');
-      if (data is html.Blob && data.size > 0) chunks.add(data);
+      if (data != null) {
+        final num size =
+            js_util.getProperty<num?>(data, 'size') ?? 0;
+        if (size > 0) chunks.add(data);
+      }
     }),
   );
   js_util.setProperty(
@@ -392,10 +418,16 @@ Future<WebExportResult?> exportWebVideo({
   );
 
   final html.VideoElement video = html.VideoElement()
-    ..muted = false
+    ..muted = true
     ..setAttribute('playsinline', '')
     ..preload = 'auto'
-    ..style.display = 'none';
+    ..style.position = 'fixed'
+    ..style.left = '0'
+    ..style.bottom = '0'
+    ..style.width = '2px'
+    ..style.height = '2px'
+    ..style.opacity = '0.01'
+    ..style.pointerEvents = 'none';
   html.document.body?.append(video);
 
   Object? clipGain;

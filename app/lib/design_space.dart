@@ -376,6 +376,19 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
     final String? path = await _pickImage();
     if (path == null) return;
     _mutate(() {
+      // Fill an empty template placeholder first, so export is
+      // never blocked by a placeholder the user already replaced
+      // in spirit by importing a photo.
+      for (final DesignLayer existing in _doc.layers) {
+        if (!existing.hidden &&
+            (existing.type == 'image' ||
+                existing.type == 'cutout') &&
+            existing.path == null) {
+          existing.path = path;
+          _selectedId = existing.id;
+          return;
+        }
+      }
       final DesignLayer l = DesignLayer(
           id: _id(),
           type: cutout ? 'cutout' : 'image',

@@ -67,8 +67,7 @@ Uint8List? _asBytes(Object? value) {
 
 Future<Uint8List?> _loadPersisted(String path) async {
   if (_memFiles.containsKey(path)) return _memFiles[path];
-  if (!_shouldPersist(path) || _hydrated.contains(path)) return null;
-  _hydrated.add(path);
+  if (!_shouldPersist(path)) return null;
   try {
     final idb.Database? db = await _openDb();
     if (db != null) {
@@ -77,7 +76,8 @@ Future<Uint8List?> _loadPersisted(String path) async {
           .objectStore('files')
           .getObject(path);
       final Uint8List? bytes = _asBytes(value);
-      if (bytes != null) {
+      if (bytes != null && bytes.isNotEmpty) {
+        _hydrated.add(path);
         _memFiles[path] = bytes;
         return bytes;
       }
@@ -104,7 +104,7 @@ Future<void> _persist(String path, Uint8List bytes) async {
       await db
           .transactionStore('files', 'readwrite')
           .objectStore('files')
-          .put(bytes, path);
+          .put(Uint8List.fromList(bytes).buffer, path);
       stored = true;
     }
   } catch (_) {}

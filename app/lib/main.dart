@@ -42693,7 +42693,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     }
                   },
                   icon: const Icon(Icons.photo_library_outlined, size: 16),
-                  label: const Text('Save to gallery'),
+                  label: const Text('Save', maxLines: 1, softWrap: false),
                 ),
               ),
               const SizedBox(width: 8),
@@ -48010,7 +48010,7 @@ class _ExportCard extends StatelessWidget {
                     onPressed: onSaveToGallery,
                     icon: const Icon(Icons.video_library_outlined,
                         size: 16),
-                    label: const Text('Save to gallery'),
+                    label: const Text('Save', maxLines: 1, softWrap: false),
                   ),
                 ),
                 const SizedBox(width: 8),
