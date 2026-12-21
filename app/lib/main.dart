@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -16,10 +17,10 @@ import 'ai_connect.dart';
 import 'ai_config.dart';
 import 'app_settings.dart';
 import 'audio_studio.dart';
+import 'design_space.dart';
 import 'icon_art.dart';
 import 'premium.dart';
 import 'premium_screen.dart';
-import 'serif_font.dart';
 import 'grade_lut.dart';
 import 'blend_math.dart';
 import 'caption_math.dart';
@@ -33,6 +34,15 @@ import 'project.dart';
 import 'plan_engine.dart';
 import 'jobs.dart';
 import 'theme.dart';
+import 'web_media.dart';
+
+/// PERF (2026-12-18): base64 model decode for [compute] —
+/// the Enhancer asset is ~5.3 MB of text; stripping
+/// whitespace + decoding on the UI isolate froze frames on
+/// first use. Top-level so it can run in a background
+/// isolate.
+List<int> _decodeModelBase64(String encoded) =>
+    base64Decode(encoded.replaceAll(RegExp(r'\s'), ''));
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -46,9 +56,13 @@ Future<void> main() async {
       DeviceOrientation.landscapeRight,
     ],
   );
-  // Register the bundled serif display face (wordmark +
-  // headers) before the first frame.
-  await loadPlayfairDisplay();
+  // PERF (2026-12-18): the bundled Playfair serif used to be
+  // decoded + registered here, awaited before the first
+  // frame — but no widget names 'Playfair Display' as its
+  // fontFamily anywhere (wordmark/headers are sans/Inter),
+  // so it was pure startup cost. serif_font.dart stays in
+  // the repo for a future design that actually uses it;
+  // unimported, it tree-shakes out of the bundle.
   runApp(const VydraApp());
 }
 
@@ -1024,46 +1038,71 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   /// a video project's first clip. Failures leave the styled
   /// placeholder — a row never blocks on this.
   Future<void> _ensureHomeThumbs() async {
-    for (final Project project in _projects) {
-      if (project.thumbnailPath != null ||
-          _homeThumbs.containsKey(project.id) ||
-          _thumbTried.contains(project.id)) {
-        continue;
-      }
+    // PERF (2026-12-18): was strictly sequential — one native
+    // frame extraction at a time, with a full Home rebuild
+    // (setState) per thumbnail landed. Now 3 extractions run
+    // concurrently and each batch lands in ONE rebuild:
+    // N thumbs = ceil(N/3) rebuilds instead of N, and the
+    // wall time drops roughly 3x on multi-project homes.
+    final List<Project> pending = <Project>[
+      for (final Project project in _projects)
+        if (project.thumbnailPath == null &&
+            !_homeThumbs.containsKey(project.id) &&
+            !_thumbTried.contains(project.id))
+          project,
+    ];
+    for (final Project project in pending) {
       _thumbTried.add(project.id);
-      String? found;
+    }
+    Future<String?> resolve(Project project) async {
       if (project.isPhoto) {
         final PhotoDoc? doc = project.photoDoc;
         if (doc != null) {
           for (final PhotoLayer layer in doc.layers) {
             if (layer.type == 'image' && layer.sourcePath != null) {
-              found = layer.sourcePath;
-              break;
+              return layer.sourcePath;
             }
           }
         }
-      } else if (!project.isAudio) {
-        final List<EditClip>? clips = project.clips;
-        final String? source = (clips != null && clips.isNotEmpty)
-            ? clips.first.effectiveSourcePath
-            : project.sourceVideoPath;
-        if (source != null) {
-          try {
-            final List<String?> frames =
-                await MobileVideoFrames.extractFrames(
-                  source,
-                  <int>[0],
-                  heightPx: 360,
-                );
-            if (frames.isNotEmpty) found = frames.first;
-          } on PlatformException {
-            found = null;
-          }
+        return null;
+      }
+      if (project.isAudio) return null;
+      final List<EditClip>? clips = project.clips;
+      final String? source = (clips != null && clips.isNotEmpty)
+          ? clips.first.effectiveSourcePath
+          : project.sourceVideoPath;
+      if (source == null) return null;
+      try {
+        final List<String?> frames =
+            await MobileVideoFrames.extractFrames(
+          source,
+          <int>[0],
+          heightPx: 360,
+        );
+        return frames.isNotEmpty ? frames.first : null;
+      } on PlatformException {
+        return null;
+      }
+    }
+
+    for (int i = 0; i < pending.length; i += 3) {
+      final List<Project> batch = pending.sublist(
+        i,
+        i + 3 > pending.length ? pending.length : i + 3,
+      );
+      final List<String?> found = await Future.wait<String?>(
+        batch.map(resolve),
+      );
+      if (!mounted) return;
+      bool any = false;
+      for (int j = 0; j < batch.length; j++) {
+        final String? path = found[j];
+        if (path != null) {
+          _homeThumbs[batch[j].id] = path;
+          any = true;
         }
       }
-      if (found != null && mounted) {
-        setState(() => _homeThumbs[project.id] = found!);
-      }
+      if (any) setState(() {});
     }
   }
 
@@ -1130,6 +1169,15 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         const SizedBox(width: 14),
         Expanded(
           child: _CreateOptionCard(
+            icon: Icons.dashboard_customize_outlined,
+            label: 'Design Space',
+            emblem: 'photo',
+            onTap: () => _createProject('design'),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: _CreateOptionCard(
             icon: Icons.audiotrack,
             label: 'Audio Editor',
             emblem: 'audio',
@@ -1144,7 +1192,9 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       {String? aiPanel}) async {
     final String? result = await Navigator.of(context).push<String?>(
       MaterialPageRoute<String?>(
-        builder: (BuildContext context) => project.isAudio
+        builder: (BuildContext context) => project.isDesign
+            ? DesignSpaceScreen(store: _store, project: project)
+            : project.isAudio
             ? AudioStudioScreen(store: _store, project: project)
             : EditorScreen(
                 store: _store,
@@ -1249,6 +1299,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           1 => _buildProjectsView(kind: 'video'),
           2 => _buildProjectsView(kind: 'photo'),
           3 => _buildProjectsView(kind: 'audio'),
+          8 => _buildProjectsView(kind: 'design'),
           4 => _buildAiView(),
           5 => _buildProjectsView(),
           6 => _buildPremiumView(),
@@ -1432,6 +1483,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           item(0, Icons.home_outlined, 'Home'),
           item(1, Icons.movie_outlined, 'Video'),
           item(2, Icons.image_outlined, 'Photo'),
+          item(8, Icons.dashboard_customize_outlined, 'Design'),
           item(3, Icons.audiotrack, 'Audio'),
           item(4, Icons.auto_awesome, 'AI'),
         ],
@@ -1532,6 +1584,9 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                 divider(),
                 item(2, Icons.image_outlined, 'Photo',
                     VydraColors.selection),
+                divider(),
+                item(8, Icons.dashboard_customize_outlined,
+                    'Design', VydraColors.selection),
                 divider(),
                 item(3, Icons.audiotrack, 'Audio',
                     VydraColors.selection),
@@ -1725,9 +1780,18 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            tile('audio', 'Audio', 'Mix • Polish • Master', 3),
+            tile('photo', 'Design', 'Posters • Covers • Free canvas', 8),
             const SizedBox(width: 12),
+            tile('audio', 'Audio', 'Mix • Polish • Master', 3),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
             tile('logo', 'AI Studio', 'Your AI drives the edit', 4),
+            const SizedBox(width: 12),
+            const Expanded(child: SizedBox()),
           ],
         ),
       ],
@@ -2078,6 +2142,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     final String filterLabel = switch (filter) {
       'photo' => 'Photo projects',
       'audio' => 'Audio projects',
+      'design' => 'Design projects',
       'video' => 'Video projects',
       _ => '',
     };
@@ -2089,29 +2154,40 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     // internals need no changes.
     final bool landscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
-    final List<Widget> listChildren = <Widget>[
-      if (kind == null)
-        _buildCreateOptions()
-      else
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: () => _createProject(kind),
-            icon: const Icon(Icons.add, size: 18),
-            label: Text(switch (kind) {
-              'photo' => 'New Photo Project',
-              'audio' => 'New Audio Project',
-              _ => 'New Video Project',
-            }),
+    // PERF (2026-12-18): ListView.builder — cards build only
+    // as they scroll into view. The old ListView(children:)
+    // built every project card (and started every thumbnail
+    // decode) up front, however many projects exist.
+    final Widget listHeader = Column(
+      children: <Widget>[
+        if (kind == null)
+          _buildCreateOptions()
+        else
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => _createProject(kind),
+              icon: const Icon(Icons.add, size: 18),
+              label: Text(switch (kind) {
+                'photo' => 'New Photo Project',
+                'audio' => 'New Audio Project',
+                'design' => 'New Design Project',
+                _ => 'New Video Project',
+              }),
+            ),
           ),
-        ),
-      const SizedBox(height: 18),
-    ];
-    if (_projects.isEmpty) {
-      listChildren.add(_buildNoProjects());
-    } else if (shown.isEmpty) {
-      listChildren.add(
-        Padding(
+        const SizedBox(height: 18),
+      ],
+    );
+    final int rowCount = _projects.isEmpty || shown.isEmpty
+        ? 1
+        : landscape
+            ? (shown.length + 1) ~/ 2
+            : shown.length;
+    Widget buildRow(int index) {
+      if (_projects.isEmpty) return _buildNoProjects();
+      if (shown.isEmpty) {
+        return Padding(
           padding: const EdgeInsets.only(top: 24),
           child: Text(
             'No $filterLabel yet — create one above.',
@@ -2121,30 +2197,24 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               color: VydraColors.textSecondary,
             ),
           ),
-        ),
-      );
-    } else if (landscape) {
-      for (int i = 0; i < shown.length; i += 2) {
-        listChildren.add(
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(child: _projectCardFor(shown[i])),
-              const SizedBox(width: 12),
-              Expanded(
-                child: i + 1 < shown.length
-                    ? _projectCardFor(shown[i + 1])
-                    : const SizedBox(),
-              ),
-            ],
-          ),
         );
       }
-    } else {
-      for (final Project project in shown) {
-        listChildren.add(_projectCardFor(project));
-      }
+      if (!landscape) return _projectCardFor(shown[index]);
+      final int i = index * 2;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Expanded(child: _projectCardFor(shown[i])),
+          const SizedBox(width: 12),
+          Expanded(
+            child: i + 1 < shown.length
+                ? _projectCardFor(shown[i + 1])
+                : const SizedBox(),
+          ),
+        ],
+      );
     }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -2153,6 +2223,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
             'video' => 'Video Studio',
             'photo' => 'Photo Studio',
             'audio' => 'Audio Studio',
+            'design' => 'Design Space',
             _ => 'Projects',
           },
           subtitle: shown.isEmpty
@@ -2204,9 +2275,11 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
-              : ListView(
+              : ListView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                  children: listChildren,
+                  itemCount: rowCount + 1,
+                  itemBuilder: (BuildContext context, int index) =>
+                      index == 0 ? listHeader : buildRow(index - 1),
                 ),
         ),
       ],
@@ -4171,6 +4244,12 @@ class _EditorScreenState extends State<EditorScreen> {
   /// break an import or a load.
   Future<String> _copyIntoMediaDir(String sourcePath) async {
     try {
+      if (sourcePath.startsWith('blob:') ||
+          sourcePath.startsWith('data:') ||
+          sourcePath.startsWith('http://') ||
+          sourcePath.startsWith('https://')) {
+        return sourcePath;
+      }
       final Directory dir = await _mediaDir();
       if (sourcePath.startsWith('${dir.path}/')) return sourcePath;
       final File source = File(sourcePath);
@@ -4195,6 +4274,93 @@ class _EditorScreenState extends State<EditorScreen> {
       return path.substring(dot).toLowerCase();
     }
     return '';
+  }
+
+  /// Save/share route: native gallery/share sheet on Android,
+  /// a real browser download on web.
+  Future<void> _publishOrDownload(
+    String path, {
+    bool share = false,
+  }) async {
+    if (kIsWeb) {
+      final Uint8List bytes = await File(path).readAsBytes();
+      final String name = path.split('/').last;
+      final String lower = name.toLowerCase();
+      final String mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+              ? 'image/jpeg'
+              : lower.endsWith('.gif')
+                  ? 'image/gif'
+                  : lower.endsWith('.webm')
+                      ? 'video/webm'
+                      : lower.endsWith('.mp4')
+                          ? 'video/mp4'
+                          : lower.endsWith('.wav')
+                              ? 'audio/wav'
+                              : 'application/octet-stream';
+      await downloadWebBytes(bytes, name, mime);
+      return;
+    }
+    if (share) {
+      await MobileVideoPublisher().shareFile(path);
+    } else {
+      await MobileVideoPublisher().publishToGallery(path);
+    }
+  }
+
+  /// Browser import bridge: on web the picker returns real bytes,
+  /// which are stored under the same media-directory path model
+  /// Android uses (persisted by the web File stub). On Android the
+  /// existing gallery/document pickers and copy hardening run
+  /// unchanged. Returns the stored path, or null when cancelled.
+  Future<String?> _pickStoredPath({
+    required String accept,
+    required String kind,
+  }) async {
+    if (kIsWeb) {
+      final List<WebPickedFile> files =
+          await pickWebFiles(accept: accept);
+      if (files.isEmpty) return null;
+      final WebPickedFile file = files.first;
+      final Directory dir = await _mediaDir();
+      String ext = _extensionOf(file.name);
+      if (ext.isEmpty) {
+        ext = switch (file.mimeType) {
+          'image/png' => '.png',
+          'image/jpeg' => '.jpg',
+          'image/webp' => '.webp',
+          'video/webm' => '.webm',
+          'video/quicktime' => '.mov',
+          'audio/mpeg' => '.mp3',
+          'audio/wav' || 'audio/x-wav' => '.wav',
+          'audio/mp4' => '.m4a',
+          'audio/ogg' => '.ogg',
+          _ => kind == 'image'
+              ? '.jpg'
+              : kind == 'audio'
+                  ? '.mp3'
+                  : '.mp4',
+        };
+      }
+      final String target = '${dir.path}/${widget.project.id}_'
+          '${DateTime.now().microsecondsSinceEpoch}$ext';
+      await File(target).writeAsBytes(file.bytes, flush: true);
+      return target;
+    }
+    if (kind == 'audio') {
+      final FilePickerResult? result =
+          await FilePicker.platform.pickFiles(type: FileType.audio);
+      if (result == null || result.files.isEmpty) return null;
+      final String? path = result.files.single.path;
+      if (path == null) return null;
+      return _copyIntoMediaDir(path);
+    }
+    final XFile? picked = kind == 'image'
+        ? await _picker.pickImage(source: ImageSource.gallery)
+        : await _picker.pickVideo(source: ImageSource.gallery);
+    if (picked == null) return null;
+    return _copyIntoMediaDir(picked.path);
   }
 
   /// Self-healing load: any stored media path that still points
@@ -5125,13 +5291,12 @@ class _EditorScreenState extends State<EditorScreen> {
       _importing = true;
     });
     try {
-      final XFile? picked = await _picker.pickVideo(
-        source: ImageSource.gallery,
+      final String? pickedPath = await _pickStoredPath(
+        accept: 'video/*',
+        kind: 'video',
       );
-      if (picked == null) return;
-      // The project stores the app's own copy, never the raw
-      // picker path (see _copyIntoMediaDir).
-      final String storedPath = await _copyIntoMediaDir(picked.path);
+      if (pickedPath == null) return;
+      final String storedPath = pickedPath;
       // A new source invalidates the old clips, trim range, parts
       // and export. (History: this flow writes the project
       // directly, so the pre-import state is pushed explicitly.)
@@ -5273,13 +5438,12 @@ class _EditorScreenState extends State<EditorScreen> {
       _importing = true;
     });
     try {
-      final XFile? picked = await _picker.pickVideo(
-        source: ImageSource.gallery,
+      final String? pickedPath = await _pickStoredPath(
+        accept: 'video/*',
+        kind: 'video',
       );
-      if (picked == null) return;
-      // Copy first, then probe the copy: the project only ever
-      // stores media-directory paths (see _copyIntoMediaDir).
-      final String storedPath = await _copyIntoMediaDir(picked.path);
+      if (pickedPath == null) return;
+      final String storedPath = pickedPath;
       final ({int durationMs, Size size})? probe =
           await _probeFile(storedPath);
       if (probe == null || probe.durationMs <= 0) {
@@ -5404,23 +5568,11 @@ class _EditorScreenState extends State<EditorScreen> {
       _importing = true;
     });
     try {
-      final String? pickedPath;
-      if (audioFile) {
-        final FilePickerResult? result = await FilePicker.platform
-            .pickFiles(type: FileType.audio);
-        pickedPath =
-            result == null || result.files.isEmpty
-                ? null
-                : result.files.single.path;
-      } else {
-        final XFile? picked = await _picker.pickVideo(
-          source: ImageSource.gallery,
-        );
-        pickedPath = picked?.path;
-      }
-      if (pickedPath == null) return;
-      // Copy first, then probe the copy (see _copyIntoMediaDir).
-      final String storedPath = await _copyIntoMediaDir(pickedPath);
+      final String? storedPath = await _pickStoredPath(
+        accept: audioFile ? 'audio/*,video/*' : 'video/*',
+        kind: audioFile ? 'audio' : 'video',
+      );
+      if (storedPath == null) return;
       final ({int durationMs, Size size})? probe =
           await _probeFile(storedPath);
       if (probe == null || probe.durationMs <= 0) {
@@ -5482,16 +5634,13 @@ class _EditorScreenState extends State<EditorScreen> {
       _importing = true;
     });
     try {
-      final XFile? picked = await _picker.pickImage(
-        source: ImageSource.gallery,
+      final String? pickedPath = await _pickStoredPath(
+        accept: 'image/*',
+        kind: 'image',
       );
-      if (picked == null) return;
-      // The project stores the app's own copy (see
-      // _copyIntoMediaDir). (History: direct-write flow — the
-      // pre-import state is pushed explicitly.)
+      if (pickedPath == null) return;
       _pushHistory();
-      widget.project.sourceVideoPath =
-          await _copyIntoMediaDir(picked.path);
+      widget.project.sourceVideoPath = pickedPath;
       widget.project.trimStartMs = null;
       widget.project.trimEndMs = null;
       widget.project.segments = null;
@@ -6742,11 +6891,12 @@ class _EditorScreenState extends State<EditorScreen> {
       _importing = true;
     });
     try {
-      final XFile? picked = await _picker.pickImage(
-        source: ImageSource.gallery,
+      final String? pickedPath = await _pickStoredPath(
+        accept: 'image/*',
+        kind: 'image',
       );
-      if (picked == null) return;
-      final String path = await _copyIntoMediaDir(picked.path);
+      if (pickedPath == null) return;
+      final String path = pickedPath;
       final int editDuration = _editDurationMs;
       final int playhead = _controller == null
           ? 0
@@ -6818,13 +6968,31 @@ class _EditorScreenState extends State<EditorScreen> {
       _importing = true;
     });
     try {
-      final List<String?> frames = await MobileVideoFrames.extractFrames(
-        clip.effectiveSourcePath,
-        <int>[sourceMs],
-        heightPx: 1080,
-      );
-      final String? framePath =
-          frames.isEmpty ? null : frames.first;
+      String? framePath;
+      if (kIsWeb) {
+        final Uint8List? png = await captureWebVideoFrame(
+          bytes: await File(clip.sourcePath).readAsBytes(),
+          atMs: clip.startMs +
+              (intoClipMs * rate)
+                  .round()
+                  .clamp(0, spanMs > 0 ? spanMs - 1 : 0)
+                  .toInt(),
+        );
+        if (png != null) {
+          final Directory dir = await _mediaDir();
+          framePath = '${dir.path}/${widget.project.id}_freeze_'
+              '${DateTime.now().microsecondsSinceEpoch}.png';
+          await File(framePath).writeAsBytes(png, flush: true);
+        }
+      } else {
+        final List<String?> frames =
+            await MobileVideoFrames.extractFrames(
+          clip.effectiveSourcePath,
+          <int>[sourceMs],
+          heightPx: 1080,
+        );
+        framePath = frames.isEmpty ? null : frames.first;
+      }
       if (!mounted) return;
       if (framePath == null) {
         _showSnack(
@@ -7086,7 +7254,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final String encoded = await rootBundle
         .loadString('assets/models/custom_subject_finder.onnx.b64');
     final List<int> bytes =
-        base64Decode(encoded.replaceAll(RegExp(r'\s'), ''));
+        await compute(_decodeModelBase64, encoded);
     if (bytes.length != 1611139) {
       throw StateError(
         'Finder model decode failed: expected 1611139 bytes, '
@@ -7123,7 +7291,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final String encoded = encodedBuf.toString();
     final List<int> bytes =
-        base64Decode(encoded.replaceAll(RegExp(r'\s'), ''));
+        await compute(_decodeModelBase64, encoded);
     if (bytes.length != 3943901) {
       throw StateError(
         'Enhancer model decode failed: expected 3943901 bytes, '
@@ -8601,7 +8769,181 @@ class _EditorScreenState extends State<EditorScreen> {
   /// file and the native composite pass draws the overlays into
   /// the final file — the two passes share the one progress bar
   /// (export 0–70%, composite 70–100%).
+
+  /// Browser video export: realtime canvas + MediaRecorder.
+  /// Basic edits render for real — V1 trim/split/order/speed,
+  /// clip volume/fades/mute, extra audio tracks, and text
+  /// overlays. Native-only picture work is refused with the
+  /// exact list instead of being silently dropped.
+  Future<void> _exportWebVideoBasic() async {
+    if (_exporting) return;
+    if (_clips.isEmpty) {
+      if (mounted) {
+        _showSnack(context, 'Add a clip first — there is nothing to export');
+      }
+      return;
+    }
+    final List<String> unsupported = <String>[
+      if (_clips.any((EditClip c) => c.preChain.isNotEmpty))
+        'reverse / stabilize / cutout / motion effects',
+      if (_clips.any((EditClip c) => c.speedCurve.isNotEmpty))
+        'speed curve',
+      if (_clips.any((EditClip c) => c.transitionAfter != 'none'))
+        'transitions',
+      if (_clips.any((EditClip c) => c.fxKind != 'none')) 'clip FX',
+      if (_clips.any((EditClip c) => c.hasGradeCorrection) ||
+          gradeLayersHaveEffect(_gradeLayers))
+        'colour grade',
+      if (_vTracks.any((List<OverlayClip> t) => t.isNotEmpty))
+        'overlay video tracks',
+      if (_imageOverlays.isNotEmpty) 'image overlays',
+      if (_clips.any(
+        (EditClip c) =>
+            c.audio.envelope.isNotEmpty ||
+            c.audio.beatPump != null ||
+            c.audio.noiseStrength > 0 ||
+            c.audio.eqLowDb != 0 ||
+            c.audio.eqMidDb != 0 ||
+            c.audio.eqHighDb != 0 ||
+            c.audio.compThresholdDb != null ||
+            c.audio.reverbMix > 0 ||
+            c.hasAudioSegMutes,
+      ))
+        'advanced audio processing',
+    ];
+    if (unsupported.isNotEmpty) {
+      setState(() {
+        _exportError =
+            'Browser export cannot render yet: '
+            '${unsupported.join(', ')}. '
+            'Remove those, or export this project in the Android app.';
+      });
+      return;
+    }
+    setState(() {
+      _exporting = true;
+      _exportProgress = null;
+      _exportError = null;
+    });
+    if (mounted) {
+      _showSnack(
+        context,
+        'Browser export is realtime — keep this tab in front.',
+      );
+    }
+    try {
+      final List<WebVideoSegment> segments = <WebVideoSegment>[];
+      for (final EditClip clip in _clips) {
+        segments.add(
+          WebVideoSegment(
+            bytes: await File(clip.sourcePath).readAsBytes(),
+            startMs: clip.startMs,
+            endMs: clip.endMs,
+            speed: clip.speed,
+            muted: clip.muted || widget.project.muted,
+            volume: clip.audio.volume,
+            fadeInMs: clip.audio.fadeInMs,
+            fadeOutMs: clip.audio.fadeOutMs,
+          ),
+        );
+      }
+      final List<WebAudioSegment> audio = <WebAudioSegment>[];
+      for (int t = 0; t < _aTracks.length; t++) {
+        if (_aTrackMutedAt(t)) continue;
+        for (final OverlayClip entry in _aTracks[t]) {
+          audio.add(
+            WebAudioSegment(
+              bytes: await File(entry.sourcePath).readAsBytes(),
+              timelineStartMs: entry.startOffsetMs,
+              sourceStartMs: entry.sourceInMs,
+              durationMs: entry.durationMs,
+              volume: entry.muted ? 0.0 : entry.audio.volume,
+              fadeInMs: entry.audio.fadeInMs,
+              fadeOutMs: entry.audio.fadeOutMs,
+            ),
+          );
+        }
+      }
+      final ({int width, int height})? preset =
+          _presetFrames[widget.project.exportPreset];
+      final Size sourceSize =
+          _sourceSizes[_clips.first.sourcePath] ??
+              _controller?.value.size ??
+              const Size(1280, 720);
+      int width = preset?.width ?? sourceSize.width.round();
+      int height = preset?.height ?? sourceSize.height.round();
+      if (width <= 0 || height <= 0) {
+        width = 1280;
+        height = 720;
+      }
+      final int longEdge = math.max(width, height);
+      if (longEdge > 1280) {
+        final double scale = 1280 / longEdge;
+        width = math.max(2, (width * scale).round());
+        height = math.max(2, (height * scale).round());
+      }
+      final WebExportResult? result = await exportWebVideo(
+        segments: segments,
+        audio: audio,
+        texts: <WebTextOverlay>[
+          for (final TextItem item in _texts)
+            WebTextOverlay(
+              text: item.text,
+              startMs: item.startMs,
+              endMs: item.endMs,
+            ),
+        ],
+        width: width,
+        height: height,
+      );
+      if (result == null) {
+        throw StateError(
+          'This browser produced no video. Try Chrome or Edge.',
+        );
+      }
+      final Directory docs =
+          await getApplicationDocumentsDirectory();
+      final Directory outDir = Directory('${docs.path}/exports');
+      await outDir.create(recursive: true);
+      final String out =
+          '${outDir.path}/${widget.project.id}.${result.extension}';
+      await File(out).writeAsBytes(result.bytes, flush: true);
+      await downloadWebBytes(
+        result.bytes,
+        'vydra-video-${DateTime.now().millisecondsSinceEpoch}'
+            '.${result.extension}',
+        result.mimeType,
+      );
+      if (!mounted) return;
+      setState(() {
+        _exportedPath = out;
+        _exportedSizeBytes = result.bytes.length;
+      });
+      _showSnack(
+        context,
+        'Exported ${result.extension.toUpperCase()} — download started.',
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _exportError = 'Browser export failed: $e';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _exporting = false;
+          _exportProgress = null;
+        });
+      }
+    }
+  }
+
   Future<void> _exportTrimmed({bool asJob = false}) async {
+    if (kIsWeb) {
+      await _exportWebVideoBasic();
+      return;
+    }
     final String? sourcePath = widget.project.sourceVideoPath;
     final VideoPlayerController? controller = _controller;
     if (_exporting) return;
@@ -9639,7 +9981,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final String? path = _exportedPath;
     if (path == null) return;
     try {
-      await MobileVideoPublisher().publishToGallery(path);
+      await _publishOrDownload(path);
       if (mounted) {
         _showSnack(context, 'Saved to your gallery');
       }
@@ -9656,7 +9998,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final String? path = _exportedPath;
     if (path == null) return;
     try {
-      await MobileVideoPublisher().shareFile(path);
+      await _publishOrDownload(path, share: true);
     } catch (e) {
       if (mounted) {
         _showSnack(context, 'Share failed: $e');
@@ -10805,13 +11147,15 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
           const SizedBox(height: 6),
           if (_nxMediaTab == 'stock')
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 10),
-              child: Text(
-                'Stock library coming soon — import from your '
-                'gallery instead.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: _nxMuted),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: TextButton.icon(
+                onPressed: _importing ? null : _onImportTileTap,
+                icon: const Icon(Icons.file_upload_outlined, size: 15),
+                label: const Text(
+                  'No stock catalogue — import your own media',
+                  style: TextStyle(fontSize: 11),
+                ),
               ),
             )
           else
@@ -11084,27 +11428,34 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Widget _buildNxMediaGrid() {
     if (_nxMediaTab == 'stock') {
-      return const Padding(
-        padding: EdgeInsets.all(14),
+      return Padding(
+        padding: const EdgeInsets.all(14),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            Icon(Icons.cloud_off_outlined, size: 26, color: _nxMuted),
-            SizedBox(height: 8),
-            Text(
-              'Stock library coming soon',
+            const Icon(Icons.cloud_off_outlined,
+                size: 26, color: _nxMuted),
+            const SizedBox(height: 8),
+            const Text(
+              'No stock catalogue',
               textAlign: TextAlign.center,
               style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                   color: _nxSilver),
             ),
-            SizedBox(height: 4),
-            Text(
-              'No stock catalogue in this build — import from '
-              'your gallery instead.',
+            const SizedBox(height: 4),
+            const Text(
+              'Vydra does not bundle stock media. Import your '
+              'own clip or photo instead.',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 10.5, color: _nxMuted),
+            ),
+            const SizedBox(height: 10),
+            TextButton.icon(
+              onPressed: _importing ? null : _onImportTileTap,
+              icon: const Icon(Icons.file_upload_outlined, size: 15),
+              label: const Text('Import media'),
             ),
           ],
         ),
@@ -11245,7 +11596,8 @@ class _EditorScreenState extends State<EditorScreen> {
         (frames != null && frames.isNotEmpty) ? frames.first : null;
     return _nxMediaTileShell(
       thumb: frame != null
-          ? fileImage(File(frame), fit: BoxFit.cover, gaplessPlayback: true)
+          ? fileImage(File(frame),
+              fit: BoxFit.cover, gaplessPlayback: true, cacheWidth: 256)
           : const ColoredBox(
               color: Color(0xFF23262D),
               child: Icon(Icons.movie_outlined, color: _nxMuted),
@@ -11293,6 +11645,7 @@ class _EditorScreenState extends State<EditorScreen> {
         File(overlay.sourcePath),
         fit: BoxFit.cover,
         gaplessPlayback: true,
+        cacheWidth: 256,
         errorBuilder: (BuildContext context, Object error,
                 StackTrace? stack) =>
             const ColoredBox(
@@ -13434,8 +13787,9 @@ class _EditorScreenState extends State<EditorScreen> {
                 ...<Widget>[
                   const SizedBox(height: 1),
                   Text(
-                    tab.label,
+                    kTabBarShortLabels[tab.label] ?? tab.label,
                     maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     softWrap: false,
                     style: TextStyle(
@@ -15727,11 +16081,12 @@ class _EditorScreenState extends State<EditorScreen> {
   /// app's own copy, like every other import.
   Future<void> _pickReference() async {
     if (_planBusy) return;
-    final XFile? picked = await _picker.pickVideo(
-      source: ImageSource.gallery,
+    final String? pickedPath = await _pickStoredPath(
+      accept: 'video/*',
+      kind: 'video',
     );
-    if (picked == null) return;
-    final String storedPath = await _copyIntoMediaDir(picked.path);
+    if (pickedPath == null) return;
+    final String storedPath = pickedPath;
     if (!mounted) return;
     setState(() {
       _matchRefPath = storedPath;
@@ -17003,8 +17358,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   child: OutlinedButton.icon(
                     onPressed: () async {
                       try {
-                        await MobileVideoPublisher()
-                            .shareFile(_gifPath!);
+                        await _publishOrDownload(_gifPath!, share: true);
                       } catch (e) {
                         if (mounted) {
                           _showSnack(context, 'Share failed: $e');
@@ -17027,6 +17381,14 @@ class _EditorScreenState extends State<EditorScreen> {
   Future<void> _convertExportToGif() async {
     final String? source = _exportedPath;
     if (source == null || _gifBusy) return;
+    if (kIsWeb) {
+      _showSnack(
+        context,
+        'GIF export is Android-only yet — browser export '
+        'downloads WebM/MP4.',
+      );
+      return;
+    }
     setState(() {
       _gifBusy = true;
     });
@@ -17074,7 +17436,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The Export tab's background-export card, under the main
   /// export card.
   Widget _buildBackgroundExportCard() {
-    if (widget.project.isPhoto ||
+    if (kIsWeb || widget.project.isPhoto ||
         widget.project.sourceVideoPath == null) {
       return const SizedBox.shrink();
     }
@@ -17217,7 +17579,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// same publisher the photo export uses.
   Future<void> _saveThumbnailToGallery(String path) async {
     try {
-      await MobileVideoPublisher().publishToGallery(path);
+      await _publishOrDownload(path);
       if (mounted) {
         _showSnack(context, 'Saved to your gallery');
       }
@@ -17232,7 +17594,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// through the same share route as the other image exports.
   Future<void> _shareThumbnail(String path) async {
     try {
-      await MobileVideoPublisher().shareFile(path);
+      await _publishOrDownload(path, share: true);
     } catch (e) {
       if (mounted) {
         _showSnack(context, 'Share failed: $e');
@@ -23270,7 +23632,15 @@ class _EditorScreenState extends State<EditorScreen> {
           '${tmp.path}/vydra_captions_'
           '${DateTime.now().millisecondsSinceEpoch}.srt';
       await File(path).writeAsString(srt);
-      await MobileVideoPublisher().shareFile(path);
+      if (kIsWeb) {
+        await downloadWebBytes(
+          Uint8List.fromList(utf8.encode(srt)),
+          'vydra-captions.srt',
+          'text/plain',
+        );
+      } else {
+        await _publishOrDownload(path, share: true);
+      }
     } catch (e) {
       if (mounted) {
         _showSnack(context, 'Caption export failed: $e');
@@ -23285,14 +23655,30 @@ class _EditorScreenState extends State<EditorScreen> {
   /// picker greys out .srt under a custom filter on many
   /// devices; the extension is checked here instead.
   Future<void> _importCaptions() async {
-    final FilePickerResult? result =
-        await FilePicker.platform.pickFiles(type: FileType.any);
-    if (result == null || result.files.isEmpty || !mounted) return;
-    final String? path = result.files.single.path;
-    final String name = result.files.single.name.toLowerCase();
-    if (path == null ||
+    String? content;
+    String name = '';
+    if (kIsWeb) {
+      final List<WebPickedFile> files = await pickWebFiles(
+        accept: '.srt,.vtt,text/plain',
+      );
+      if (files.isEmpty || !mounted) return;
+      name = files.first.name.toLowerCase();
+      content = utf8.decode(files.first.bytes, allowMalformed: true);
+    } else {
+      final FilePickerResult? result =
+          await FilePicker.platform.pickFiles(type: FileType.any);
+      if (result == null || result.files.isEmpty || !mounted) return;
+      final String? path = result.files.single.path;
+      name = result.files.single.name.toLowerCase();
+      if (path != null) {
+        content = await File(path).readAsString();
+      }
+    }
+    if (content == null ||
         !(name.endsWith('.srt') || name.endsWith('.vtt'))) {
-      _showSnack(context, 'Pick an .srt or .vtt subtitle file');
+      if (mounted) {
+        _showSnack(context, 'Pick an .srt or .vtt subtitle file');
+      }
       return;
     }
     final int editDuration = _editDurationMs;
@@ -23301,7 +23687,6 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     try {
-      final String content = await File(path).readAsString();
       final ({List<CaptionCue> cues, int skipped}) parsed =
           parseSubtitles(content);
       if (parsed.cues.isEmpty) {
@@ -31999,6 +32384,8 @@ class _EditorScreenState extends State<EditorScreen> {
       File(effectivePath),
       fit: BoxFit.cover,
       gaplessPlayback: true,
+      // PERF: frames extract at 96px tall; cap decode there.
+      cacheHeight: 96,
     );
     if (!metallic) return image;
     return ColorFiltered(
@@ -32304,6 +32691,32 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Editor's density) and caches them; failures cache an
   /// empty list so the span keeps its fallback styling without
   /// retrying on every build.
+
+  Future<List<double>> _peaksForPath(
+    String path,
+    int startMs,
+    int endMs,
+  ) async {
+    if (kIsWeb) {
+      final List<double>? peaks = await webAudioPeaks(
+        bytes: await File(path).readAsBytes(),
+        buckets: 240,
+        startMs: startMs,
+        endMs: endMs,
+      );
+      if (peaks == null) {
+        throw StateError('browser could not decode audio peaks');
+      }
+      return peaks;
+    }
+    return computePeaksNative(
+      sourcePath: path,
+      startMs: startMs,
+      endMs: endMs,
+      buckets: 240,
+    );
+  }
+
   void _ensureA1Peaks(EditClip clip) {
     final String key = _a1PeaksKey(clip);
     if (_a1Peaks.containsKey(key) || _a1PeaksInFlight.contains(key)) {
@@ -32312,12 +32725,8 @@ class _EditorScreenState extends State<EditorScreen> {
     _a1PeaksInFlight.add(key);
     final ({String path, int startMs, int endMs, bool reversed}) span =
         _a1PeaksSpan(clip);
-    computePeaksNative(
-      sourcePath: span.path,
-      startMs: span.startMs,
-      endMs: span.endMs,
-      buckets: 240,
-    ).then((List<double> peaks) {
+    _peaksForPath(span.path, span.startMs, span.endMs)
+        .then((List<double> peaks) {
       _a1PeaksInFlight.remove(key);
       if (!mounted) return;
       setState(() {
@@ -32358,12 +32767,8 @@ class _EditorScreenState extends State<EditorScreen> {
     final String path = entry.audioRenderPath ?? entry.sourcePath;
     final int startMs =
         entry.audioRenderPath != null ? 0 : entry.sourceInMs;
-    computePeaksNative(
-      sourcePath: path,
-      startMs: startMs,
-      endMs: startMs + entry.durationMs,
-      buckets: 240,
-    ).then((List<double> peaks) {
+    _peaksForPath(path, startMs, startMs + entry.durationMs)
+        .then((List<double> peaks) {
       _entryPeaksInFlight.remove(key);
       if (!mounted) return;
       setState(() {
@@ -33742,12 +34147,6 @@ class _EditorScreenState extends State<EditorScreen> {
       _photoPreviewBusy = true;
     });
     try {
-      final List<PhotoCompositeLayer> spec = await _photoSpecLayers(
-        doc,
-        w,
-        h,
-        matteLayerId: matteLayer?.id,
-      );
       final Directory tmp = await getTemporaryDirectory();
       // A UNIQUE path per render is load-bearing: the stage's
       // Image.file is served by Flutter's path-keyed image
@@ -33759,14 +34158,27 @@ class _EditorScreenState extends State<EditorScreen> {
       // is evicted and deleted below.
       final String out = '${tmp.path}/vydra_photo_preview_'
           '${widget.project.id}_$seq.png';
-      await compositePhotoNative(
-        canvasWidth: w,
-        canvasHeight: h,
-        backgroundArgb: doc.backgroundArgb,
-        layers: spec,
-        outputPath: out,
-        format: 'png',
-      );
+      if (kIsWeb) {
+        final Uint8List png =
+            await _renderPhotoCompositePngWeb(doc, w, h);
+        await File(out).writeAsBytes(png, flush: true);
+      } else {
+        final List<PhotoCompositeLayer> spec =
+            await _photoSpecLayers(
+          doc,
+          w,
+          h,
+          matteLayerId: matteLayer?.id,
+        );
+        await compositePhotoNative(
+          canvasWidth: w,
+          canvasHeight: h,
+          backgroundArgb: doc.backgroundArgb,
+          layers: spec,
+          outputPath: out,
+          format: 'png',
+        );
+      }
       if (!mounted || seq != _photoRenderSeq) {
         // A newer render superseded this one while it worked;
         // its file is already orphaned — remove it.
@@ -37152,11 +37564,12 @@ class _EditorScreenState extends State<EditorScreen> {
       _importing = true;
     });
     try {
-      final XFile? picked = await _picker.pickImage(
-        source: ImageSource.gallery,
+      final String? pickedPath = await _pickStoredPath(
+        accept: 'image/*',
+        kind: 'image',
       );
-      if (picked == null) return;
-      final String path = await _copyIntoMediaDir(picked.path);
+      if (pickedPath == null) return;
+      final String path = pickedPath;
       final Size? size = await _probeImageSize(path);
       if (size != null) _photoImageSizes[path] = size;
       final PhotoDoc? doc = _photoDoc;
@@ -40044,11 +40457,12 @@ class _EditorScreenState extends State<EditorScreen> {
   /// system): swap an image layer's photo, keeping its
   /// transform, blend and mask.
   Future<void> _replacePhotoLayerImage(PhotoLayer layer) async {
-    final XFile? picked = await _picker.pickImage(
-      source: ImageSource.gallery,
+    final String? pickedPath = await _pickStoredPath(
+      accept: 'image/*',
+      kind: 'image',
     );
-    if (picked == null) return;
-    final String path = await _copyIntoMediaDir(picked.path);
+    if (pickedPath == null) return;
+    final String path = pickedPath;
     final Size? size = await _probeImageSize(path);
     if (size != null) _photoImageSizes[path] = size;
     setState(() {
@@ -42262,8 +42676,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 child: GlassButton.icon(
                   onPressed: () async {
                     try {
-                      await MobileVideoPublisher()
-                          .publishToGallery(_photoExportedPath!);
+                      await _publishOrDownload(_photoExportedPath!);
                       if (mounted) {
                         _showSnack(context, 'Saved to your gallery');
                       }
@@ -42282,8 +42695,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 child: GlassButton.icon(
                   onPressed: () async {
                     try {
-                      await MobileVideoPublisher()
-                          .shareFile(_photoExportedPath!);
+                      await _publishOrDownload(_photoExportedPath!, share: true);
                     } catch (e) {
                       if (mounted) {
                         _showSnack(context, 'Share failed: $e');
@@ -42299,6 +42711,323 @@ class _EditorScreenState extends State<EditorScreen> {
         ],
       ],
     );
+  }
+
+  ui.BlendMode _webBlendMode(String mode) {
+    return switch (mode) {
+      'multiply' => ui.BlendMode.multiply,
+      'screen' => ui.BlendMode.screen,
+      'overlay' => ui.BlendMode.overlay,
+      'soft-light' => ui.BlendMode.softLight,
+      'hard-light' => ui.BlendMode.hardLight,
+      'darken' => ui.BlendMode.darken,
+      'lighten' => ui.BlendMode.lighten,
+      'difference' => ui.BlendMode.difference,
+      'addition' => ui.BlendMode.plus,
+      _ => ui.BlendMode.srcOver,
+    };
+  }
+
+  List<double> _webGradeMatrix(GradeSettings grade) {
+    final double contrast = 1.0 + grade.contrast / 100.0;
+    final double exposure = grade.exposure * 0.55;
+    final double fade = grade.fade.clamp(0, 100) * 0.35;
+    final double temp = grade.temperature * 0.35;
+    final double tint = grade.tint * 0.25;
+    final double sat = 1.0 +
+        (grade.saturation + grade.vibrance * 0.6) / 100.0;
+    const double lr = 0.2126;
+    const double lg = 0.7152;
+    const double lb = 0.0722;
+    final double intercept =
+        127.5 * (1.0 - contrast) + exposure + fade;
+    return <double>[
+      contrast * (lr * (1 - sat) + sat),
+      contrast * (lg * (1 - sat)),
+      contrast * (lb * (1 - sat)),
+      0,
+      intercept + temp,
+      contrast * (lr * (1 - sat)),
+      contrast * (lg * (1 - sat) + sat),
+      contrast * (lb * (1 - sat)),
+      0,
+      intercept - tint,
+      contrast * (lr * (1 - sat)),
+      contrast * (lg * (1 - sat)),
+      contrast * (lb * (1 - sat) + sat),
+      0,
+      intercept - temp,
+      0,
+      0,
+      0,
+      1,
+      0,
+    ];
+  }
+
+  /// Browser photo compositor: the same layer stack the native
+  /// Android compositor renders, drawn with Flutter Canvas so
+  /// preview and export are real in the browser. Basic grade,
+  /// layers, masks, text/shape rasters, solids, blend modes,
+  /// crop/rotate/straighten are rendered here. Native-only
+  /// brain adjustments (Enhancer, Skin Retouch, Background
+  /// Eraser, Liquify, Warp, Recolour, Qualifier, Perspective
+  /// Stretch) are not silently faked: they are skipped in this
+  /// basic browser render and the export card labels that.
+  Future<Uint8List> _renderPhotoCompositePngWeb(
+    PhotoDoc doc,
+    int w,
+    int h, {
+    bool applyCrop = false,
+  }) async {
+    ui.Image? current;
+
+    Future<ui.Image> finish(ui.PictureRecorder recorder) async {
+      final ui.Picture picture = recorder.endRecording();
+      final ui.Image image = await picture.toImage(w, h);
+      picture.dispose();
+      return image;
+    }
+
+    // Background / transparent canvas.
+    {
+      final ui.PictureRecorder recorder = ui.PictureRecorder();
+      final ui.Canvas canvas = ui.Canvas(recorder);
+      if (doc.backgroundArgb != null) {
+        canvas.drawRect(
+          Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+          ui.Paint()..color = Color(doc.backgroundArgb!),
+        );
+      }
+      current = await finish(recorder);
+    }
+
+    for (final PhotoLayer layer in doc.layers) {
+      if (!layer.visible) continue;
+      final ui.PictureRecorder recorder = ui.PictureRecorder();
+      final ui.Canvas canvas = ui.Canvas(recorder);
+      final ui.Image below = current!;
+      canvas.drawImage(below, Offset.zero, ui.Paint());
+
+      final bool hasMask = layer.hasMask;
+      if (hasMask) {
+        canvas.saveLayer(
+          Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+          ui.Paint(),
+        );
+      }
+
+      switch (layer.type) {
+        case 'image':
+          final String? path = layer.sourcePath;
+          if (path != null) {
+            final ui.Image? image = await _decodePngFile(path);
+            if (image != null) {
+              final double drawW = w * layer.sizeA;
+              final double drawH = drawW * image.height / image.width;
+              canvas.save();
+              canvas.translate(layer.cx * w, layer.cy * h);
+              canvas.rotate(layer.rotationDeg * math.pi / 180.0);
+              canvas.scale(layer.flipH ? -1.0 : 1.0,
+                  layer.flipV ? -1.0 : 1.0);
+              canvas.drawImageRect(
+                image,
+                Rect.fromLTWH(
+                  0,
+                  0,
+                  image.width.toDouble(),
+                  image.height.toDouble(),
+                ),
+                Rect.fromCenter(
+                  center: Offset.zero,
+                  width: drawW,
+                  height: drawH,
+                ),
+                ui.Paint()
+                  ..blendMode = _webBlendMode(layer.blendMode)
+                  ..color = Color.fromRGBO(
+                    255,
+                    255,
+                    255,
+                    layer.opacity.clamp(0.0, 1.0).toDouble(),
+                  )
+                  ..filterQuality = ui.FilterQuality.high,
+              );
+              canvas.restore();
+              image.dispose();
+            }
+          }
+        case 'solid':
+          canvas.drawRect(
+            Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+            ui.Paint()
+              ..blendMode = _webBlendMode(layer.blendMode)
+              ..color = Color(layer.colorArgb ?? 0xFF000000)
+                  .withValues(
+                    alpha: layer.opacity.clamp(0.0, 1.0).toDouble(),
+                  ),
+          );
+        case 'text':
+        case 'shape':
+        case 'path':
+          final String? png = await _rasterizeLayerPng(layer, w, h);
+          if (png != null) {
+            final ui.Image? image = await _decodePngFile(png);
+            if (image != null) {
+              canvas.drawImageRect(
+                image,
+                Rect.fromLTWH(
+                  0,
+                  0,
+                  image.width.toDouble(),
+                  image.height.toDouble(),
+                ),
+                Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+                ui.Paint()
+                  ..blendMode = _webBlendMode(layer.blendMode)
+                  ..color = Color.fromRGBO(
+                    255,
+                    255,
+                    255,
+                    layer.opacity.clamp(0.0, 1.0).toDouble(),
+                  ),
+              );
+              image.dispose();
+            }
+          }
+        case 'adjustment':
+          final GradeSettings grade =
+              layer.grade ?? const GradeSettings();
+          if (!grade.isNeutral) {
+            // Re-draw the stack below through the grade matrix.
+            // The ungraded copy drawn above is covered by the
+            // graded copy at the layer opacity.
+            canvas.drawImage(
+              below,
+              Offset.zero,
+              ui.Paint()
+                ..colorFilter = ui.ColorFilter.matrix(
+                  _webGradeMatrix(grade),
+                )
+                ..color = Color.fromRGBO(
+                  255,
+                  255,
+                  255,
+                  layer.opacity.clamp(0.0, 1.0).toDouble(),
+                ),
+            );
+            if (grade.vignette > 0) {
+              final Rect rect =
+                  Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble());
+              canvas.drawRect(
+                rect,
+                ui.Paint()
+                  ..shader = ui.Gradient.radial(
+                    Offset(w / 2, h / 2),
+                    math.max(w, h) * 0.72,
+                    <Color>[
+                      const Color(0x00000000),
+                      Color.fromRGBO(
+                        0,
+                        0,
+                        0,
+                        (grade.vignette / 100.0 * 0.55)
+                            .clamp(0.0, 1.0)
+                            .toDouble(),
+                      ),
+                    ],
+                    <double>[0.55, 1.0],
+                  ),
+              );
+            }
+          }
+        default:
+          break;
+      }
+
+      if (hasMask) {
+        final String? maskPath = await _rasterizeMaskPng(layer, w, h);
+        if (maskPath != null) {
+          final ui.Image? mask = await _decodePngFile(maskPath);
+          if (mask != null) {
+            canvas.drawImageRect(
+              mask,
+              Rect.fromLTWH(
+                0,
+                0,
+                mask.width.toDouble(),
+                mask.height.toDouble(),
+              ),
+              Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+              ui.Paint()
+                ..blendMode = layer.maskInverted
+                    ? ui.BlendMode.dstOut
+                    : ui.BlendMode.dstIn,
+            );
+            mask.dispose();
+          }
+        }
+        canvas.restore();
+      }
+
+      final ui.Image next = await finish(recorder);
+      below.dispose();
+      current = next;
+    }
+
+    ui.Image result = current!;
+    if (applyCrop &&
+        (doc.cropRect != null ||
+            doc.rotateDeg != 0 ||
+            doc.straightenDeg != 0)) {
+      final List<double> crop = doc.cropRect ??
+          const <double>[0.0, 0.0, 1.0, 1.0];
+      final double left = (crop[0].clamp(0.0, 1.0)) * w;
+      final double top = (crop[1].clamp(0.0, 1.0)) * h;
+      final double right = (crop[2].clamp(0.0, 1.0)) * w;
+      final double bottom = (crop[3].clamp(0.0, 1.0)) * h;
+      final int cropW = math.max(2, (right - left).round());
+      final int cropH = math.max(2, (bottom - top).round());
+      final bool sideways =
+          doc.rotateDeg % 180 != 0;
+      final int outW = sideways ? cropH : cropW;
+      final int outH = sideways ? cropW : cropH;
+      final ui.PictureRecorder recorder = ui.PictureRecorder();
+      final ui.Canvas canvas = ui.Canvas(recorder);
+      if (doc.backgroundArgb != null) {
+        canvas.drawRect(
+          Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+          ui.Paint()..color = Color(doc.backgroundArgb!),
+        );
+      }
+      canvas.translate(outW / 2, outH / 2);
+      canvas.rotate(
+        (doc.rotateDeg + doc.straightenDeg) * math.pi / 180.0,
+      );
+      canvas.drawImageRect(
+        result,
+        Rect.fromLTRB(left, top, right, bottom),
+        Rect.fromCenter(
+          center: Offset.zero,
+          width: cropW.toDouble(),
+          height: cropH.toDouble(),
+        ),
+        ui.Paint()..filterQuality = ui.FilterQuality.high,
+      );
+      final ui.Picture picture = recorder.endRecording();
+      final ui.Image transformed = await picture.toImage(outW, outH);
+      picture.dispose();
+      result.dispose();
+      result = transformed;
+    }
+
+    final ByteData? png =
+        await result.toByteData(format: ui.ImageByteFormat.png);
+    result.dispose();
+    if (png == null) {
+      throw StateError('Browser photo render produced no image.');
+    }
+    return png.buffer.asUint8List();
   }
 
   Future<void> _exportPhotoComposite() async {
@@ -42322,25 +43051,53 @@ class _EditorScreenState extends State<EditorScreen> {
       if (cap > 0 && longEdge > cap) scale = cap / longEdge;
       final int outW = math.max(2, (doc.canvasWidth * scale).round());
       final int outH = math.max(2, (doc.canvasHeight * scale).round());
-      final List<PhotoCompositeLayer> spec =
-          await _photoSpecLayers(doc, outW, outH);
       final Directory docs = await getApplicationDocumentsDirectory();
       final Directory exportsDir = Directory('${docs.path}/exports');
       await exportsDir.create(recursive: true);
       final String out = '${exportsDir.path}/${widget.project.id}_'
           '${DateTime.now().millisecondsSinceEpoch}.${_photoExportFormat}';
-      await compositePhotoNative(
-        canvasWidth: outW,
-        canvasHeight: outH,
-        backgroundArgb: doc.backgroundArgb,
-        layers: spec,
-        outputPath: out,
-        format: _photoExportFormat,
-        quality: _photoExportQuality,
-        crop: doc.cropRect,
-        straightenDeg: doc.straightenDeg,
-        rotateDeg: doc.rotateDeg,
-      );
+      if (kIsWeb) {
+        final Uint8List png = await _renderPhotoCompositePngWeb(
+          doc,
+          outW,
+          outH,
+          applyCrop: true,
+        );
+        final Uint8List? encoded = await encodeWebImage(
+          png,
+          _photoExportFormat,
+          _photoExportQuality,
+        );
+        if (encoded == null) {
+          throw StateError(
+            'This browser could not encode the photo export.',
+          );
+        }
+        await File(out).writeAsBytes(encoded, flush: true);
+        await downloadWebBytes(
+          encoded,
+          'vydra-photo-${DateTime.now().millisecondsSinceEpoch}'
+              '.${_photoExportFormat}',
+          _photoExportFormat == 'png'
+              ? 'image/png'
+              : 'image/jpeg',
+        );
+      } else {
+        final List<PhotoCompositeLayer> spec =
+            await _photoSpecLayers(doc, outW, outH);
+        await compositePhotoNative(
+          canvasWidth: outW,
+          canvasHeight: outH,
+          backgroundArgb: doc.backgroundArgb,
+          layers: spec,
+          outputPath: out,
+          format: _photoExportFormat,
+          quality: _photoExportQuality,
+          crop: doc.cropRect,
+          straightenDeg: doc.straightenDeg,
+          rotateDeg: doc.rotateDeg,
+        );
+      }
       if (!mounted) return;
       setState(() {
         _photoExportedPath = out;
@@ -42682,11 +43439,12 @@ class _EditorScreenState extends State<EditorScreen> {
       _importing = true;
     });
     try {
-      final XFile? picked = await _picker.pickImage(
-        source: ImageSource.gallery,
+      final String? pickedPath = await _pickStoredPath(
+        accept: 'image/*',
+        kind: 'image',
       );
-      if (picked == null) return;
-      final String path = await _copyIntoMediaDir(picked.path);
+      if (pickedPath == null) return;
+      final String path = pickedPath;
       final Size? size = await _probeImageSize(path);
       if (size != null) _photoImageSizes[path] = size;
       final PhotoDoc? doc = _photoDoc;
@@ -46922,7 +47680,7 @@ class _ParticlesPainter extends CustomPainter {
 /// through the mobile_video_pro engine, shows live progress, then the
 /// saved file with a play-export preview toggle. Plugin errors land
 /// here as readable text, never a crash. Photo projects get a graceful
-/// "comes later" note instead of the video export action.
+/// photo-export direction instead of the video action.
 class _ExportCard extends StatelessWidget {
   const _ExportCard({
     required this.photoProject,
@@ -46945,8 +47703,8 @@ class _ExportCard extends StatelessWidget {
     this.audioNote,
   });
 
-  /// True for photo projects: the card explains that photo export
-  /// comes later and hides the video export action.
+  /// True for photo projects: the card directs to the photo
+  /// export panel and hides the video export action.
   final bool photoProject;
   final bool hasVideo;
   final String rangeLabel;
@@ -47030,8 +47788,8 @@ class _ExportCard extends StatelessWidget {
           const SizedBox(height: 8),
           Text(
             photoProject
-                ? 'Photo export comes later — this card exports '
-                    'video projects.'
+                ? 'Photo export is in Photo Editor → Export. '
+                    'Import a photo first if the canvas is empty.'
                 : hasVideo
                     ? rangeLabel
                     : 'Import a video first (Edit tab).',

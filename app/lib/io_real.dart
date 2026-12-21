@@ -16,7 +16,24 @@ Widget fileImage(
   BoxFit? fit,
   bool gaplessPlayback = false,
   ImageErrorWidgetBuilder? errorBuilder,
+  int? cacheWidth,
+  int? cacheHeight,
 }) {
+  // PERF (2026-12-18): decode at display size, not source
+  // size. Without cacheWidth a 124x70 project thumbnail of a
+  // 12 MP photo decoded the full 4000x3000 bitmap (~48 MB
+  // RGBA) to show 124x70 logical px; capped at 2x display
+  // size it decodes ~248x140 (~0.14 MB). Callers with no
+  // explicit size (previews) keep full decode; explicit
+  // cacheWidth/cacheHeight always win.
+  final int? decodeW = cacheWidth ??
+      (width != null && width.isFinite && width > 0
+          ? (width * 2).round()
+          : null);
+  final int? decodeH = cacheHeight ??
+      (height != null && height.isFinite && height > 0
+          ? (height * 2).round()
+          : null);
   return Image.file(
     file,
     width: width,
@@ -24,6 +41,8 @@ Widget fileImage(
     fit: fit,
     gaplessPlayback: gaplessPlayback,
     errorBuilder: errorBuilder,
+    cacheWidth: decodeW,
+    cacheHeight: decodeH,
   );
 }
 

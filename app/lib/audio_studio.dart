@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'io_shim.dart';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_video_pro/mobile_video_pro.dart';
@@ -13,6 +15,7 @@ import 'package:video_player/video_player.dart';
 import 'audio_model.dart';
 import 'project.dart';
 import 'theme.dart';
+import 'web_media.dart';
 
 /// Phase 7: the Audio Editor — a third studio beside Video
 /// and Photo. Stacked audio tracks over one shared playhead;
@@ -167,6 +170,12 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
 
   Future<String> _copyIntoMediaDir(String path) async {
     try {
+      if (path.startsWith('blob:') ||
+          path.startsWith('data:') ||
+          path.startsWith('http://') ||
+          path.startsWith('https://')) {
+        return path;
+      }
       final Directory dir = await _mediaDir();
       if (path.startsWith(dir.path)) return path;
       final File source = File(path);
@@ -296,12 +305,76 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     }
   }
 
+
+  Future<String> _storeWebPicked(WebPickedFile file) async {
+    final Directory dir = await _mediaDir();
+    String ext = '';
+    final int dot = file.name.lastIndexOf('.');
+    if (dot >= 0 && file.name.length - dot <= 6) {
+      ext = file.name.substring(dot).toLowerCase();
+    }
+    if (ext.isEmpty) {
+      ext = switch (file.mimeType) {
+        'audio/wav' || 'audio/x-wav' => '.wav',
+        'audio/mp4' => '.m4a',
+        'audio/ogg' => '.ogg',
+        'video/webm' => '.webm',
+        'video/quicktime' => '.mov',
+        _ => file.mimeType.startsWith('video/') ? '.mp4' : '.mp3',
+      };
+    }
+    final String target = '${dir.path}/${widget.project.id}_'
+        '${DateTime.now().microsecondsSinceEpoch}$ext';
+    await File(target).writeAsBytes(file.bytes, flush: true);
+    return target;
+  }
+
+  Future<List<WebAudioSegment>> _webMixSegments() async {
+    final List<WebAudioSegment> segments = <WebAudioSegment>[];
+    for (final AudioTrackItem track in _doc.audibleTracks) {
+      for (final AudioClipItem clip in track.clips) {
+        if (!clip.fx.isNeutral && clip.fxRenderPath == null) {
+          throw StateError(
+            'Audio effects are Android-only in the browser '
+            'version yet. Clear the effect on "${clip.name}" '
+            'or export in the Android app.',
+          );
+        }
+        segments.add(
+          WebAudioSegment(
+            bytes: await File(clip.effectivePath).readAsBytes(),
+            timelineStartMs: clip.startMs,
+            sourceStartMs: clip.effectiveStartMs,
+            durationMs:
+                clip.effectiveEndMs - clip.effectiveStartMs,
+            volume: track.volume * clip.volume,
+            pan: track.pan,
+            fadeInMs: clip.fadeInMs,
+            fadeOutMs: clip.fadeOutMs,
+          ),
+        );
+      }
+    }
+    return segments;
+  }
+
   Future<void> _importAudio() async {
     if (_importing) return;
     setState(() {
       _importing = true;
     });
     try {
+      if (kIsWeb) {
+        final List<WebPickedFile> files = await pickWebFiles(
+          accept: 'audio/*',
+          multiple: true,
+        );
+        for (final WebPickedFile file in files) {
+          final String path = await _storeWebPicked(file);
+          await _addClipFromFile(path, file.name);
+        }
+        return;
+      }
       final FilePickerResult? result = await FilePicker.platform
           .pickFiles(type: FileType.audio, allowMultiple: true);
       if (result == null) return;
@@ -328,6 +401,18 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
       _importing = true;
     });
     try {
+      if (kIsWeb) {
+        final List<WebPickedFile> files =
+            await pickWebFiles(accept: 'video/*');
+        if (files.isEmpty) return;
+        final WebPickedFile file = files.first;
+        final String path = await _storeWebPicked(file);
+        final String name = file.name.contains('.')
+            ? '${file.name.substring(0, file.name.lastIndexOf('.'))} (audio)'
+            : '${file.name} (audio)';
+        await _addClipFromFile(path, name);
+        return;
+      }
       final XFile? picked = await _picker.pickVideo(
         source: ImageSource.gallery,
       );
@@ -434,6 +519,30 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
       return;
     }
     _peaksInFlight.add(key);
+    if (kIsWeb) {
+      () async {
+        try {
+          final Uint8List bytes =
+              await File(clip.effectivePath).readAsBytes();
+          final List<double>? peaks = await webAudioPeaks(
+            bytes: bytes,
+            buckets: 240,
+            startMs: clip.effectiveStartMs,
+            endMs: clip.effectiveEndMs,
+          );
+          if (peaks != null && mounted) {
+            setState(() {
+              _peaks[key] = peaks;
+            });
+          }
+        } catch (_) {
+          // Waveform stays blank; playback/export still work.
+        } finally {
+          _peaksInFlight.remove(key);
+        }
+      }();
+      return;
+    }
     computePeaksNative(
       sourcePath: clip.effectivePath,
       startMs: clip.effectiveStartMs,
@@ -499,6 +608,24 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     });
     try {
       final Directory tmp = await getTemporaryDirectory();
+      if (kIsWeb) {
+        final Uint8List? wav = await renderWebAudioMixWav(
+          clips: await _webMixSegments(),
+          totalMs: totalMs,
+        );
+        if (wav == null) {
+          throw StateError(
+            'This browser could not decode the audio clips.',
+          );
+        }
+        final String out = '${tmp.path}/vydra_audiomix_'
+            '${widget.project.id}.wav';
+        await File(out).writeAsBytes(wav, flush: true);
+        if (!mounted || seq != _mixSeq) return;
+        _mixKey = key;
+        await _loadMixController(out);
+        return;
+      }
       final String out = '${tmp.path}/vydra_audiomix_'
           '${widget.project.id}.m4a';
       await mixAudioNative(
@@ -1345,8 +1472,10 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           Row(
             children: <Widget>[
               formatChip('wav', 'WAV'),
-              const SizedBox(width: 6),
-              formatChip('m4a', 'M4A'),
+              if (!kIsWeb) ...<Widget>[
+                const SizedBox(width: 6),
+                formatChip('m4a', 'M4A'),
+              ],
               const SizedBox(width: 8),
               Expanded(
                 child: _StudioButton(
@@ -1399,8 +1528,13 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           ],
           const SizedBox(height: 4),
           const Text(
-            'WAV is uncompressed PCM; M4A is AAC — both 48 kHz '
-            'stereo. No MP3: there is no MP3 encoder in the app.',
+            kIsWeb
+                ? 'Browser export is WAV (48 kHz stereo) and '
+                    'downloads to this device. M4A needs the '
+                    'Android app.'
+                : 'WAV is uncompressed PCM; M4A is AAC — both '
+                    '48 kHz stereo. No MP3: there is no MP3 '
+                    'encoder in the app.',
             style: TextStyle(
               fontSize: 10,
               color: VydraColors.textTertiary,
@@ -1429,6 +1563,32 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
       _exportError = null;
     });
     try {
+      if (kIsWeb) {
+        final Uint8List? wav = await renderWebAudioMixWav(
+          clips: await _webMixSegments(),
+          totalMs: totalMs,
+        );
+        if (wav == null) {
+          throw StateError(
+            'This browser could not decode the audio clips.',
+          );
+        }
+        final String stamp =
+            DateTime.now().microsecondsSinceEpoch.toString();
+        final String out = '$mediaDir/mixdown_$stamp.wav';
+        await File(out).writeAsBytes(wav, flush: true);
+        await downloadWebBytes(
+          wav,
+          'vydra-mixdown-$stamp.wav',
+          'audio/wav',
+        );
+        if (!mounted) return;
+        setState(() {
+          _exportedPath = out;
+        });
+        _showNote('Mixdown exported (WAV) — download started.');
+        return;
+      }
       final List<Future<void>> pending = <Future<void>>[];
       for (final AudioTrackItem t in _doc.audibleTracks) {
         for (final AudioClipItem c in t.clips) {
@@ -1487,6 +1647,15 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     final String? path = _exportedPath;
     if (path == null) return;
     try {
+      if (kIsWeb) {
+        await downloadWebBytes(
+          await File(path).readAsBytes(),
+          path.split('/').last,
+          'audio/wav',
+        );
+        _showNote('Download started');
+        return;
+      }
       await MobileVideoPublisher().publishToGallery(path);
       _showNote('Saved to your music library');
     } catch (e) {
@@ -1498,6 +1667,15 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     final String? path = _exportedPath;
     if (path == null) return;
     try {
+      if (kIsWeb) {
+        await downloadWebBytes(
+          await File(path).readAsBytes(),
+          path.split('/').last,
+          'audio/wav',
+        );
+        _showNote('Download started');
+        return;
+      }
       await MobileVideoPublisher().shareFile(path);
     } catch (e) {
       _showNote('Share failed: $e');
@@ -1920,6 +2098,15 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   /// playing its raw source and the error is shown.
   Future<void> _renderFx(AudioTrackItem track, AudioClipItem clip) async {
     if (clip.fx.isNeutral || clip.fxRenderPath != null) return;
+    if (kIsWeb) {
+      if (mounted) {
+        setState(() {
+          _fxError = 'Audio effects are Android-only in the '
+              'browser version yet — this clip plays unprocessed.';
+        });
+      }
+      return;
+    }
     if (_fxBusyClips.contains(clip.id)) return;
     final String? mediaDir = _mediaDirPath;
     if (mediaDir == null) return;

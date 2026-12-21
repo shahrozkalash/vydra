@@ -4184,6 +4184,7 @@ class Project {
     this.timelineZoom,
     this.photoDoc,
     this.audioDoc,
+    this.designDoc,
     this.trimStartMs,
     this.trimEndMs,
     this.segments,
@@ -4271,6 +4272,11 @@ class Project {
           ? AudioDoc.fromJson(Map<String, Object?>.from(
               (json['audioDoc'] as Map).map(
                   (k, v) => MapEntry(k.toString(), v))))
+          : null,
+      designDoc: json['designDoc'] is Map
+          ? Map<String, dynamic>.from(
+              (json['designDoc'] as Map).map(
+                  (k, v) => MapEntry(k.toString(), v)))
           : null,
       trimStartMs: (json['trimStartMs'] as num?)?.toInt(),
       trimEndMs: (json['trimEndMs'] as num?)?.toInt(),
@@ -4436,6 +4442,7 @@ class Project {
 
   bool get isPhoto => kind == 'photo';
   bool get isAudio => kind == 'audio';
+  bool get isDesign => kind == 'design';
 
   /// Path of the imported source media on this device (a video clip,
   /// or a still image for photo projects), or null.
@@ -4466,6 +4473,11 @@ class Project {
   /// audio projects saved before the studio — those open with
   /// a fresh empty document. Written only while set.
   AudioDoc? audioDoc;
+
+  /// The design document (Design Space, 2026-12-15): free
+  /// canvas layers as plain JSON (design_space.dart owns the
+  /// schema). Null for other kinds. Written only while set.
+  Map<String, dynamic>? designDoc;
 
   /// The persisted trim range (M2 slice 2), as millisecond offsets into
   /// the source video. Both null means "no trim" (the full clip); the
@@ -4627,6 +4639,7 @@ class Project {
       if (timelineZoom != null) 'timelineZoom': timelineZoom,
       if (photoDoc != null) 'photoDoc': photoDoc!.toJson(),
       if (audioDoc != null) 'audioDoc': audioDoc!.toJson(),
+      if (designDoc != null) 'designDoc': designDoc,
       'trimStartMs': trimStartMs,
       'trimEndMs': trimEndMs,
       'segments': segments?.map((ClipSegment s) => s.toJson()).toList(),
@@ -4782,8 +4795,29 @@ class ProjectStore {
   /// could land last and silently revert the newer change.
   Future<void> _saveChain = Future<void>.value();
 
+  /// PERF (2026-12-18): the save currently queued behind the
+  /// chain, if any. A queued save encodes [_projects] when it
+  /// RUNS, so it already captures every change made while it
+  /// waited — further _save() calls while one is queued can
+  /// share it instead of each rewriting the whole file (plus
+  /// the .bak copy). A burst of N rapid updates now costs
+  /// ~1-2 whole-file writes, not N. Callers still complete
+  /// only after a write that includes their change: sharing
+  /// happens only while the shared save has not started, and
+  /// their mutation is already in [_projects] by then.
+  Future<void>? _queuedSave;
+
   Future<void> _save() {
-    final Future<void> run = _saveChain.then((_) => _saveNow());
+    final Future<void>? queued = _queuedSave;
+    if (queued != null) return queued;
+    late final Future<void> run;
+    run = _saveChain.then((_) async {
+      // No longer queued once running: the next _save() must
+      // queue a fresh write behind this one.
+      if (identical(_queuedSave, run)) _queuedSave = null;
+      await _saveNow();
+    });
+    _queuedSave = run;
     // Keep the chain alive across a failed save; the caller of
     // THIS save still sees its own error via [run].
     _saveChain = run.catchError((_) {});

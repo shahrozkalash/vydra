@@ -2485,6 +2485,11 @@ class VydraIconArt extends StatelessWidget {
         width: size,
         height: size,
         fit: BoxFit.cover,
+        // PERF (2026-12-18): the art is 448px; it shows at
+        // 32-88 logical px. Decode near display size (3x for
+        // dense screens) instead of the full bitmap.
+        cacheWidth: (size * 3).round(),
+        cacheHeight: (size * 3).round(),
       ),
     );
   }
