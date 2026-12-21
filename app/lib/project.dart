@@ -5,6 +5,7 @@ import 'path_shim.dart';
 
 import 'audio_model.dart';
 import 'photo_layers.dart';
+import 'stage_core.dart';
 
 /// One kept part of a project's source clip: the half-open range
 /// [startMs, endMs) as millisecond offsets into the source. The
@@ -2061,23 +2062,8 @@ const List<String> kKfChannels = <String>[
 ];
 
 /// Applies a keyframe easing to segment progress [t] (0..1).
-double kfEase(String easing, double t) {
-  final double c = t.clamp(0.0, 1.0).toDouble();
-  switch (easing) {
-    case 'easeIn':
-      return c * c;
-    case 'easeOut':
-      return 1 - (1 - c) * (1 - c);
-    case 'easeInOut':
-      return c * c * (3 - 2 * c);
-    case 'cubicIn':
-      return c * c * c;
-    case 'cubicOut':
-      return 1 - (1 - c) * (1 - c) * (1 - c);
-    default:
-      return c;
-  }
-}
+double kfEase(String easing, double t) =>
+    BezierEasing.parse(easing).transform(t);
 
 /// One keyframe: the channel values an item takes at [tMs]
 /// (milliseconds into the item's own window). [easing] eases

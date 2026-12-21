@@ -31,6 +31,7 @@ import 'passport_math.dart';
 import 'vanish_math.dart';
 import 'warp_math.dart';
 import 'project.dart';
+import 'stage_core.dart';
 import 'plan_engine.dart';
 import 'jobs.dart';
 import 'theme.dart';
@@ -12557,7 +12558,7 @@ class _EditorScreenState extends State<EditorScreen> {
           clip.muted ? 'Unmute clip' : 'Mute clip',
           _validSelectedClip == target ? _toggleSelectedClipMuted : null,
         ),
-        _nxActionRow(Icons.call_split, 'Separate audio',
+        _nxActionRow(Icons.call_split, 'Extract audio',
             _validSelectedClip == target ? _separateAudio : null),
         if (Platform.isAndroid)
           _nxActionRow(Icons.swap_horiz, 'Reverse clip',
@@ -14049,11 +14050,18 @@ class _EditorScreenState extends State<EditorScreen> {
         : ((!_previewingExport)
             ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
             : (mini ? 32 : 34));
-    double text = nexora ? 16 : (mini ? 24 : (slim ? 27 : 30));
+    // Sheroz 2026-12-21: video track stays high; text and
+    // audio tracks are a bit thinner than video (about half
+    // the V1 height). Extra VIDEO tracks keep [lane]; A1 and
+    // extra audio tracks use the thinner [audio].
+    double text = nexora ? 14 : (mini ? 20 : (slim ? 22 : 24));
     double lane = nexora ? 20 : (mini ? 30 : (slim ? 32 : 34));
+    double audio = nexora ? 16 : (mini ? 22 : (slim ? 24 : 26));
     final int extras =
         _previewingExport ? 0 : _vTracks.length + _aTracks.length;
-    double heightsSum = v1 + lane * (1 + extras);
+    double heightsSum = v1 +
+        audio * (1 + (_previewingExport ? 0 : _aTracks.length)) +
+        lane * (_previewingExport ? 0 : _vTracks.length);
     if (!_previewingExport) heightsSum += text;
     final int laneCount = 2 + (_previewingExport ? 0 : 1 + extras);
     final double natural = heightsSum + gapH * (laneCount - 1);
@@ -14067,7 +14075,10 @@ class _EditorScreenState extends State<EditorScreen> {
       v1 = math.max(floor, v1 * s);
       text = math.max(floor, text * s);
       lane = math.max(floor, lane * s);
-      double scaled = v1 + lane * (1 + extras);
+      audio = math.max(floor, audio * s);
+      double scaled = v1 +
+          audio * (1 + (_previewingExport ? 0 : _aTracks.length)) +
+          lane * (_previewingExport ? 0 : _vTracks.length);
       if (!_previewingExport) scaled += text;
       lanes = scaled + gapH * (laneCount - 1);
     }
@@ -19758,7 +19769,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (clip.speed != 1.0) {
       _showSnack(
         context,
-        'Separate audio needs normal speed — this clip plays '
+        'Extract audio needs normal speed — this clip plays '
         'at ${clip.speed}×. Set it to 1× first, or split and '
         'mute its sound right on A1 instead',
       );
@@ -19818,6 +19829,32 @@ class _EditorScreenState extends State<EditorScreen> {
       if (!overlaps) {
         targetTrack = t;
         break;
+      }
+    }
+    // Already extracted: an unmuted A-track entry already
+    // carries this exact source range (wherever it was moved
+    // to). Re-extracting would double the sound, so select
+    // that entry instead — Duplicate makes a second copy.
+    for (int t = 0; t < _aTracks.length; t++) {
+      final int dup = _aTracks[t].indexWhere(
+        (OverlayClip e) =>
+            !e.muted &&
+            e.sourcePath == entrySource &&
+            e.sourceInMs == entrySourceIn &&
+            e.durationMs == duration,
+      );
+      if (dup >= 0) {
+        setState(() {
+          _selectedOverlay = (video: false, track: t, index: dup);
+          _selectedClip = null;
+          _a1Sel = null;
+        });
+        _showSnack(
+          context,
+          'Audio already extracted on ${_audioTrackLabel(t)} — '
+          'it is selected; drag it to move it',
+        );
+        return;
       }
     }
     _pushHistory();
@@ -19884,8 +19921,9 @@ class _EditorScreenState extends State<EditorScreen> {
     if (!mounted) return;
     _showSnack(
       context,
-      'Audio separated onto ${_audioTrackLabel(targetTrack)} — '
-      'the clip\'s own sound is muted so nothing doubles',
+      'Audio extracted onto ${_audioTrackLabel(targetTrack)} — '
+      'drag it to move it on its own; the clip\'s own sound '
+      'is muted so nothing doubles',
     );
   }
 
@@ -26673,27 +26711,137 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// One keyframe diamond marker for the timeline lanes: a
-  /// small blue rotated square; tapping it deletes that
-  /// keyframe (undo covers the delete — history is pushed by
-  /// the persist the delete routes through).
-  Widget _kfDiamond(VoidCallback onTap) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        width: 11,
-        height: 11,
-        alignment: Alignment.center,
-        child: Transform.rotate(
-          angle: 0.7853981633974483,
-          child: Container(
-            width: 7,
-            height: 7,
-            decoration: BoxDecoration(
-              color: VydraColors.accent,
-              border: Border.all(color: Colors.black54, width: 0.6),
-            ),
+  /// Seek to a keyframe and aim the Keyframes panel at it, so
+  /// tapping a diamond SELECTS it (Sheroz 21 Dec: he could not
+  /// see where a keyframe was added). Deleting is long-press
+  /// on the diamond, or the panel's delete chip — never a
+  /// plain tap any more.
+  void _kfSeekTo(String targetKey, int editMs) {
+    HapticFeedback.selectionClick();
+    _openKeyframesFor(targetKey);
+    _seekToEditMs(editMs);
+  }
+
+  /// True while the playhead sits on (within a frame or two
+  /// of) the keyframe at [editMs] — drives the selected
+  /// highlight, since a seek lands within ~100 ms, not exact.
+  bool _kfAtPlayhead(int editMs) =>
+      (_kfPlayheadMs - editMs).abs() <= 150;
+
+  /// One keyframe diamond marker for the timeline lanes.
+  /// Visibility round (Sheroz 21 Dec): was a 7 px blue square
+  /// lost on the filmstrip. Now a 32 px touch target holding
+  /// a 15 px diamond (18 px + yellow + ring when the playhead
+  /// is on it) with a white edge and dark halo, so it reads
+  /// on bright and dark frames alike. Tap selects/seeks,
+  /// long-press deletes.
+  Widget _kfDiamond(
+    VoidCallback onTap, {
+    VoidCallback? onLongPress,
+    bool selected = false,
+    String? label,
+  }) {
+    final double d = selected ? 18 : 15;
+    return Semantics(
+      button: true,
+      label: label ?? 'Keyframe',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: SizedBox(
+          width: 32,
+          height: 32,
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              // Dark halo disc: separates the diamond from
+              // whatever frame is underneath.
+              Container(
+                width: selected ? 30 : 26,
+                height: selected ? 30 : 26,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: const Color(0x99000000),
+                  border: Border.all(
+                    color: selected
+                        ? const Color(0xFFFFC400)
+                        : Colors.white70,
+                    width: selected ? 2.2 : 1.2,
+                  ),
+                ),
+              ),
+              Transform.rotate(
+                angle: 0.7853981633974483,
+                child: Container(
+                  width: d,
+                  height: d,
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? const Color(0xFFFFC400)
+                        : VydraColors.accent,
+                    border: Border.all(
+                      color: Colors.white,
+                      width: 2,
+                    ),
+                    boxShadow: const <BoxShadow>[
+                      BoxShadow(
+                        color: Color(0xAA000000),
+                        blurRadius: 3,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The CapCut diamond button for a selected item: always
+  /// visible on its bar, hollow = tap adds a keyframe at the
+  /// playhead holding current values, filled yellow = one
+  /// sits there and tap removes it. Long-press opens the
+  /// Keyframes panel (sliders, easing graph, markers).
+  Widget _kfDiamondButton(String key) {
+    final targets = _kfTargets();
+    ({String key, String label, int startMs, int endMs, KfTrack kf, Map<String, double> base})? target;
+    for (final t in targets) {
+      if (t.key == key) target = t;
+    }
+    if (target == null) return const SizedBox.shrink();
+    final int windowMs = target.endMs - target.startMs;
+    final int localMs =
+        (_kfPlayheadMs - target.startMs).clamp(0, windowMs).toInt();
+    final DiamondState state = diamondState(
+      itemSelected: true,
+      playheadInsideItem: _kfPlayheadMs >= target.startMs &&
+          _kfPlayheadMs < target.endMs,
+      keyframeAtPlayhead: target.kf.pointAt(localMs) != null,
+    );
+    final bool filled = state == DiamondState.remove;
+    return Semantics(
+      button: true,
+      label: filled
+          ? 'Remove keyframe at playhead'
+          : 'Add keyframe at playhead',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: state == DiamondState.hidden
+            ? null
+            : () => _kfToggleAtPlayhead(target),
+        onLongPress: () => _openKeyframesFor(key),
+        child: SizedBox(
+          width: 34,
+          height: 34,
+          child: Icon(
+            filled ? Icons.diamond : Icons.diamond_outlined,
+            size: 20,
+            color: filled
+                ? const Color(0xFFFFC400)
+                : VydraColors.textPrimary,
           ),
         ),
       ),
@@ -27020,10 +27168,146 @@ class _EditorScreenState extends State<EditorScreen> {
                           ),
                       ],
                     ),
+                    const SizedBox(height: 8),
+                    _fxNote(
+                      'Graph: drag the curve handles to shape '
+                      'the move (custom bezier easing):',
+                    ),
+                    const SizedBox(height: 6),
+                    _KfGraphEditor(
+                      easing: BezierEasing.parse(
+                        atPlayhead?.easing ?? _kfEasingChoice,
+                      ),
+                      onChanged: (BezierEasing e) {
+                        final String name = e.storageName;
+                        if (atPlayhead != null) {
+                          _kfApplyTrack(
+                            target.key,
+                            target.kf.withEasing(localMs, name),
+                          );
+                        } else {
+                          setState(() {
+                            _kfEasingChoice = name;
+                          });
+                        }
+                      },
+                    ),
                   ],
                   if (target.kf.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 8),
-                    _fxNote('Keyframes — tap one to delete it:'),
+                    _fxNote(
+                      'Keyframes on this item — tap one to jump '
+                      'to it (yellow = playhead is on it):',
+                    ),
+                    const SizedBox(height: 6),
+                    // Mini keyframe strip: the item's span as a
+                    // bar, one big diamond per keyframe at its
+                    // true position, and the playhead as a
+                    // white line — where each keyframe sits is
+                    // visible at a glance (Sheroz 21 Dec).
+                    LayoutBuilder(
+                      builder: (
+                        BuildContext context,
+                        BoxConstraints box,
+                      ) {
+                        final double w = box.maxWidth;
+                        double xAt(int ms) => windowMs > 0
+                            ? (ms / windowMs * w)
+                                .clamp(0.0, w)
+                                .toDouble()
+                            : 0.0;
+                        return SizedBox(
+                          height: 40,
+                          child: Stack(
+                            children: <Widget>[
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                top: 17,
+                                child: Container(
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: VydraColors.surfaceRaised,
+                                    borderRadius:
+                                        BorderRadius.circular(3),
+                                    border: Border.all(
+                                      color: VydraColors.border,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (inside)
+                                Positioned(
+                                  left: (xAt(localMs) - 1)
+                                      .clamp(0.0, w - 2)
+                                      .toDouble(),
+                                  top: 0,
+                                  bottom: 0,
+                                  child: Container(
+                                    width: 2,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              for (final KfPoint p
+                                  in target.kf.points)
+                                Positioned(
+                                  left: (xAt(p.tMs) - 16)
+                                      .clamp(0.0, w - 32)
+                                      .toDouble(),
+                                  top: 4,
+                                  child: _kfDiamond(
+                                    () => _seekToEditMs(
+                                      target.startMs + p.tMs,
+                                    ),
+                                    onLongPress: () =>
+                                        _kfApplyTrack(
+                                      target.key,
+                                      target.kf.removeAt(p.tMs),
+                                    ),
+                                    selected: inside &&
+                                        (p.tMs - localMs).abs() <=
+                                            150,
+                                    label:
+                                        'Keyframe at ${_formatDuration(Duration(milliseconds: target.startMs + p.tMs))}',
+                                  ),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                    Row(
+                      mainAxisAlignment:
+                          MainAxisAlignment.spaceBetween,
+                      children: <Widget>[
+                        Text(
+                          _formatDuration(
+                            Duration(milliseconds: target.startMs),
+                          ),
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: VydraColors.textTertiary,
+                          ),
+                        ),
+                        Text(
+                          'Playhead ${_formatDuration(Duration(milliseconds: playhead))}',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                        Text(
+                          _formatDuration(
+                            Duration(milliseconds: target.endMs),
+                          ),
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: VydraColors.textTertiary,
+                          ),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 8,
@@ -27031,15 +27315,30 @@ class _EditorScreenState extends State<EditorScreen> {
                       children: <Widget>[
                         for (final KfPoint p in target.kf.points)
                           _panelActionChip(
-                            '◆ ${_formatDuration(Duration(milliseconds: p.tMs))}',
-                            selected: inside && p.tMs == localMs,
-                            onTap: () {
-                              _kfApplyTrack(
-                                target.key,
-                                target.kf.removeAt(p.tMs),
-                              );
-                            },
+                            '◆ ${_formatDuration(Duration(milliseconds: target.startMs + p.tMs))}',
+                            selected: inside &&
+                                (p.tMs - localMs).abs() <= 150,
+                            onTap: () => _seekToEditMs(
+                              target.startMs + p.tMs,
+                            ),
                           ),
+                        // Delete the keyframe the playhead is
+                        // on (within the same 150 ms the yellow
+                        // highlight uses — a seek rarely lands
+                        // on the exact millisecond).
+                        for (final KfPoint p in target.kf.points)
+                          if (inside &&
+                              (p.tMs - localMs).abs() <= 150)
+                            _panelActionChip(
+                              'Delete this keyframe',
+                              selected: false,
+                              onTap: () {
+                                _kfApplyTrack(
+                                  target.key,
+                                  target.kf.removeAt(p.tMs),
+                                );
+                              },
+                            ),
                         _panelActionChip(
                           'Clear all',
                           selected: false,
@@ -27051,6 +27350,11 @@ class _EditorScreenState extends State<EditorScreen> {
                           },
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 4),
+                    _fxNote(
+                      'On the timeline: tap a diamond to jump '
+                      'to it, long-press a diamond to delete it.',
                     ),
                   ],
                   const SizedBox(height: 4),
@@ -30585,7 +30889,7 @@ class _EditorScreenState extends State<EditorScreen> {
               // keeps playing — see _silenceSelectedAudioSeg).
               _barAction(Icons.content_cut, 'Split at playhead',
                   _splitAtPlayhead),
-              _barAction(Icons.call_split, 'Separate audio', _separateAudio),
+              _barAction(Icons.call_split, 'Extract audio', _separateAudio),
               _barAction(
                 a1Seg.muted ? Icons.volume_off : Icons.volume_up,
                 a1Seg.muted ? 'Unmute part' : 'Mute part',
@@ -30616,12 +30920,8 @@ class _EditorScreenState extends State<EditorScreen> {
                   _toggleSelectedOverlayMuted,
                 ),
               if (overlay!.video)
-                _barAction(
-                  Icons.diamond_outlined,
-                  'Keyframes',
-                  () => _openKeyframesFor(
-                    'video:${overlay.track}:${overlay.index}',
-                  ),
+                _kfDiamondButton(
+                  'video:${overlay.track}:${overlay.index}',
                 ),
               _barAction(
                 Icons.zoom_in,
@@ -30636,11 +30936,7 @@ class _EditorScreenState extends State<EditorScreen> {
               _DeleteIconButton(onPressed: _deleteSelectedOverlay),
             ] else if (selText != null) ...<Widget>[
               _barAction(Icons.edit, 'Edit text', _toggleTextPanel),
-              _barAction(
-                Icons.diamond_outlined,
-                'Keyframes',
-                () => _openKeyframesFor('text:${selText!.id}'),
-              ),
+              _kfDiamondButton('text:${selText!.id}'),
               _barAction(
                 Icons.zoom_in,
                 'Zoom to selection',
@@ -30652,13 +30948,9 @@ class _EditorScreenState extends State<EditorScreen> {
             ] else if (clip != null) ...<Widget>[
               _barAction(Icons.content_cut, 'Split at playhead',
                   _splitAtPlayhead),
-              _barAction(Icons.call_split, 'Separate audio', _separateAudio),
+              _barAction(Icons.call_split, 'Extract audio', _separateAudio),
               _barAction(Icons.speed, 'Speed', _toggleSpeedPanel),
-              _barAction(
-                Icons.diamond_outlined,
-                'Keyframes',
-                () => _openKeyframesFor('clip:$selected'),
-              ),
+              _kfDiamondButton('clip:$selected'),
               if (Platform.isAndroid)
                 _barAction(Icons.swap_horiz, 'Reverse', _toggleReverse),
               _barAction(
@@ -31536,17 +31828,23 @@ class _EditorScreenState extends State<EditorScreen> {
         : ((!_previewingExport)
             ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
             : (portraitNexora ? 46 : (mini ? 32 : 34)));
+    // Sheroz 2026-12-21: video track keep high (V1 48 in
+    // portrait), text + audio a bit thinner than video —
+    // about half the V1 height (portrait text 24, audio 26
+    // vs video 48; was 34/40, too close to tell apart).
+    // Extra VIDEO tracks keep [laneHeight]; A1 and extra
+    // audio tracks use the thinner [audioHeight].
     double textHeight =
-        nexora ? 16 : (portraitNexora ? 34 : (mini ? 24 : (slim ? 27 : 30)));
+        nexora ? 14 : (portraitNexora ? 24 : (mini ? 20 : (slim ? 22 : 24)));
     double laneHeight =
         nexora ? 20 : (portraitNexora ? 40 : (mini ? 30 : (slim ? 32 : 34)));
+    double audioHeight =
+        nexora ? 16 : (portraitNexora ? 26 : (mini ? 22 : (slim ? 24 : 26)));
     {
       double heightsSum = v1Height +
-          laneHeight *
-              (1 +
-                  (_previewingExport
-                      ? 0
-                      : _vTracks.length + _aTracks.length));
+          audioHeight *
+              (1 + (_previewingExport ? 0 : _aTracks.length)) +
+          laneHeight * (_previewingExport ? 0 : _vTracks.length);
       if (!_previewingExport) heightsSum += textHeight;
       final int laneCount = 2 +
           (_previewingExport
@@ -31562,13 +31860,16 @@ class _EditorScreenState extends State<EditorScreen> {
         v1Height = math.max(floor, v1Height * s);
         textHeight = math.max(floor, textHeight * s);
         laneHeight = math.max(floor, laneHeight * s);
+        audioHeight = math.max(floor, audioHeight * s);
       }
     }
     if (portraitNexora && fillHeight != null && fillHeight > 0) {
       final int extras =
           _previewingExport ? 0 : _vTracks.length + _aTracks.length;
       final int laneCount = 2 + (_previewingExport ? 0 : 1 + extras);
-      double heightsSum = v1Height + laneHeight * (1 + extras);
+      double heightsSum = v1Height +
+          audioHeight * (1 + (_previewingExport ? 0 : _aTracks.length)) +
+          laneHeight * (_previewingExport ? 0 : _vTracks.length);
       if (!_previewingExport) heightsSum += textHeight;
       // Fixed: vertical padding 8 + ruler 13 + laneCount gaps.
       final double avail =
@@ -31579,6 +31880,7 @@ class _EditorScreenState extends State<EditorScreen> {
         v1Height *= scale;
         textHeight *= scale;
         laneHeight *= scale;
+        audioHeight *= scale;
         final double remaining = avail - heightsSum * scale;
         if (remaining > 0) {
           // Any leftover becomes breathing room between lanes.
@@ -31715,13 +32017,13 @@ class _EditorScreenState extends State<EditorScreen> {
                 ));
               lanes.add((
                 label: 'A1',
-                height: laneHeight,
+                height: audioHeight,
                 muted: audioMuted,
                 muteControl: true,
                 track: _buildAudioTrack(
                   contentWidth,
                   totalMs,
-                  height: laneHeight,
+                  height: audioHeight,
                   muted: audioMuted,
                 ),
                 onTap: _onA1LaneTap,
@@ -31736,14 +32038,14 @@ class _EditorScreenState extends State<EditorScreen> {
                 for (int t = 0; t < _aTracks.length; t++) {
                   lanes.add((
                     label: _audioTrackLabel(t),
-                    height: laneHeight,
+                    height: audioHeight,
                     muted: _aTrackMutedAt(t),
                     muteControl: true,
                     track: _buildOverlayTrack(
                       contentWidth,
                       totalMs,
                       _aTracks[t],
-                      height: laneHeight,
+                      height: audioHeight,
                       video: false,
                       muted: _aTrackMutedAt(t),
                       selectedIndex: (selectedOverlay != null &&
@@ -32679,12 +32981,22 @@ class _EditorScreenState extends State<EditorScreen> {
                       left: (xFor(
                                 (_clipStartOffset(i) + p.tMs) / totalMs,
                               ) -
-                              5.5)
-                          .clamp(0.0, width)
+                              16)
+                          .clamp(0.0, width - 32)
                           .toDouble(),
-                      top: (laneHeight ?? _v1LaneHeight) / 2 - 5.5,
+                      top: (laneHeight ?? _v1LaneHeight) / 2 - 16,
                       child: _kfDiamond(
-                        () => _kfDeleteClipPoint(i, p.tMs),
+                        () => _kfSeekTo(
+                          'clip:$i',
+                          _clipStartOffset(i) + p.tMs,
+                        ),
+                        onLongPress: () =>
+                            _kfDeleteClipPoint(i, p.tMs),
+                        selected: _kfAtPlayhead(
+                          _clipStartOffset(i) + p.tMs,
+                        ),
+                        label:
+                            'Keyframe at ${_formatDuration(Duration(milliseconds: _clipStartOffset(i) + p.tMs))}',
                       ),
                     ),
                 if (_clips[i].fxKf.isNotEmpty)
@@ -32693,12 +33005,25 @@ class _EditorScreenState extends State<EditorScreen> {
                       left: (xFor(
                                 (_clipStartOffset(i) + p.tMs) / totalMs,
                               ) -
-                              5.5)
-                          .clamp(0.0, width)
+                              16)
+                          .clamp(0.0, width - 32)
                           .toDouble(),
-                      top: (laneHeight ?? _v1LaneHeight) / 2 - 5.5,
+                      top: (laneHeight ?? _v1LaneHeight) / 2 - 16,
                       child: _kfDiamond(
-                        () => _kfDeleteClipPoint(i, p.tMs, fx: true),
+                        () => _kfSeekTo(
+                          'fx:$i',
+                          _clipStartOffset(i) + p.tMs,
+                        ),
+                        onLongPress: () => _kfDeleteClipPoint(
+                          i,
+                          p.tMs,
+                          fx: true,
+                        ),
+                        selected: _kfAtPlayhead(
+                          _clipStartOffset(i) + p.tMs,
+                        ),
+                        label:
+                            'FX keyframe at ${_formatDuration(Duration(milliseconds: _clipStartOffset(i) + p.tMs))}',
                       ),
                     ),
               ],
@@ -33015,11 +33340,20 @@ class _EditorScreenState extends State<EditorScreen> {
                                     (t.endMs > t.startMs
                                         ? p.tMs / (t.endMs - t.startMs)
                                         : 0.0) -
-                                5.5,
+                                16,
                           ),
-                          top: height / 2 - 5.5,
+                          top: height / 2 - 16,
                           child: _kfDiamond(
-                            () => _kfDeleteTextPoint(t, p.tMs),
+                            () => _kfSeekTo(
+                              'text:${t.id}',
+                              t.startMs + p.tMs,
+                            ),
+                            onLongPress: () =>
+                                _kfDeleteTextPoint(t, p.tMs),
+                            selected:
+                                _kfAtPlayhead(t.startMs + p.tMs),
+                            label:
+                                'Keyframe at ${_formatDuration(Duration(milliseconds: t.startMs + p.tMs))}',
                           ),
                         ),
                     ],
@@ -33435,15 +33769,25 @@ class _EditorScreenState extends State<EditorScreen> {
                                       (entries[i].durationMs > 0
                                           ? p.tMs / entries[i].durationMs
                                           : 0.0) -
-                                  5.5,
+                                  16,
                             ),
-                            top: height / 2 - 5.5,
+                            top: height / 2 - 16,
                             child: _kfDiamond(
-                              () => _kfDeleteVideoPoint(
+                              () => _kfSeekTo(
+                                'video:$kfTrackIndex:$i',
+                                entries[i].startOffsetMs + p.tMs,
+                              ),
+                              onLongPress: () =>
+                                  _kfDeleteVideoPoint(
                                 kfTrackIndex,
                                 i,
                                 p.tMs,
                               ),
+                              selected: _kfAtPlayhead(
+                                entries[i].startOffsetMs + p.tMs,
+                              ),
+                              label:
+                                  'Keyframe at ${_formatDuration(Duration(milliseconds: entries[i].startOffsetMs + p.tMs))}',
                             ),
                           ),
                     ],
@@ -45140,6 +45484,14 @@ class _EditorScreenState extends State<EditorScreen> {
               child: Stack(
                 clipBehavior: Clip.hardEdge,
                 children: <Widget>[
+                  // Canvas background layer (stage_core): the
+                  // explicit layer under every clip. A clip
+                  // keyframe-moved off-centre reveals this
+                  // clean solid — never stretched edge pixels
+                  // or invented blur (Sheroz 2026-12-21).
+                  const Positioned.fill(
+                    child: ColoredBox(color: Color(0xFF000000)),
+                  ),
                   Positioned(
                     left: picLeft,
                     top: picTop,
@@ -45219,9 +45571,20 @@ class _EditorScreenState extends State<EditorScreen> {
                                               -center.dx,
                                               -center.dy,
                                             );
-                                      return Transform(
-                                        transform: transform,
-                                        child: VideoPlayer(controller),
+                                      final StageTransform st =
+                                          StageTransform.fromFrame(f);
+                                      return ClipRect(
+                                        clipBehavior: Clip.hardEdge,
+                                        child: Opacity(
+                                          opacity: st.opacity,
+                                          child: Transform(
+                                            transform: transform,
+                                            filterQuality:
+                                                FilterQuality.high,
+                                            child:
+                                                VideoPlayer(controller),
+                                          ),
+                                        ),
                                       );
                                     },
                                   ),
@@ -49034,4 +49397,127 @@ class _RgbHistogramPainter extends CustomPainter {
   @override
   bool shouldRepaint(_RgbHistogramPainter oldDelegate) =>
       oldDelegate.hist != hist;
+}
+
+/// Easing graph editor (stage_core): normalized cubic-bezier
+/// curve with two draggable handles. Presets are control
+/// points; dragging a handle makes a custom curve stored as
+/// 'bezier:x1,y1,x2,y2' on the keyframe.
+class _KfGraphEditor extends StatelessWidget {
+  const _KfGraphEditor({required this.easing, required this.onChanged});
+
+  final BezierEasing easing;
+  final ValueChanged<BezierEasing> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints box) {
+        final double w = box.maxWidth;
+        const double h = 140;
+        Offset toPx(double x, double y) =>
+            Offset(x * w, h - y.clamp(-0.25, 1.25) / 1.5 * h - h / 6);
+        void dragHandle(bool first, Offset local) {
+          final double x = (local.dx / w).clamp(0.0, 1.0).toDouble();
+          final double y =
+              (((h - local.dy) / h) * 1.5 - 0.25).clamp(-0.5, 1.5).toDouble();
+          onChanged(first
+              ? BezierEasing(x, y, easing.x2, easing.y2)
+              : BezierEasing(easing.x1, easing.y1, x, y));
+        }
+
+        Widget handle(bool first, double x, double y) {
+          final Offset p = toPx(x, y);
+          return Positioned(
+            left: p.dx - 22,
+            top: p.dy - 22,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: (DragUpdateDetails d) {
+                final RenderBox rb =
+                    context.findRenderObject()! as RenderBox;
+                dragHandle(first, rb.globalToLocal(d.globalPosition));
+              },
+              child: SizedBox(
+                width: 44,
+                height: 44,
+                child: Center(
+                  child: Container(
+                    width: 16,
+                    height: 16,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: const Color(0xFFFFC400),
+                      border: Border.all(color: Colors.white, width: 2),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        return SizedBox(
+          height: h,
+          child: Stack(
+            clipBehavior: Clip.hardEdge,
+            children: <Widget>[
+              Positioned.fill(
+                child: CustomPaint(
+                  painter: _KfGraphPainter(easing),
+                ),
+              ),
+              handle(true, easing.x1, easing.y1),
+              handle(false, easing.x2, easing.y2),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _KfGraphPainter extends CustomPainter {
+  const _KfGraphPainter(this.easing);
+  final BezierEasing easing;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double w = size.width;
+    final double h = size.height;
+    Offset toPx(double x, double y) =>
+        Offset(x * w, h - y.clamp(-0.25, 1.25) / 1.5 * h - h / 6);
+    final Paint grid = Paint()
+      ..color = const Color(0x33FFFFFF)
+      ..strokeWidth = 1;
+    for (final double g in <double>[0, 0.5, 1]) {
+      canvas.drawLine(toPx(0, g), toPx(1, g), grid);
+      canvas.drawLine(toPx(g, 0), toPx(g, 1), grid);
+    }
+    final Paint guide = Paint()
+      ..color = const Color(0x88FFC400)
+      ..strokeWidth = 1;
+    canvas.drawLine(toPx(0, 0), toPx(easing.x1, easing.y1), guide);
+    canvas.drawLine(toPx(1, 1), toPx(easing.x2, easing.y2), guide);
+    final Path path = Path();
+    final List<(double, double)> pts = easing.graphPoints(48);
+    for (int i = 0; i < pts.length; i++) {
+      final Offset p = toPx(pts[i].$1, pts[i].$2);
+      if (i == 0) {
+        path.moveTo(p.dx, p.dy);
+      } else {
+        path.lineTo(p.dx, p.dy);
+      }
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = Colors.white
+        ..strokeWidth = 2.5
+        ..style = PaintingStyle.stroke,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_KfGraphPainter old) => old.easing != easing;
 }
