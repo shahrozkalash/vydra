@@ -10784,48 +10784,11 @@ class _EditorScreenState extends State<EditorScreen> {
           _nxIconBtn(Icons.redo, 'Redo',
               _redoStack.isEmpty ? null : _redo,
               box: 30),
-          const SizedBox(width: 4),
-          Expanded(
-            child: Text(
-              widget.project.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: _nxWhite,
-              ),
-            ),
-          ),
-          GestureDetector(
-            onTap: _nxResolutionMenu,
-            child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: _nxPanel2,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: _nxLine),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    _nxResolutionLabel,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: _nxWhite,
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  const Icon(Icons.keyboard_arrow_down,
-                      size: 14, color: _nxMuted),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
+          // Mockup 02 main state: no title / Source / gear
+          // clutter. Project name, export frame (Source /
+          // aspect) and Settings live in More (see
+          // _nxFamilyTools 'more'), still one tap away.
+          const Spacer(),
           GestureDetector(
             onTap: () {
               HapticFeedback.selectionClick();
@@ -10853,9 +10816,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 2),
-          _nxIconBtn(Icons.settings_outlined, 'Settings', _openSettings,
-              box: 30),
+          const SizedBox(width: 4),
         ],
       ),
     );
@@ -10960,6 +10921,12 @@ class _EditorScreenState extends State<EditorScreen> {
             (id: 'ai', icon: Icons.auto_awesome, label: 'AI Studio'),
             (id: 'inspector', icon: Icons.tune, label: 'Inspector'),
             (id: 'export', icon: Icons.ios_share, label: 'Export'),
+            (id: 'aspect', icon: Icons.aspect_ratio_outlined, label: 'Aspect'),
+            (id: 'addtrack', icon: Icons.playlist_add, label: 'Add Track'),
+            (id: 'zoomin', icon: Icons.zoom_in, label: 'Zoom In'),
+            (id: 'fit', icon: Icons.fit_screen_outlined, label: 'Fit'),
+            (id: 'project', icon: Icons.folder_outlined, label: 'Project'),
+            (id: 'settings', icon: Icons.settings_outlined, label: 'Settings'),
           ])
             _DockTile(
               icon: item.icon,
@@ -10972,6 +10939,19 @@ class _EditorScreenState extends State<EditorScreen> {
                     _nxFamily = null;
                     _nxClosePanels();
                   });
+                } else if (item.id == 'aspect') {
+                  _nxResolutionMenu();
+                } else if (item.id == 'addtrack') {
+                  _openAddTrackMenu();
+                } else if (item.id == 'zoomin') {
+                  _zoomTimelineBy(1.5);
+                } else if (item.id == 'fit') {
+                  _resetTimelineZoom();
+                } else if (item.id == 'project') {
+                  _showSnack(context,
+                      '${widget.project.name} · ${_nxResolutionLabel}');
+                } else if (item.id == 'settings') {
+                  _openSettings();
                 } else if (item.id == 'inspector') {
                   setState(() {
                     _nxFamily = null;
@@ -11042,13 +11022,14 @@ class _EditorScreenState extends State<EditorScreen> {
                   })>[
                     (id: 'trim', icon: Icons.content_cut, label: 'Trim'),
                     (id: 'text', icon: Icons.text_fields, label: 'Text'),
-                    (id: 'overlay', icon: Icons.layers_outlined, label: 'Overlay'),
-                    (id: 'effects', icon: Icons.auto_fix_high_outlined, label: 'Effects'),
+                    (id: 'overlay', icon: Icons.picture_in_picture_alt_outlined, label: 'Overlay'),
+                    (id: 'effects', icon: Icons.auto_awesome, label: 'Effects'),
                     (id: 'audio', icon: Icons.music_note_outlined, label: 'Audio'),
-                    (id: 'colour', icon: Icons.palette_outlined, label: 'Colour'),
+                    (id: 'colour', icon: Icons.contrast, label: 'Colour'),
                     (id: 'more', icon: Icons.more_horiz, label: 'More'),
                   ])
                     Expanded(
+                        flex: item.id == 'more' ? 1 : 2,
                         child: _nxFamilyItem(item.id, item.icon, item.label)),
                 ],
               ),
@@ -11121,8 +11102,8 @@ class _EditorScreenState extends State<EditorScreen> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
               Icon(icon,
-                  size: 19,
-                  color: selected ? _nxWhite : _nxMuted),
+                  size: 21,
+                  color: _nxWhite),
               const SizedBox(height: 3),
               Text(
                 label,
@@ -14301,10 +14282,14 @@ class _EditorScreenState extends State<EditorScreen> {
                   else if (nxPortrait)
                     // Fixed preview height: opening a family /
                     // panel never shrinks the picture.
+                    // Mockup 02: large rounded preview, fixed
+                    // height in every state — a family/panel
+                    // opening never shrinks the picture.
                     SizedBox(
-                      height: constraints.maxHeight * 0.42,
+                      height: constraints.maxHeight * 0.56,
                       child: Padding(
-                        padding: EdgeInsets.zero,
+                        padding:
+                            const EdgeInsets.fromLTRB(14, 6, 14, 0),
                         child: _buildPreview(fill: true, nexora: true),
                       ),
                     )
@@ -14316,7 +14301,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   if (_photoMode)
                     _buildPhotoDevelopBar()
                   else
-                    _buildStageInfoRow(),
+                    _buildStageInfoRow(portraitMockup: nxPortrait),
                   if (active != null && _photoMode)
                     Expanded(
                       child: Padding(
@@ -14381,33 +14366,31 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     )
                   else if (nxPortrait)
-                    // No dead black gap: inspector strip + media
-                    // panel fill the zone between preview and
-                    // timeline; preview height is fixed above,
-                    // so opening a family never shrinks it.
+                    // Mockup 02 main state: NO inspector strip
+                    // / media panel — the clean timeline fills
+                    // the zone under the timecode. An open
+                    // tool panel (branches above) replaces
+                    // this timeline zone; preview is fixed.
                     Expanded(
-                      child: Column(
-                        children: <Widget>[
-                          _buildNxInspectorStrip(),
-                          Expanded(child: _buildNxPortraitMediaPanel()),
-                        ],
-                      ),
+                      child: _showTimeline
+                          ? Align(
+                              alignment: Alignment.topCenter,
+                              child: Container(
+                                margin: const EdgeInsets.fromLTRB(
+                                    8, 6, 8, 4),
+                                decoration:
+                                    vydraPanelDecoration(radius: 12),
+                                child: _buildTimeline(
+                                  slim: slim,
+                                  mini: mini,
+                                  portraitNexora: true,
+                                ),
+                              ),
+                            )
+                          : _buildNxEmptyTimeline(),
                     ),
-                  if (_showTimeline)
-                    if (nxPortrait)
-                      Container(
-                        margin: const EdgeInsets.fromLTRB(8, 6, 8, 4),
-                        decoration: vydraPanelDecoration(radius: 12),
-                        child: _buildTimeline(
-                          slim: slim,
-                          mini: mini,
-                          portraitNexora: true,
-                        ),
-                      )
-                    else
-                      _buildTimeline(slim: slim, mini: mini)
-                  else if (nxPortrait)
-                    _buildNxEmptyTimeline(),
+                  if (_showTimeline && !nxPortrait)
+                    _buildTimeline(slim: slim, mini: mini)
                   if (_photoMode && active == null)
                     const Spacer(),
                   if (tabDockWanted) _buildToolsStrip(),
@@ -31569,9 +31552,11 @@ class _EditorScreenState extends State<EditorScreen> {
         ? 26
         : ((_filmstripOpen && !_previewingExport)
             ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
-            : (mini ? 32 : 34));
-    double textHeight = nexora ? 16 : (mini ? 24 : (slim ? 27 : 30));
-    double laneHeight = nexora ? 20 : (mini ? 30 : (slim ? 32 : 34));
+            : (portraitNexora ? 46 : (mini ? 32 : 34)));
+    double textHeight =
+        nexora ? 16 : (portraitNexora ? 34 : (mini ? 24 : (slim ? 27 : 30)));
+    double laneHeight =
+        nexora ? 20 : (portraitNexora ? 40 : (mini ? 30 : (slim ? 32 : 34)));
     {
       double heightsSum = v1Height +
           laneHeight *
@@ -31612,10 +31597,11 @@ class _EditorScreenState extends State<EditorScreen> {
         children: <Widget>[
           if (nexora)
             _buildNxTimelineToolbar(totalMs)
-          else
-            // Portrait top bar owns undo/redo; no duplicate here.
-            _buildTransportHeader(showHistory: !portraitNexora),
-          const SizedBox(height: 2),
+          else if (!portraitNexora)
+            _buildTransportHeader(showHistory: true),
+          // Mockup 02 portrait: no transport header row —
+          // tap preview / timecode toggles play.
+          if (!portraitNexora) const SizedBox(height: 2),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final double laneWidth =
@@ -31773,6 +31759,16 @@ class _EditorScreenState extends State<EditorScreen> {
                     onDragUpdate: _onEntryDragUpdate,
                     onDragEnd: _onEntryDragEnd,
                   ));
+                }
+              }
+              if (portraitNexora && !_previewingExport) {
+                // Mockup 02 lane order: text, video, audio.
+                final int ti =
+                    lanes.indexWhere((l) => l.label == 'Text');
+                final int vi =
+                    lanes.indexWhere((l) => l.label == 'V1');
+                if (ti > vi && vi >= 0) {
+                  lanes.insert(vi, lanes.removeAt(ti));
                 }
               }
               return Stack(
@@ -31991,14 +31987,6 @@ class _EditorScreenState extends State<EditorScreen> {
                                                     contentWidth - 6.0,
                                                   )
                                                   .toDouble();
-                                          final int chipMs =
-                                              _previewingExport
-                                                  ? value.position
-                                                      .inMilliseconds
-                                                  : _editPositionMs(
-                                                      value.position
-                                                          .inMilliseconds,
-                                                    );
                                           return Stack(
                                             children: <Widget>[
                                               Positioned(
@@ -32021,8 +32009,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                                         height: 9,
                                                         decoration:
                                                             BoxDecoration(
-                                                          color: VydraColors
-                                                              .selection,
+                                                          color: Colors.white,
                                                           border: Border.all(
                                                             color: const Color(
                                                               0xFF101010,
@@ -32041,66 +32028,11 @@ class _EditorScreenState extends State<EditorScreen> {
                                                       child: Center(
                                                         child: Container(
                                                           width: 2,
-                                                          color:
-                                                              VydraColors
-                                                                  .selection,
+                                                          color: Colors.white,
                                                         ),
                                                       ),
                                                     ),
                                                   ],
-                                                ),
-                                              ),
-                                              // The playhead's timecode
-                                              // chip (display only —
-                                              // the transport header
-                                              // keeps the full pair).
-                                              Positioned(
-                                                left: (headX - 23)
-                                                    .clamp(
-                                                      0.0,
-                                                      contentWidth - 46,
-                                                    )
-                                                    .toDouble(),
-                                                top: 13,
-                                                width: 46,
-                                                child: Center(
-                                                  child: Container(
-                                                    padding: const EdgeInsets
-                                                        .symmetric(
-                                                      horizontal: 6,
-                                                      vertical: 2,
-                                                    ),
-                                                    decoration: BoxDecoration(
-                                                      color: const Color(
-                                                        0xB80A0D12,
-                                                      ),
-                                                      borderRadius:
-                                                          BorderRadius
-                                                              .circular(999),
-                                                      border: Border.all(
-                                                        color: VydraColors
-                                                            .border,
-                                                      ),
-                                                    ),
-                                                    child: Text(
-                                                      _formatDuration(
-                                                        Duration(
-                                                          milliseconds:
-                                                              chipMs,
-                                                        ),
-                                                      ),
-                                                      style: const TextStyle(
-                                                        fontSize: 8.5,
-                                                        fontWeight:
-                                                            FontWeight.w600,
-                                                        color: VydraColors.inkWhite,
-                                                        fontFeatures: <FontFeature>[
-                                                          FontFeature
-                                                              .tabularFigures(),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                  ),
                                                 ),
                                               ),
                                             ],
@@ -32143,7 +32075,7 @@ class _EditorScreenState extends State<EditorScreen> {
           );
             },
           ),
-          if (!nexora) ...<Widget>[
+          if (!nexora && !portraitNexora) ...<Widget>[
           const SizedBox(height: 4),
           // The bottom control row (layout rescue): the +
           // Track chip (it never disappears — tracks are
@@ -33040,7 +32972,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final int barCount = (blockWidth / 4).floor();
     if (barCount <= 0) return const SizedBox.shrink();
     final Color barColor =
-        muted ? const Color(0xFF3A3A3C) : const Color(0xFFF5F5F5);
+        muted ? const Color(0xFF3A3A3C) : VydraColors.audioGreen;
     // Painted symmetric waveform (design round +70): dense
     // full-height green bars like the mockup's A2 lane, drawn
     // by one painter instead of a row of containers.
@@ -33135,18 +33067,14 @@ class _EditorScreenState extends State<EditorScreen> {
                             // Caption cues wear the blue
                             // gradient in the text lane, plain
                             // texts the white-grey.
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: t.isCaption
-                                  ? const <Color>[
-                                      Color(0xFF1A3A5C),
-                                      Color(0xFF1A3A5C),
-                                    ]
-                                  : const <Color>[
-                                      Color(0xFF2C2C2E),
-                                      Color(0xFF262626),
-                                    ],
+                            // Mockup 02: purple text clips.
+                            gradient: const LinearGradient(
+                              begin: Alignment.centerLeft,
+                              end: Alignment.centerRight,
+                              colors: <Color>[
+                                Color(0xFF7C5CFC),
+                                Color(0xFF6D4BD8),
+                              ],
                             ),
                             borderRadius: BorderRadius.circular(4),
                             border: Border.all(
@@ -33156,14 +33084,15 @@ class _EditorScreenState extends State<EditorScreen> {
                               width: t.id == _selectedTextId ? 1.4 : 0.8,
                             ),
                           ),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
+                          child: Center(
                             child: Text(
                               t.text,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
                               style: const TextStyle(
-                                fontSize: 9,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
                                 color: Color(0xFFF5F5F5),
                               ),
                             ),
@@ -33243,7 +33172,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     peaks: null,
                     color: muted
                         ? const Color(0xFF3A3A3C)
-                        : const Color(0xFFF5F5F5),
+                        : VydraColors.audioGreen,
                     seed: 7,
                   ),
                 ),
@@ -44249,7 +44178,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// is width-capped with its own ellipsis at right. Portrait
   /// uses this row; landscape keeps the stacked name + meta
   /// rows (its stage column has the height for both).
-  Widget _buildStageInfoRow() {
+  Widget _buildStageInfoRow({bool portraitMockup = false}) {
     // +92 (Sheroz: "Looks like old one"): the old status row
     // ("Photo imported / UNTITLED PROJECT") is deleted.
     // Photo and empty states get a slim spacer; a playing
@@ -44258,6 +44187,42 @@ class _EditorScreenState extends State<EditorScreen> {
     final VideoPlayerController? controller = _controller;
     if (controller == null || !_videoReady || _photoMode) {
       return const SizedBox(height: 6);
+    }
+    if (portraitMockup) {
+      // Mockup 02: centre bold mono timecode only — no file
+      // name / Source cluster. Tap toggles play/pause.
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _togglePlay,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+          child: Center(
+            child: ValueListenableBuilder<VideoPlayerValue>(
+              valueListenable: controller,
+              builder: (BuildContext context,
+                  VideoPlayerValue value, Widget? child) {
+                final int positionMs =
+                    (!_previewingExport && _clips.isNotEmpty)
+                        ? _editPositionMs(
+                            value.position.inMilliseconds)
+                        : value.position.inMilliseconds;
+                return Text(
+                  _nxTimecode(positionMs),
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.2,
+                    color: _nxWhite,
+                    fontFeatures: <FontFeature>[
+                      FontFeature.tabularFigures(),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
     }
     final String fileName = _clips.isEmpty
         ? ''
@@ -44415,7 +44380,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
             return Stack(
               children: <Widget>[
-                if (!fullBleed) ...<Widget>[
+                if (!fullBleed && !nexora) ...<Widget>[
                   corner(true, true),
                   corner(true, false),
                   corner(false, true),
@@ -44520,8 +44485,11 @@ class _EditorScreenState extends State<EditorScreen> {
     const BoxDecoration fullBleedDecoration = BoxDecoration(
       gradient: VydraColors.stageFlat,
     );
-    final BorderRadius stageRadius =
-        (fullBleed || nexora) ? BorderRadius.zero : VydraRadii.sheetRadius;
+    final BorderRadius stageRadius = fullBleed
+        ? BorderRadius.zero
+        : (nexora
+            ? BorderRadius.circular(18)
+            : VydraRadii.sheetRadius);
     final BoxDecoration effectiveDecoration = nexora
         ? const BoxDecoration(color: Color(0xFF101010))
         : (fullBleed ? fullBleedDecoration : stageDecoration);
