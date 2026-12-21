@@ -362,7 +362,7 @@ class _ChromeEmblemPainter extends CustomPainter {
           p(0.5, 0.5),
           0.40 * s,
           Paint()
-            ..color = Colors.white.withValues(alpha: 0.16)
+            ..color = VydraColors.audioGreen.withValues(alpha: 0.35)
             ..style = PaintingStyle.stroke
             ..strokeWidth = 0.018 * s,
         );
@@ -377,7 +377,7 @@ class _ChromeEmblemPainter extends CustomPainter {
               Rect.fromLTWH(x, (s - h) / 2, 0.055 * s, h),
               Radius.circular(0.03 * s),
             ),
-            whiteFill,
+            Paint()..color = VydraColors.audioGreen,
           );
         }
       default: // 'clapper'
@@ -564,7 +564,7 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
     tagline: 'Grade, sharpen and steady the picture.',
     tools: <EditorTool>[
       EditorTool('Color Studio', Icons.palette),
-      EditorTool('Clarity & Sharpen', Icons.contrast),
+      EditorTool('Clarity & Sharpen', Icons.deblur),
       EditorTool('Perspective', Icons.transform),
       EditorTool('Motion Blur', Icons.blur_on),
       EditorTool('LockSteady', Icons.center_focus_strong),
@@ -3086,7 +3086,9 @@ class _ProjectCard extends StatelessWidget {
                                           ? Icons.dashboard_customize_outlined
                                           : Icons.movie_outlined,
                               size: 11,
-                              color: VydraColors.textTertiary,
+                              color: project.isAudio
+                                  ? VydraColors.audioGreen
+                                  : VydraColors.textTertiary,
                             ),
                             const SizedBox(width: 5),
                             Expanded(
@@ -10996,7 +10998,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     (id: 'overlay', icon: Icons.picture_in_picture_alt_outlined, label: 'Overlay'),
                     (id: 'effects', icon: Icons.auto_awesome, label: 'Effects'),
                     (id: 'audio', icon: Icons.music_note_outlined, label: 'Audio'),
-                    (id: 'colour', icon: Icons.contrast, label: 'Colour'),
+                    (id: 'colour', icon: Icons.palette_outlined, label: 'Colour'),
                     (id: 'more', icon: Icons.more_horiz, label: 'More'),
                   ])
                     Expanded(
@@ -11072,9 +11074,14 @@ class _EditorScreenState extends State<EditorScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
-              Icon(icon,
-                  size: 21,
-                  color: _nxWhite),
+              if (id == 'colour')
+                ShaderMask(
+                  shaderCallback: (Rect bounds) =>
+                      VydraColors.primaryGradient.createShader(bounds),
+                  child: Icon(icon, size: 21, color: Colors.white),
+                )
+              else
+                Icon(icon, size: 21, color: _nxWhite),
               const SizedBox(height: 3),
               Text(
                 label,
@@ -12258,7 +12265,7 @@ class _EditorScreenState extends State<EditorScreen> {
               'Auto Grade',
               _autoGrading ? null : _applyAutoGrade,
             ),
-            _nxActionRow(Icons.contrast, 'Clarity & Sharpen', () {
+            _nxActionRow(Icons.deblur, 'Clarity & Sharpen', () {
               setState(() {
                 _nxRail = 'adjust';
                 _tab = 1;
@@ -13583,7 +13590,7 @@ class _EditorScreenState extends State<EditorScreen> {
           } : null),
           (icon: Icons.color_lens_outlined, label: 'Color Mix', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.filter_alt_outlined, label: 'Qualifier', selected: false, onTap: _openPhotoAdjustmentTools),
-          (icon: Icons.contrast, label: 'Blend If', selected: false, onTap: _openPhotoAdjustmentTools),
+          (icon: Icons.gradient, label: 'Blend If', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.show_chart, label: 'Curves', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.auto_awesome, label: 'Enhancer', selected: _photoPanel == 'enhancer', onTap: _photoOpenEnhancer),
           (icon: Icons.face_retouching_natural, label: 'Skin Retouch', selected: _photoPanel == 'skinretouch', onTap: _photoOpenSkinRetouch),
@@ -24367,6 +24374,18 @@ class _EditorScreenState extends State<EditorScreen> {
       );
     }
 
+    LinearGradient _lookGradient(String id) => switch (id) {
+          'cinematic' => const LinearGradient(colors: <Color>[Color(0xFF0F766E), Color(0xFFF59E0B)]),
+          'warm' => const LinearGradient(colors: <Color>[Color(0xFFF97316), Color(0xFFFACC15)]),
+          'cold' => const LinearGradient(colors: <Color>[Color(0xFF2563EB), Color(0xFF22D3EE)]),
+          'vivid' => const LinearGradient(colors: <Color>[Color(0xFFDB2777), Color(0xFF7C3AED)]),
+          'fade' => const LinearGradient(colors: <Color>[Color(0xFFF9A8D4), Color(0xFF93C5FD)]),
+          'mono' => const LinearGradient(colors: <Color>[Color(0xFF374151), Color(0xFF9CA3AF)]),
+          'punch' => const LinearGradient(colors: <Color>[Color(0xFFDC2626), Color(0xFF2563EB)]),
+          'soft' => const LinearGradient(colors: <Color>[Color(0xFFA7F3D0), Color(0xFFFBCFE8)]),
+          _ => VydraColors.primaryGradient,
+        };
+
     // The Looks strip: live thumbnails of the playhead frame
     // through each preset (Original first). Tapping one applies
     // it as a single undoable step.
@@ -24415,13 +24434,18 @@ class _EditorScreenState extends State<EditorScreen> {
                                       : VydraColors.border,
                                   width: active ? 2 : 1,
                                 ),
-                                color: VydraColors.surfaceOverlay,
+                                gradient: thumb == null
+                                    ? _lookGradient(look.id)
+                                    : null,
+                                color: thumb == null
+                                    ? null
+                                    : VydraColors.surfaceOverlay,
                               ),
                               child: thumb == null
                                   ? const Icon(
-                                      Icons.image_outlined,
+                                      Icons.palette_outlined,
                                       size: 18,
-                                      color: VydraColors.textTertiary,
+                                      color: Colors.white,
                                     )
                                   : ClipRRect(
                                       borderRadius:
@@ -24622,7 +24646,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // The three colour wheels (Shadows / Midtones / Highlights).
     Widget wheelsRow() {
       const List<String> names = <String>[
-        'Shadows',
+        'Lift',
         'Midtones',
         'Highlights',
       ];
@@ -24761,13 +24785,13 @@ class _EditorScreenState extends State<EditorScreen> {
               gradient: kGradTint,
             ),
           ]),
-          section('Colour Wheels', Icons.blur_circular, null, <Widget>[
+          section('Colour Balance', Icons.palette_outlined, null, <Widget>[
             wheelsRow(),
             const Padding(
               padding: EdgeInsets.only(top: 6),
               child: Text(
-                'Drag a wheel\'s puck toward a colour to tint that '
-                'range; double-tap a wheel to reset it.',
+                'Drag a puck toward a colour to tint that range; '
+                'double-tap to reset it.',
                 style: TextStyle(
                   fontSize: 11,
                   color: VydraColors.textTertiary,
@@ -42136,7 +42160,7 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
           chip(
             'Matte view',
-            Icons.contrast,
+            Icons.layers_outlined,
             _qualifierMatte,
             () {
               setState(() {
