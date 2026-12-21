@@ -3,5 +3,5 @@
     <!-- Sampled from the supplied icon art's own glossy black
          (edge midpoints, make_icon_raster.py) so the adaptive
          icon's solid background blends into the art. -->
-    <color name="ic_launcher_background">#161619</color>
+    <color name="ic_launcher_background">#101010</color>
 </resources>

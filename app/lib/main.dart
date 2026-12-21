@@ -46,14 +46,14 @@ List<int> _decodeModelBase64(String encoded) =>
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // LANDSCAPE-ONLY (Sheroz, 2026-12-10: "make the whole app
-  // landscape not portrait" — like a game). The manifest
-  // locks sensorLandscape; this is the Flutter-side belt to
-  // that braces. Portrait layouts remain in code, dormant.
+  // PORTRAIT-ONLY (Sheroz, 2026-12-21: "skip landscape
+  // mode"). The manifest locks sensorPortrait; this is the
+  // Flutter-side belt to that braces. Landscape layouts
+  // remain in code, dormant.
   await SystemChrome.setPreferredOrientations(
     const <DeviceOrientation>[
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
     ],
   );
   // PERF (2026-12-18): the bundled Playfair serif used to be
@@ -1702,64 +1702,83 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         ),
       ],
     );
-    final Widget hero = Container(
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: <Color>[
-            Color(0xFF2A2E35),
-            Color(0xFF15171B),
-            Color(0xFF0B0C0E),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: VydraColors.border),
-      ),
-      padding: const EdgeInsets.all(18),
-      child: Row(
-        children: <Widget>[
-          const ChromeEmblem(kind: 'clapper', size: 64),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                const Text(
-                  'Create something\nworth watching',
-                  style: TextStyle(
-                    fontSize: 19,
-                    height: 1.2,
-                    fontWeight: FontWeight.w800,
-                    color: VydraColors.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Edit by hand — or tell your AI what to make.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: VydraColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: () => _createProject('video'),
-                  icon: const Icon(Icons.add, size: 16),
-                  label: const Text('New Video'),
-                ),
-              ],
-            ),
+    final int hour = DateTime.now().hour;
+    final String greeting = hour < 12
+        ? 'Good morning'
+        : (hour < 17 ? 'Good afternoon' : 'Good evening');
+    final Widget hero = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Text(
+          greeting,
+          style: const TextStyle(
+            fontSize: 13,
+            color: VydraColors.textSecondary,
           ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 2),
+        const Text(
+          'Create something worth watching',
+          style: TextStyle(
+            fontSize: 24,
+            height: 1.15,
+            fontWeight: FontWeight.w800,
+            color: VydraColors.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 14),
+        FilledButton.icon(
+          onPressed: () => _createProject('video'),
+          icon: const Icon(Icons.add, size: 18),
+          label: const Text('New Project'),
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.white,
+            foregroundColor: const Color(0xFF101010),
+            padding: const EdgeInsets.symmetric(vertical: 15),
+            textStyle: const TextStyle(
+                fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
     );
     Widget tile(String emblem, String name, String tagline, int tab) {
-      return Expanded(
-        child: _StudioCard(
-          emblem: emblem,
-          name: name,
-          tagline: tagline,
+      return Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        decoration: BoxDecoration(
+          color: VydraColors.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: ListTile(
+          leading: Icon(
+            switch (name) {
+              'Video' => Icons.movie_outlined,
+              'Photo' => Icons.image_outlined,
+              'Design' => Icons.dashboard_customize_outlined,
+              'Audio' => Icons.music_note_outlined,
+              _ => Icons.auto_awesome,
+            },
+            color: VydraColors.textPrimary,
+          ),
+          title: Text(
+            name,
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textPrimary,
+            ),
+          ),
+          subtitle: Text(
+            tagline,
+            style: const TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
+          ),
+          trailing: const Icon(
+            Icons.chevron_right,
+            color: VydraColors.textTertiary,
+          ),
           onTap: () => _selectShellTab(tab),
         ),
       );
@@ -1768,32 +1787,11 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     final Widget tiles = Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            tile('clapper', 'Video', 'Trim • Cut • Grade', 1),
-            const SizedBox(width: 12),
-            tile('photo', 'Photo', 'Layers • Adjust • Mask', 2),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            tile('photo', 'Design', 'Posters • Covers • Free canvas', 8),
-            const SizedBox(width: 12),
-            tile('audio', 'Audio', 'Mix • Polish • Master', 3),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            tile('logo', 'AI Studio', 'Your AI drives the edit', 4),
-            const SizedBox(width: 12),
-            const Expanded(child: SizedBox()),
-          ],
-        ),
+        tile('clapper', 'Video', 'Trim • Cut • Grade', 1),
+        tile('photo', 'Photo', 'Layers • Adjust • Mask', 2),
+        tile('photo', 'Design', 'Posters • Covers • Free canvas', 8),
+        tile('audio', 'Audio', 'Mix • Polish • Master', 3),
+        tile('logo', 'AI Studio', 'Your AI drives the edit', 4),
       ],
     );
     final Widget projectsHead = Row(
@@ -3621,6 +3619,12 @@ class _EditorScreenState extends State<EditorScreen> {
   /// preview. A tool panel replaces it, exactly as a panel
   /// replaces the tools strip.
   bool _nxPortraitInspectorOpen = false;
+
+  /// Portrait family toggle (Sheroz, 2026-12-21): null =
+  /// main bottom row (Trim/Text/Overlay/Effects/Audio/
+  /// Colour/More); a family id = that family's tools
+  /// replace the main row. Tap same family/X -> null.
+  String? _nxFamily;
 
   /// Whether the trim sliders are expanded above the Edit tools dock.
   bool _trimOpen = false;
@@ -10168,13 +10172,13 @@ class _EditorScreenState extends State<EditorScreen> {
   // eye/lock track toggles, a live level meter, V1 crop /
   // blend / opacity) is omitted or honestly labelled.
   // ------------------------------------------------------------------
-  static const Color _nxBg = Color(0xFF0B0C0E);
-  static const Color _nxPanel = Color(0xFF15171B);
-  static const Color _nxPanel2 = Color(0xFF1D2025);
-  static const Color _nxSilver = Color(0xFFD8DCE2);
-  static const Color _nxMuted = Color(0xFF9299A3);
-  static const Color _nxLine = Color(0xFF2B3037);
-  static const Color _nxBlue = Color(0xFF2E9BFF);
+  static const Color _nxBg = Color(0xFF101010);
+  static const Color _nxPanel = Color(0xFF1A1A1A);
+  static const Color _nxPanel2 = Color(0xFF262626);
+  static const Color _nxSilver = Color(0xFFF5F5F5);
+  static const Color _nxMuted = Color(0xFF9A9A9E);
+  static const Color _nxLine = Color(0xFF2C2C2E);
+  static const Color _nxBlue = Color(0xFF2E7CF6);
 
   bool get _nxShowTimeline =>
       !widget.project.isPhoto &&
@@ -10735,42 +10739,23 @@ class _EditorScreenState extends State<EditorScreen> {
             size: 16,
             box: 30,
           ),
-          const Text(
-            'V',
-            style: TextStyle(
-              fontSize: 21,
-              fontWeight: FontWeight.w900,
-              fontStyle: FontStyle.italic,
-              color: _nxSilver,
-            ),
-          ),
-          const SizedBox(width: 6),
+          _nxIconBtn(Icons.undo, 'Undo',
+              _undoStack.isEmpty ? null : _undo,
+              box: 30),
+          _nxIconBtn(Icons.redo, 'Redo',
+              _redoStack.isEmpty ? null : _redo,
+              box: 30),
+          const SizedBox(width: 4),
           Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                const Text(
-                  'VYDRA STUDIO',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.8,
-                    color: _nxSilver,
-                  ),
-                ),
-                Text(
-                  widget.project.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 10.5,
-                    color: _nxMuted,
-                  ),
-                ),
-              ],
+            child: Text(
+              widget.project.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: _nxSilver,
+              ),
             ),
           ),
           GestureDetector(
@@ -10807,40 +10792,25 @@ class _EditorScreenState extends State<EditorScreen> {
               HapticFeedback.selectionClick();
               setState(() {
                 _tab = 5;
+                _nxFamily = null;
                 _nxPortraitInspectorOpen = false;
                 _nxClosePanels();
               });
             },
             child: Container(
               padding:
-                  const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: <Color>[
-                    Color(0xFFF2F4F7),
-                    Color(0xFFC9CED6),
-                    Color(0xFF9EA7B3),
-                  ],
-                ),
+                color: _nxBlue,
                 borderRadius: BorderRadius.circular(999),
               ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(Icons.file_upload_outlined,
-                      size: 14, color: Color(0xFF15171B)),
-                  SizedBox(width: 4),
-                  Text(
-                    'Export',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xFF15171B),
-                    ),
-                  ),
-                ],
+              child: const Text(
+                'Export',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
               ),
             ),
           ),
@@ -10852,95 +10822,275 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The bottom family strip: the landscape rail turned
-  /// horizontal. Ten families at 58dp = 580dp of scrollable
-  /// strip at 360dp; the selected family carries the blue
-  /// selection treatment, every label always visible.
+  /// Portrait family toggle (Sheroz, 2026-12-21): tap a
+  /// family and its tools REPLACE the main bottom row;
+  /// tap the same family again (or X) and the main row
+  /// returns. No stacking over the preview.
+  void _nxTapFamily(String id) {
+    HapticFeedback.selectionClick();
+    if (_nxFamily == id) {
+      setState(() {
+        _nxFamily = null;
+        _nxClosePanels();
+        _nxPortraitInspectorOpen = false;
+      });
+      return;
+    }
+    setState(() {
+      _nxFamily = id;
+      _nxRail = switch (id) {
+        'colour' => 'adjust',
+        'overlay' => 'stickers',
+        _ => id,
+      };
+      _nxPortraitInspectorOpen = false;
+      _nxClosePanels();
+      _tab = switch (id) {
+        'effects' || 'overlay' || 'stickers' || 'transitions' => 2,
+        'audio' => 3,
+        'colour' || 'filters' || 'adjust' => 1,
+        'ai' => 4,
+        _ => 0,
+      };
+    });
+    if (_tab == 1) _scheduleGradedStill();
+  }
+
+  List<Widget> _nxFamilyTools(String id) {
+    switch (id) {
+      case 'trim':
+        return <Widget>[
+          _DockTile(icon: Icons.call_split, label: 'Split',
+              alwaysLabel: true,
+              onTap: _clips.isEmpty ? null : _splitAtPlayhead),
+          _DockTile(icon: Icons.speed, label: 'Speed',
+              alwaysLabel: true, selected: _speedOpen,
+              onTap: _toggleSpeedPanel),
+          _DockTile(icon: Icons.delete_outline, label: 'Delete',
+              alwaysLabel: true,
+              onTap: _validSelectedClip == null ? null : _deleteSelectedClip),
+          _DockTile(icon: Icons.copy_outlined, label: 'Duplicate',
+              alwaysLabel: true,
+              onTap: _clips.isEmpty ? null : _nxDuplicateSelection),
+          _DockTile(icon: Icons.ac_unit, label: 'Freeze',
+              alwaysLabel: true,
+              onTap: _canTrim ? _freezeFrame : null),
+          _DockTile(icon: Icons.swap_horiz, label: 'Replace',
+              alwaysLabel: true,
+              onTap: _importing ? null : _onImportTileTap),
+          _DockTile(icon: Icons.content_cut, label: 'Trim',
+              alwaysLabel: true, selected: _trimOpen,
+              onTap: _toggleTrim),
+        ];
+      case 'text':
+        return <Widget>[
+          _DockTile(icon: Icons.text_fields, label: 'Text',
+              alwaysLabel: true, selected: _textOpen,
+              onTap: _toggleTextPanel),
+          _DockTile(icon: Icons.add, label: 'Add Text',
+              alwaysLabel: true,
+              onTap: _canTrim ? _addText : null),
+          _DockTile(icon: Icons.closed_caption_outlined,
+              label: 'Captions', alwaysLabel: true,
+              selected: _captionsOpen,
+              onTap: _toggleCaptionsPanel),
+        ];
+      case 'overlay':
+        return <Widget>[
+          _DockTile(icon: Icons.layers_outlined, label: 'Overlays',
+              alwaysLabel: true, selected: _fxPanel == 'overlays',
+              onTap: () => _toggleFxPanel('overlays')),
+          _DockTile(icon: Icons.category_outlined, label: 'Shapes',
+              alwaysLabel: true, selected: _fxPanel == 'shapes',
+              onTap: () => _toggleFxPanel('shapes')),
+          _DockTile(icon: Icons.grain, label: 'Particles',
+              alwaysLabel: true, selected: _fxPanel == 'particles',
+              onTap: () => _toggleFxPanel('particles')),
+          _DockTile(icon: Icons.file_upload_outlined, label: 'Import',
+              alwaysLabel: true,
+              onTap: _importing ? null : _onImportTileTap),
+        ];
+      case 'more':
+        return <Widget>[
+          for (final ({String id, IconData icon, String label}) item
+              in const <({String id, IconData icon, String label})>[
+            (id: 'media', icon: Icons.movie_creation_outlined, label: 'Media'),
+            (id: 'transitions', icon: Icons.swap_horiz, label: 'Transitions'),
+            (id: 'filters', icon: Icons.filter_vintage_outlined, label: 'Filters'),
+            (id: 'stickers', icon: Icons.emoji_emotions_outlined, label: 'Stickers'),
+            (id: 'ai', icon: Icons.auto_awesome, label: 'AI Studio'),
+            (id: 'inspector', icon: Icons.tune, label: 'Inspector'),
+            (id: 'export', icon: Icons.ios_share, label: 'Export'),
+          ])
+            _DockTile(
+              icon: item.icon,
+              label: item.label,
+              alwaysLabel: true,
+              onTap: () {
+                if (item.id == 'export') {
+                  setState(() {
+                    _tab = 5;
+                    _nxFamily = null;
+                    _nxClosePanels();
+                  });
+                } else if (item.id == 'inspector') {
+                  setState(() {
+                    _nxFamily = null;
+                    _nxClosePanels();
+                    _nxPortraitInspectorOpen = true;
+                  });
+                } else {
+                  _nxTapFamily(item.id);
+                }
+              },
+            ),
+        ];
+      case 'media':
+        return <Widget>[
+          _DockTile(icon: Icons.file_upload_outlined, label: 'Import',
+              alwaysLabel: true,
+              onTap: _importing ? null : _onImportTileTap),
+          _DockTile(icon: Icons.content_cut, label: 'Trim',
+              alwaysLabel: true, selected: _trimOpen,
+              onTap: _toggleTrim),
+          _DockTile(icon: Icons.call_split, label: 'Split',
+              alwaysLabel: true,
+              onTap: _clips.isEmpty ? null : _splitAtPlayhead),
+          _DockTile(icon: Icons.photo_camera_outlined, label: 'Freeze',
+              alwaysLabel: true,
+              onTap: _canTrim ? _freezeFrame : null),
+        ];
+      default:
+        // Effects / Audio / Colour / Transitions / Filters /
+        // Stickers / AI: the tab's real tool tiles.
+        return _stripTiles();
+    }
+  }
+
+  String _nxFamilyLabel(String id) => switch (id) {
+        'trim' => 'Trim',
+        'text' => 'Text',
+        'overlay' => 'Overlay',
+        'effects' => 'Effects',
+        'audio' => 'Audio',
+        'colour' => 'Colour',
+        'more' => 'More',
+        'media' => 'Media',
+        'transitions' => 'Transitions',
+        'filters' => 'Filters',
+        'stickers' => 'Stickers',
+        'ai' => 'AI Studio',
+        _ => id,
+      };
+
+  /// The bottom row: MAIN families, or the open family's
+  /// tools replacing them (chip + X returns to main).
   Widget _buildNxFamilyBar() {
-    const List<({String id, IconData icon, String label})> items =
-        <({String id, IconData icon, String label})>[
-      (id: 'media', icon: Icons.movie_creation_outlined, label: 'Media'),
-      (id: 'audio', icon: Icons.music_note_outlined, label: 'Audio'),
-      (id: 'text', icon: Icons.text_fields, label: 'Text'),
-      (id: 'effects', icon: Icons.star_outline, label: 'Effects'),
-      (
-        id: 'transitions',
-        icon: Icons.swap_horiz,
-        label: 'Transitions'
-      ),
-      (id: 'filters', icon: Icons.filter_vintage_outlined, label: 'Filters'),
-      (id: 'adjust', icon: Icons.tune, label: 'Adjust'),
-      (id: 'stickers', icon: Icons.emoji_emotions_outlined, label: 'Stickers'),
-      (id: 'ai', icon: Icons.auto_awesome, label: 'AI Studio'),
-      (id: 'export', icon: Icons.ios_share, label: 'Export'),
-    ];
+    final String? family = _nxFamily;
     return Container(
       decoration: const BoxDecoration(
         color: _nxPanel,
         border: Border(top: BorderSide(color: _nxLine)),
       ),
       padding: const EdgeInsets.fromLTRB(4, 5, 4, 7),
-      child: SizedBox(
-        height: 50,
-        child: ListView(
-          scrollDirection: Axis.horizontal,
-          children: <Widget>[
-            for (final ({String id, IconData icon, String label}) item
-                in items)
-              _nxFamilyItem(item.id, item.icon, item.label),
-          ],
-        ),
-      ),
+      child: family == null
+          ? SizedBox(
+              height: 52,
+              child: Row(
+                children: <Widget>[
+                  for (final ({String id, IconData icon, String label})
+                      item in const <({
+                    String id,
+                    IconData icon,
+                    String label
+                  })>[
+                    (id: 'trim', icon: Icons.content_cut, label: 'Trim'),
+                    (id: 'text', icon: Icons.text_fields, label: 'Text'),
+                    (id: 'overlay', icon: Icons.layers_outlined, label: 'Overlay'),
+                    (id: 'effects', icon: Icons.auto_fix_high_outlined, label: 'Effects'),
+                    (id: 'audio', icon: Icons.music_note_outlined, label: 'Audio'),
+                    (id: 'colour', icon: Icons.palette_outlined, label: 'Colour'),
+                    (id: 'more', icon: Icons.more_horiz, label: 'More'),
+                  ])
+                    Expanded(
+                        child: _nxFamilyItem(item.id, item.icon, item.label)),
+                ],
+              ),
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _nxTapFamily(family),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: _nxBlue,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          _nxFamilyLabel(family),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    _nxIconBtn(Icons.close, 'Close family',
+                        () => _nxTapFamily(family),
+                        size: 17, box: 32),
+                  ],
+                ),
+                SizedBox(
+                  height: 56,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    children: _nxFamilyTools(family),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 
   Widget _nxFamilyItem(String id, IconData icon, String label) {
-    final bool selected =
-        id == 'export' ? _tab == 5 : (_nxRail == id && _tab != 5);
+    final bool selected = _nxFamily == id;
     return Semantics(
       button: true,
       selected: selected,
       label: label,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () {
-          if (id == 'export') {
-            HapticFeedback.selectionClick();
-            setState(() {
-              _tab = 5;
-              _nxPortraitInspectorOpen = false;
-              _nxClosePanels();
-            });
-          } else {
-            _nxSelectRail(id);
-          }
-        },
+        onTap: () => _nxTapFamily(id),
         child: Container(
-          width: 58,
-          margin: const EdgeInsets.symmetric(horizontal: 2),
+          margin: const EdgeInsets.symmetric(horizontal: 1),
           decoration: BoxDecoration(
             color: selected
                 ? _nxBlue.withValues(alpha: 0.16)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: selected
-                  ? _nxBlue.withValues(alpha: 0.55)
-                  : Colors.transparent,
-            ),
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
-              Icon(icon,
-                  size: 19, color: selected ? _nxBlue : _nxMuted),
-              const SizedBox(height: 2),
+              Icon(icon, size: 20, color: selected ? _nxBlue : _nxMuted),
+              const SizedBox(height: 3),
               Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 8.5,
+                  fontSize: 10,
                   fontWeight:
                       selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected ? _nxSilver : _nxMuted,
@@ -13475,7 +13625,7 @@ class _EditorScreenState extends State<EditorScreen> {
             }
             if (_photoPanel != 'adjust') _togglePhotoPanel('adjust');
           } : null),
-          (icon: Icons.color_lens_outlined, label: 'Colour Mixer', selected: false, onTap: _openPhotoAdjustmentTools),
+          (icon: Icons.color_lens_outlined, label: 'Color Mix', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.filter_alt_outlined, label: 'Qualifier', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.contrast, label: 'Blend If', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.show_chart, label: 'Curves', selected: false, onTap: _openPhotoAdjustmentTools),
@@ -14106,8 +14256,7 @@ class _EditorScreenState extends State<EditorScreen> {
               // the same measured budget as the quick dock.
               final bool tabDockWanted = active == null &&
                   _tab != 5 &&
-                  !(nxPortrait && _nxPortraitInspectorOpen) &&
-                  !(nxPortrait && _nxRail == 'media');
+                  !nxPortrait;
               final double tabDockH = tabDockWanted ? 62 : 0;
               double dockHeight = 0;
               bool dockCards = false;
@@ -14145,23 +14294,25 @@ class _EditorScreenState extends State<EditorScreen> {
                       height: photoStageH,
                       child: _buildPreview(fill: true, fullBleed: true),
                     )
+                  else if (nxPortrait)
+                    // Fixed preview height: opening a family /
+                    // panel never shrinks the picture.
+                    SizedBox(
+                      height: constraints.maxHeight * 0.44,
+                      child: Padding(
+                        padding: EdgeInsets.zero,
+                        child: _buildPreview(fill: true, nexora: true),
+                      ),
+                    )
                   else
                     Expanded(
                       flex: panelExpanded ? 1 : 11,
-                      child: nxPortrait
-                          ? Padding(
-                              padding:
-                                  const EdgeInsets.fromLTRB(8, 8, 8, 0),
-                              child: _buildPreview(
-                                  fill: true, nexora: true),
-                            )
-                          : _buildPreview(fill: true, fullBleed: true),
+                      child: _buildPreview(fill: true, fullBleed: true),
                     ),
                   if (_photoMode)
                     _buildPhotoDevelopBar()
                   else
                     _buildStageInfoRow(),
-                  if (nxPortrait) _buildNxInspectorStrip(),
                   if (active != null && _photoMode)
                     Expanded(
                       child: Padding(
@@ -14189,8 +14340,13 @@ class _EditorScreenState extends State<EditorScreen> {
                       _buildNxInspector(embedded: true),
                       panelExpanded,
                     )
-                  else if (nxPortrait && _nxRail == 'media')
+                  else if (nxPortrait && _nxFamily == 'media')
                     _buildNxPortraitMediaPanel(),
+                  if (nxPortrait &&
+                      active == null &&
+                      !_nxPortraitInspectorOpen &&
+                      _nxFamily != 'media')
+                    const Spacer(),
                   if (_showTimeline)
                     if (nxPortrait)
                       Container(
@@ -24672,7 +24828,7 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ]),
-          section('Color Tools', Icons.tune, 'tools', <Widget>[
+          section('Color Mix', Icons.tune, 'tools', <Widget>[
                   const Padding(
                     padding: EdgeInsets.only(top: 4, bottom: 2),
                     child: Text(
@@ -32202,16 +32358,17 @@ class _EditorScreenState extends State<EditorScreen> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
-                color: muted
-                    ? VydraColors.textTertiary
-                    : VydraColors.textSecondary,
-              ),
+            Icon(
+              label.startsWith('V')
+                  ? Icons.movie_outlined
+                  : (label.startsWith('A')
+                      ? Icons.music_note_outlined
+                      : Icons.text_fields),
+              size: 14,
+              color: muted
+                  ? VydraColors.textTertiary
+                  : VydraColors.textSecondary,
+              semanticLabel: label,
             ),
             if (muteControl) ...<Widget>[
               const SizedBox(width: 2),
@@ -41678,7 +41835,7 @@ class _EditorScreenState extends State<EditorScreen> {
         value.toDouble(),
         -100,
         100,
-        '$value',
+        value > 0 ? '+$value' : '$value',
         (double v) {
           setState(() {
             _setPhotoLayer(
@@ -41872,7 +42029,7 @@ class _EditorScreenState extends State<EditorScreen> {
       // move; all-zero is a bit-exact no-op.
       const SizedBox(height: 10),
       const Text(
-        'Colour Mixer',
+        'Color Mix',
         style: TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w600,
@@ -44255,15 +44412,10 @@ class _EditorScreenState extends State<EditorScreen> {
     const BoxDecoration fullBleedDecoration = BoxDecoration(
       gradient: VydraColors.stageGloss,
     );
-    final BorderRadius stageRadius = fullBleed
-        ? BorderRadius.zero
-        : (nexora ? BorderRadius.circular(10) : VydraRadii.sheetRadius);
+    final BorderRadius stageRadius =
+        (fullBleed || nexora) ? BorderRadius.zero : VydraRadii.sheetRadius;
     final BoxDecoration effectiveDecoration = nexora
-        ? BoxDecoration(
-            color: const Color(0xFF050607),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: _nxLine),
-          )
+        ? const BoxDecoration(color: Color(0xFF101010))
         : (fullBleed ? fullBleedDecoration : stageDecoration);
     if (fill) {
       return Padding(

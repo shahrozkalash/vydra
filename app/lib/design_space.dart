@@ -52,7 +52,7 @@ class DesignLayer {
     this.h = 0.3,
     this.rotation = 0,
     this.opacity = 1,
-    this.color = 0xFF2E9BFF,
+    this.color = 0xFF2E7CF6,
     this.color2 = 0xFF0B0C0E,
     this.text = '',
     this.fontScale = 1,
@@ -109,7 +109,7 @@ class DesignLayer {
         h: (j['h'] as num?)?.toDouble() ?? 0.3,
         rotation: (j['rot'] as num?)?.toDouble() ?? 0,
         opacity: (j['op'] as num?)?.toDouble() ?? 1,
-        color: j['color'] as int? ?? 0xFF2E9BFF,
+        color: j['color'] as int? ?? 0xFF2E7CF6,
         color2: j['color2'] as int? ?? 0xFF0B0C0E,
         text: j['text'] as String? ?? '',
         fontScale: (j['fs'] as num?)?.toDouble() ?? 1,
@@ -230,7 +230,7 @@ DesignDoc designTemplate(String name, {String? heroPath}) {
         DesignLayer(
             id: _id(), type: 'badge', text: '-30%',
             x: 0.82, y: 0.3, w: 0.24, h: 0.12,
-            color: 0xFF2E9BFF),
+            color: 0xFF2E7CF6),
         txt('spec • spec • spec', 0.5, 0.93, 0.85, 0.9,
             0xFFD8DCE2),
       ]);
@@ -260,7 +260,7 @@ const List<String> kDesignTemplates = <String>[
 ];
 
 const List<int> kDesignPalette = <int>[
-  0xFFFFFFFF, 0xFFD8DCE2, 0xFF2E9BFF, 0xFF15171B,
+  0xFFFFFFFF, 0xFFD8DCE2, 0xFF2E7CF6, 0xFF15171B,
   0xFFE5484D, 0xFFFFB224, 0xFF30A46C, 0xFF8E4EC6,
 ];
 
@@ -528,7 +528,7 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
       case 'cutout':
         child = l.path == null
             ? Container(
-                color: const Color(0xFF232830),
+                color: const Color(0xFF262626),
                 alignment: Alignment.center,
                 child: const Column(
                   mainAxisSize: MainAxisSize.min,

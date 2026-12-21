@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
-/// Vydra design tokens — Stage 5 design system (locked 2026-12-03;
+/// Vydra design tokens — Lightroom palette (Sheroz, 2026-12-21):
+/// near-black #101010, panel #1A1A1A, raised #262626, white text,
+/// grey #9A9A9E, blue #2E7CF6 only selected/Export, flat fills,
+/// thin sliders with hollow white-ring thumbs. (Was Stage 5,
 /// palette revised 2026-12-04 to the user's monochrome reference;
 /// RESKINNED 2026-12-10 to silver monochrome (Sheroz's
 /// direction): near-black surfaces, silver (#D8DCE2) as the
@@ -23,50 +26,50 @@ class VydraColors {
 
   /// App/stage background — Aurora ink, a blue-black
   /// (#0A0D12) so the video is always the brightest element.
-  static const Color background = Color(0xFF0B0C0E);
+  static const Color background = Color(0xFF101010);
 
   /// Standard card/panel surface (#12161E).
-  static const Color surface = Color(0xFF15171B);
+  static const Color surface = Color(0xFF1A1A1A);
 
   /// Frosted panel surface (translucent ink, sits over the
   /// preview; the glass blur does the rest).
-  static const Color surfaceFrosted = Color(0xCC15171B);
+  static const Color surfaceFrosted = Color(0xCC1A1A1A);
 
   /// Raised surface (sheets, snackbars, menus; #1A1F29).
-  static const Color surfaceRaised = Color(0xFF1D2025);
+  static const Color surfaceRaised = Color(0xFF262626);
 
   /// Hairline borders/dividers — white at ~7%.
-  static const Color border = Color(0xFF2B3037);
+  static const Color border = Color(0xFF2C2C2E);
 
   /// The primary accent — silver (#D8DCE2): active tool,
   /// selected states, playhead, primary buttons, slider tracks.
   /// On dark surfaces it reads as a silver icon/label; as a fill
   /// (primary buttons, selection pill) it pairs with
   /// [onAccent] ink text.
-  static const Color accent = Color(0xFFD8DCE2);
+  static const Color accent = Color(0xFF2E7CF6);
 
   /// Accent at ~18% alpha (selection indicators, chips) — a
   /// subtle silver wash; also the selected tab's pill fill in
   /// the floating bars.
-  static const Color accentSoft = Color(0x2ED8DCE2);
+  static const Color accentSoft = Color(0x2E2E7CF6);
 
   /// Foreground on an accent fill — ink (silver button, ink text).
-  static const Color onAccent = Color(0xFF0B0C0E);
+  static const Color onAccent = Color(0xFFFFFFFF);
 
   /// The Pass accent — the same silver metal, reserved for
   /// AI Studio and Vydra Pass elements (the Pass pill,
   /// premium surfaces, AI tiles).
-  static const Color passAccent = Color(0xFFD8DCE2);
+  static const Color passAccent = Color(0xFF2E7CF6);
 
   /// Silver at ~18% alpha — the Pass pill's tinted fill.
-  static const Color passAccentSoft = Color(0x2ED8DCE2);
+  static const Color passAccentSoft = Color(0x2E2E7CF6);
 
   /// Flat accent — the flat counterpart of the gradient token
   /// (historically named silver from the chrome era; the VALUE
   /// is the current design's flat accent, Aurora mint): chip
   /// text/icons, selected outlines, anywhere a full gradient
   /// would be too much.
-  static const Color silver = Color(0xFFD8DCE2);
+  static const Color silver = Color(0xFFF5F5F5);
 
   /// The Aurora mint gradient — a bright-to-deep mint ramp
   /// (highlight #6FF5C0 → mint #2FE6A8 → deep #0E8A5F). Used
@@ -74,78 +77,39 @@ class VydraColors {
   /// shared gradient-button widget. (Historically named
   /// silverGradient from the chrome era; the VALUE is the
   /// current design's gradient.)
-  static const LinearGradient silverGradient = LinearGradient(
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-    colors: <Color>[
-      Color(0xFFF2F4F7),
-      Color(0xFFD8DCE2),
-      Color(0xFFC9CED6),
-      Color(0xFF9EA7B3),
-      Color(0xFF6B7280),
-    ],
-    stops: <double>[0.0, 0.3, 0.52, 0.78, 1.0],
-  );
+  static const LinearGradient silverGradient = LinearGradient(colors: <Color>[Color(0xFF2E7CF6), Color(0xFF2E7CF6)]);
 
   /// The Aurora violet gradient — the Pass/AI counterpart of
   /// [silverGradient] (bright #B3A8FF → violet #8B7CFF → deep
   /// #4636B4): the Premium screen's pill button and emblem.
-  static const LinearGradient passGradient = LinearGradient(
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-    colors: <Color>[
-      Color(0xFFF2F4F7),
-      Color(0xFFD8DCE2),
-      Color(0xFFC9CED6),
-      Color(0xFF9EA7B3),
-      Color(0xFF6B7280),
-    ],
-    stops: <double>[0.0, 0.3, 0.52, 0.78, 1.0],
-  );
+  static const LinearGradient passGradient = LinearGradient(colors: <Color>[Color(0xFF2E7CF6), Color(0xFF2E7CF6)]);
 
   /// A raised surface lit from above: [surface] with a soft white
   /// sheen at the top edge settling into [surfaceRaised] — the
   /// glossy-black half of the chrome look, for cards and the
   /// preview frame.
-  static const LinearGradient surfaceSheen = LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: <Color>[
-      Color(0xFF262A31),
-      surface,
-      surfaceRaised,
-    ],
-    stops: <double>[0.0, 0.4, 1.0],
-  );
+  static const LinearGradient surfaceSheen = LinearGradient(colors: <Color>[surface, surface]);
 
   /// Translucent dark fill for the floating-glass elements (the
   /// editor's tab bar and tools strip, the stage's import pills):
   /// dark enough to read as a surface, light enough that the
   /// frosted blur behind it shows through.
-  static const Color glassSurface = Color(0xB815171B);
+  static const Color glassSurface = Color(0xB81A1A1A);
 
   /// The glass tint as a top-lit gradient: a subtle sheen pooled at
   /// the top edge settling into [glassSurface] — for the blurred
   /// floating bars (tab bar, tools strip).
-  static const LinearGradient glassSheen = LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: <Color>[
-      Color(0xD12A2E35),
-      glassSurface,
-    ],
-    stops: <double>[0.0, 1.0],
-  );
+  static const LinearGradient glassSheen = LinearGradient(colors: <Color>[glassSurface, glassSurface]);
 
   /// The audio family's colour — Aurora mint (the design's
   /// primary accent): live audio waveforms and audio accents
   /// across the editors — A1/A-track peaks in the video
   /// editor, the Audio Editor's waveforms and track sliders.
-  static const Color audioMint = Color(0xFFD8DCE2);
+  static const Color audioMint = Color(0xFF2FBF71);
 
   /// The mint at rest: muted tracks and quiet waveform
   /// states.
-  static const Color audioMintMuted = Color(0xFF4A5058);
+  static const Color audioMintMuted = Color(0xFF1E5C3A);
 
   /// Hairline divider inside the glass tab bar, between tabs —
   /// white at ~8%.
@@ -154,33 +118,23 @@ class VydraColors {
   /// Fill of the selected tab's pill inside the glass bars —
   /// the Aurora mint at ~18%: the selected tab reads as a
   /// mint-tinted filled pill.
-  static const Color glassSelected = Color(0x2E2E9BFF);
+  static const Color glassSelected = Color(0x2E2E7CF6);
 
   /// The preview stage's gloss: a gentle diagonal light sweep,
   /// strongest at the top-left and fading down across a near-black
   /// base — the soft glass reflection of the reference look.
-  static const LinearGradient stageGloss = LinearGradient(
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-    colors: <Color>[
-      Color(0xFF262A31),
-      Color(0xFF1D2025),
-      surface,
-      Color(0xFF0B0C0E),
-    ],
-    stops: <double>[0.0, 0.35, 0.7, 1.0],
-  );
-  static const Color textPrimary = Color(0xFFF2F4F7);
-  static const Color textSecondary = Color(0xFF9EA7B3);
-  static const Color textTertiary = Color(0xFF6B7280);
+  static const LinearGradient stageGloss = LinearGradient(colors: <Color>[background, background]);
+  static const Color textPrimary = Color(0xFFFFFFFF);
+  static const Color textSecondary = Color(0xFF9A9A9E);
+  static const Color textTertiary = Color(0xFF6E6E73);
   static const Color error = Color(0xFFFF6B6B);
 
   /// Selection ONLY (Nexora silver language, +90): the one
   /// chromatic accent — selected nav/tab/tool, playhead,
   /// selection outlines. Never a fill for primary actions
   /// (those are silver) and never decoration.
-  static const Color selection = Color(0xFF2E9BFF);
-  static const Color selectionSoft = Color(0x2E2E9BFF);
+  static const Color selection = Color(0xFF2E7CF6);
+  static const Color selectionSoft = Color(0x2E2E7CF6);
 }
 
 /// Meaningful colour for tool tiles. AURORA RULE (2026-12-10):
@@ -192,93 +146,93 @@ class VydraColors {
 /// whose label is absent here keep the chrome treatment.
 const Map<String, Color> kToolAccentColors = <String, Color>{
   // Edit family — mint.
-  'Trim': Color(0xFFD8DCE2),
-  'Split': Color(0xFFD8DCE2),
-  'Import': Color(0xFFD8DCE2),
-  'Speed': Color(0xFFD8DCE2),
-  'Speed & Reverse': Color(0xFFD8DCE2),
-  'Text': Color(0xFFD8DCE2),
-  'Text Editor': Color(0xFFD8DCE2),
+  'Trim': Color(0xFFF5F5F5),
+  'Split': Color(0xFFF5F5F5),
+  'Import': Color(0xFFF5F5F5),
+  'Speed': Color(0xFFF5F5F5),
+  'Speed & Reverse': Color(0xFFF5F5F5),
+  'Text': Color(0xFFF5F5F5),
+  'Text Editor': Color(0xFFF5F5F5),
   // Color & Image family — mint.
-  'Adjust': Color(0xFFD8DCE2),
-  'Color Studio': Color(0xFFD8DCE2),
-  'Auto Grade': Color(0xFFD8DCE2),
-  'Reset': Color(0xFFD8DCE2),
-  'Clarity & Sharpen': Color(0xFFD8DCE2),
-  'Perspective': Color(0xFFD8DCE2),
-  'Color Tools': Color(0xFFD8DCE2),
-  'Mask Blur': Color(0xFFD8DCE2),
-  'Color Scopes': Color(0xFFD8DCE2),
-  'Motion Blur': Color(0xFFD8DCE2),
-  'LockSteady': Color(0xFFD8DCE2),
-  'Smart Continuity': Color(0xFFD8DCE2),
+  'Adjust': Color(0xFFF5F5F5),
+  'Color Studio': Color(0xFFF5F5F5),
+  'Auto Grade': Color(0xFFF5F5F5),
+  'Reset': Color(0xFFF5F5F5),
+  'Clarity & Sharpen': Color(0xFFF5F5F5),
+  'Perspective': Color(0xFFF5F5F5),
+  'Color Tools': Color(0xFFF5F5F5),
+  'Mask Blur': Color(0xFFF5F5F5),
+  'Color Scopes': Color(0xFFF5F5F5),
+  'Motion Blur': Color(0xFFF5F5F5),
+  'LockSteady': Color(0xFFF5F5F5),
+  'Smart Continuity': Color(0xFFF5F5F5),
   // Effects & Tracking family — mint (Chroma Key included:
   // Aurora has no exceptions in the dock).
-  'Auto Follow': Color(0xFFD8DCE2),
-  '3D Track': Color(0xFFD8DCE2),
-  'Overlays': Color(0xFFD8DCE2),
-  'Animation': Color(0xFFD8DCE2),
-  'Cutout': Color(0xFFD8DCE2),
-  'Nulls': Color(0xFFD8DCE2),
-  'Camera': Color(0xFFD8DCE2),
-  'Shapes': Color(0xFFD8DCE2),
-  'Particles': Color(0xFFD8DCE2),
-  'Chroma Key': Color(0xFFD8DCE2),
-  'Split Screen': Color(0xFFD8DCE2),
+  'Auto Follow': Color(0xFFF5F5F5),
+  '3D Track': Color(0xFFF5F5F5),
+  'Overlays': Color(0xFFF5F5F5),
+  'Animation': Color(0xFFF5F5F5),
+  'Cutout': Color(0xFFF5F5F5),
+  'Nulls': Color(0xFFF5F5F5),
+  'Camera': Color(0xFFF5F5F5),
+  'Shapes': Color(0xFFF5F5F5),
+  'Particles': Color(0xFFF5F5F5),
+  'Chroma Key': Color(0xFFF5F5F5),
+  'Split Screen': Color(0xFFF5F5F5),
   // Audio family — mint.
-  'Audio Tools': Color(0xFFD8DCE2),
-  'Volume Envelope': Color(0xFFD8DCE2),
-  'Beat Grid': Color(0xFFD8DCE2),
-  'Beat Pump': Color(0xFFD8DCE2),
-  'DJ Blend': Color(0xFFD8DCE2),
-  'Audio Split': Color(0xFFD8DCE2),
-  'Voice Enhance': Color(0xFFD8DCE2),
-  'Noise Reduce': Color(0xFFD8DCE2),
+  'Audio Tools': Color(0xFFF5F5F5),
+  'Volume Envelope': Color(0xFFF5F5F5),
+  'Beat Grid': Color(0xFFF5F5F5),
+  'Beat Pump': Color(0xFFF5F5F5),
+  'DJ Blend': Color(0xFFF5F5F5),
+  'Audio Split': Color(0xFFF5F5F5),
+  'Voice Enhance': Color(0xFFF5F5F5),
+  'Noise Reduce': Color(0xFFF5F5F5),
   // AI Studio family — violet (the secondary accent's only
   // home, with the Pass).
-  'Connect AI': Color(0xFFD8DCE2),
-  'Match This Edit': Color(0xFFD8DCE2),
-  'AI Edit Session': Color(0xFFD8DCE2),
-  'Brush Tracker': Color(0xFFD8DCE2),
-  'Object Remover': Color(0xFFD8DCE2),
-  'Best Thumbnail': Color(0xFFD8DCE2),
-  'Thumbnail': Color(0xFFD8DCE2),
-  'Background Jobs': Color(0xFFD8DCE2),
+  'Connect AI': Color(0xFFF5F5F5),
+  'Match This Edit': Color(0xFFF5F5F5),
+  'AI Edit Session': Color(0xFFF5F5F5),
+  'Brush Tracker': Color(0xFFF5F5F5),
+  'Object Remover': Color(0xFFF5F5F5),
+  'Best Thumbnail': Color(0xFFF5F5F5),
+  'Thumbnail': Color(0xFFF5F5F5),
+  'Background Jobs': Color(0xFFF5F5F5),
   // Export family — mint, except the Pass itself (violet).
-  'Vydra Pass': Color(0xFFD8DCE2),
-  'Quality Inspector': Color(0xFFD8DCE2),
-  'GIF Export': Color(0xFFD8DCE2),
-  'Platform Presets': Color(0xFFD8DCE2),
+  'Vydra Pass': Color(0xFFF5F5F5),
+  'Quality Inspector': Color(0xFFF5F5F5),
+  'GIF Export': Color(0xFFF5F5F5),
+  'Platform Presets': Color(0xFFF5F5F5),
   // Photo workspace tiles — mint.
-  'Layers': Color(0xFFD8DCE2),
-  'Add Photo': Color(0xFFD8DCE2),
-  'Add Text': Color(0xFFD8DCE2),
-  'Edit Text': Color(0xFFD8DCE2),
-  'Add Shape': Color(0xFFD8DCE2),
-  'Add Solid': Color(0xFFD8DCE2),
-  'Double Exposure': Color(0xFFD8DCE2),
-  'Add Adjustment': Color(0xFFD8DCE2),
-  'Layer Blend': Color(0xFFD8DCE2),
-  'Mask Brush': Color(0xFFD8DCE2),
-  'Canvas': Color(0xFFD8DCE2),
+  'Layers': Color(0xFFF5F5F5),
+  'Add Photo': Color(0xFFF5F5F5),
+  'Add Text': Color(0xFFF5F5F5),
+  'Edit Text': Color(0xFFF5F5F5),
+  'Add Shape': Color(0xFFF5F5F5),
+  'Add Solid': Color(0xFFF5F5F5),
+  'Double Exposure': Color(0xFFF5F5F5),
+  'Add Adjustment': Color(0xFFF5F5F5),
+  'Layer Blend': Color(0xFFF5F5F5),
+  'Mask Brush': Color(0xFFF5F5F5),
+  'Canvas': Color(0xFFF5F5F5),
 };
 
 /// The hue each main tab's icon takes when selected
 /// (Aurora: mint everywhere; AI Studio and Export & License —
 /// the Pass's tab — take the violet secondary).
 const Map<String, Color> kTabAccentColors = <String, Color>{
-  'Edit': Color(0xFFD8DCE2),
-  'Color & Image': Color(0xFFD8DCE2),
-  'Effects & Tracking': Color(0xFFD8DCE2),
-  'Audio': Color(0xFFD8DCE2),
-  'AI Studio': Color(0xFFD8DCE2),
-  'Export & License': Color(0xFFD8DCE2),
-  'Layers': Color(0xFFD8DCE2),
-  'Adjust': Color(0xFFD8DCE2),
-  'Mask': Color(0xFFD8DCE2),
-  'Text': Color(0xFFD8DCE2),
-  'Canvas': Color(0xFFD8DCE2),
-  'Export': Color(0xFFD8DCE2),
+  'Edit': Color(0xFFF5F5F5),
+  'Color & Image': Color(0xFFF5F5F5),
+  'Effects & Tracking': Color(0xFFF5F5F5),
+  'Audio': Color(0xFFF5F5F5),
+  'AI Studio': Color(0xFFF5F5F5),
+  'Export & License': Color(0xFFF5F5F5),
+  'Layers': Color(0xFFF5F5F5),
+  'Adjust': Color(0xFFF5F5F5),
+  'Mask': Color(0xFFF5F5F5),
+  'Text': Color(0xFFF5F5F5),
+  'Canvas': Color(0xFFF5F5F5),
+  'Export': Color(0xFFF5F5F5),
 };
 
 /// The eight HSL band colours, in kHslBandNames order (band
@@ -394,12 +348,12 @@ ThemeData buildVydraTheme() {
     ),
     // HDR-mockup sliders (+92): thin track, white round knob.
     sliderTheme: const SliderThemeData(
-      activeTrackColor: VydraColors.silver,
-      inactiveTrackColor: VydraColors.border,
+      activeTrackColor: Color(0xFF8E8E93),
+      inactiveTrackColor: Color(0xFF3A3A3C),
       thumbColor: Colors.white,
       overlayColor: VydraColors.selectionSoft,
-      trackHeight: 2.5,
-      thumbShape: RoundSliderThumbShape(enabledThumbRadius: 8),
+      trackHeight: 2,
+      thumbShape: VydraHollowThumbShape(),
       overlayShape: RoundSliderOverlayShape(overlayRadius: 16),
     ),
     navigationBarTheme: NavigationBarThemeData(
@@ -529,4 +483,44 @@ ThemeData buildVydraTheme() {
     ),
     dividerColor: VydraColors.border,
   );
+}
+
+
+/// Lightroom slider thumb: a hollow white ring (transparent
+/// centre) so the track/value shows through, per Sheroz's
+/// reference screenshots.
+class VydraHollowThumbShape extends SliderComponentShape {
+  const VydraHollowThumbShape({this.radius = 9});
+
+  final double radius;
+
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) =>
+      Size.fromRadius(radius);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    final Paint ring = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    final Paint fill = Paint()
+      ..color = const Color(0xFF1A1A1A)
+      ..style = PaintingStyle.fill;
+    context.canvas.drawCircle(center, radius - 1, fill);
+    context.canvas.drawCircle(center, radius - 1, ring);
+  }
 }

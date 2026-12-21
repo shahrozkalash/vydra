@@ -2214,8 +2214,8 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             // green block, darker still when the track is
             // muted; the waveform inside stays mint.
             color: track.muted
-                ? const Color(0xFF1D2025)
-                : const Color(0xFF262A31),
+                ? const Color(0xFF262626)
+                : const Color(0xFF1A1A1A),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: selected ? VydraColors.selection : VydraColors.border,
@@ -2261,14 +2261,14 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                   top: 0,
                   bottom: 0,
                   width: 5,
-                  child: Container(color: const Color(0x66D8DCE2)),
+                  child: Container(color: const Color(0x66FFFFFF)),
                 ),
                 Positioned(
                   right: 0,
                   top: 0,
                   bottom: 0,
                   width: 5,
-                  child: Container(color: const Color(0x66D8DCE2)),
+                  child: Container(color: const Color(0x66FFFFFF)),
                 ),
               ],
             ),
