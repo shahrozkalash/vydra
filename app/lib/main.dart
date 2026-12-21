@@ -10453,9 +10453,11 @@ class _EditorScreenState extends State<EditorScreen> {
     Color color = _nxWhite,
     double size = 19,
     double box = 34,
+    Color disabledColor = _nxLine,
   }) {
     return IconButton(
-      icon: Icon(icon, size: size, color: onPressed == null ? _nxLine : color),
+      icon: Icon(icon,
+          size: size, color: onPressed == null ? disabledColor : color),
       tooltip: tooltip,
       onPressed: onPressed,
       visualDensity: VisualDensity.compact,
@@ -10576,9 +10578,11 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
           const SizedBox(width: 14),
           _nxIconBtn(Icons.undo, 'Undo',
-              _undoStack.isEmpty ? null : _undo),
+              _undoStack.isEmpty ? null : _undo,
+              disabledColor: const Color(0xB3FFFFFF)),
           _nxIconBtn(Icons.redo, 'Redo',
-              _redoStack.isEmpty ? null : _redo),
+              _redoStack.isEmpty ? null : _redo,
+              disabledColor: const Color(0xB3FFFFFF)),
           const Spacer(),
           GestureDetector(
             onTap: _nxResolutionMenu,
@@ -10780,10 +10784,10 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
           _nxIconBtn(Icons.undo, 'Undo',
               _undoStack.isEmpty ? null : _undo,
-              box: 30),
+              box: 30, disabledColor: const Color(0xB3FFFFFF)),
           _nxIconBtn(Icons.redo, 'Redo',
               _redoStack.isEmpty ? null : _redo,
-              box: 30),
+              box: 30, disabledColor: const Color(0xB3FFFFFF)),
           // Mockup 02 main state: no title / Source / gear
           // clutter. Project name, export frame (Source /
           // aspect) and Settings live in More (see
@@ -14073,7 +14077,7 @@ class _EditorScreenState extends State<EditorScreen> {
     required bool mini,
     bool nexora = false,
   }) {
-    final double gapH = (mini || slim || nexora) ? 3 : 4;
+    double gapH = (mini || slim || nexora) ? 3 : 4;
     double v1 = nexora
         ? 26
         : ((_filmstripOpen && !_previewingExport)
@@ -14373,18 +14377,15 @@ class _EditorScreenState extends State<EditorScreen> {
                     // this timeline zone; preview is fixed.
                     Expanded(
                       child: _showTimeline
-                          ? Align(
-                              alignment: Alignment.topCenter,
-                              child: Container(
-                                margin: const EdgeInsets.fromLTRB(
-                                    8, 6, 8, 4),
-                                decoration:
-                                    vydraPanelDecoration(radius: 12),
-                                child: _buildTimeline(
-                                  slim: slim,
-                                  mini: mini,
-                                  portraitNexora: true,
-                                ),
+                          ? Container(
+                              margin:
+                                  const EdgeInsets.fromLTRB(8, 6, 8, 4),
+                              decoration:
+                                  vydraPanelDecoration(radius: 12),
+                              child: _buildTimeline(
+                                slim: slim,
+                                mini: mini,
+                                portraitNexora: true,
                               ),
                             )
                           : _buildNxEmptyTimeline(),
@@ -31531,7 +31532,26 @@ class _EditorScreenState extends State<EditorScreen> {
     bool mini = false,
     bool nexora = false,
     bool portraitNexora = false,
+    double? fillHeight,
   }) {
+    // Mockup 02 portrait: the timeline zone FILLS the space
+    // between timecode and bottom toolbar — measure it and
+    // scale lanes/gaps to fill, no dead gap below.
+    if (portraitNexora && fillHeight == null) {
+      return LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          return _buildTimeline(
+            slim: slim,
+            mini: mini,
+            nexora: nexora,
+            portraitNexora: true,
+            fillHeight: constraints.maxHeight.isFinite
+                ? constraints.maxHeight
+                : null,
+          );
+        },
+      );
+    }
     final VideoPlayerController controller = _controller!;
     final int totalMs =
         _previewingExport ? _durationMs : _editDurationMs;
@@ -31579,6 +31599,28 @@ class _EditorScreenState extends State<EditorScreen> {
         v1Height = math.max(floor, v1Height * s);
         textHeight = math.max(floor, textHeight * s);
         laneHeight = math.max(floor, laneHeight * s);
+      }
+    }
+    if (portraitNexora && fillHeight != null && fillHeight > 0) {
+      final int extras =
+          _previewingExport ? 0 : _vTracks.length + _aTracks.length;
+      final int laneCount = 2 + (_previewingExport ? 0 : 1 + extras);
+      double heightsSum = v1Height + laneHeight * (1 + extras);
+      if (!_previewingExport) heightsSum += textHeight;
+      // Fixed: vertical padding 8 + ruler 13 + laneCount gaps.
+      final double avail =
+          fillHeight - 8 - 13 - gapH * laneCount;
+      if (avail > heightsSum && heightsSum > 0) {
+        final double scale =
+            (avail / heightsSum).clamp(1.0, 2.2).toDouble();
+        v1Height *= scale;
+        textHeight *= scale;
+        laneHeight *= scale;
+        final double remaining = avail - heightsSum * scale;
+        if (remaining > 0) {
+          // Any leftover becomes breathing room between lanes.
+          gapH += remaining / laneCount;
+        }
       }
     }
     final bool showBar = !_previewingExport &&
@@ -31680,6 +31722,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   contentWidth,
                   totalMs,
                   laneHeight: v1Height,
+                  forceColorThumbs: portraitNexora,
                 ),
                 onTap: _onTimelineTap,
                 onTapUp: _onTimelineTapUp,
@@ -32500,7 +32543,8 @@ class _EditorScreenState extends State<EditorScreen> {
   /// and wherever a single frame could not be grabbed — the cell
   /// is the neutral block fill, so the lane never changes size
   /// while frames load.
-  Widget _buildFilmstripBlock(EditClip clip, double blockWidth) {
+  Widget _buildFilmstripBlock(EditClip clip, double blockWidth,
+      {bool forceColor = false}) {
     final int count = _filmstripFrameCount(clip, blockWidth);
     _ensureFilmstripFrames(clip, count);
     final List<String?>? frames =
@@ -32509,7 +32553,8 @@ class _EditorScreenState extends State<EditorScreen> {
     // through the same native LUT call as the stage still;
     // cells fall back to the raw frame until their copy lands.
     if (frames != null) _ensureGradedFilmstripFrames(frames);
-    final bool metallic = !widget.project.filmstripColor;
+    // Mockup 02 portrait: thumbnails always in colour.
+    final bool metallic = !forceColor && !widget.project.filmstripColor;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -32608,6 +32653,7 @@ class _EditorScreenState extends State<EditorScreen> {
     double width,
     int totalMs, {
     double? laneHeight,
+    bool forceColorThumbs = false,
   }) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
@@ -32663,6 +32709,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                     totalMs,
                               ) -
                               xFor(_clipStartOffset(i) / totalMs),
+                          forceColor: forceColorThumbs,
                         )
                       : _clipBarThumb(_clips[i]),
                 ),
@@ -32790,7 +32837,7 @@ class _EditorScreenState extends State<EditorScreen> {
                             : VydraColors.textSecondary,
                       ),
                     ),
-                    if (_filmstripOpen) ...<Widget>[
+                    if (_filmstripOpen && !forceColorThumbs) ...<Widget>[
                       const SizedBox(width: 6),
                       _filmstripButton(
                         onTap: _toggleFilmstripColor,
@@ -33003,7 +33050,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // blue): the mockup's audio lanes are green, and the
     // bars fill the lane edge-to-edge like its waveforms.
     final Color barColor =
-        muted ? const Color(0xFF3A3A3C) : const Color(0xFFF5F5F5);
+        muted ? const Color(0xFF3A3A3C) : const Color(0xFF2FBF71);
     // Painted symmetric waveform (design round +70): dense
     // full-height green bars filling the lane, the mockup's
     // A1 treatment — one painter, real peaks when cached.
@@ -45185,12 +45232,21 @@ class _EditorScreenState extends State<EditorScreen> {
       // size/position controls come later). Several tracks can be
       // live at once: their insets stack with a small offset per
       // track, the highest track painting on top.
+      final bool portraitPreview =
+          MediaQuery.orientationOf(context) == Orientation.portrait;
       return Center(
         child: AspectRatio(
           aspectRatio: _safeAspectRatio(controller),
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
-              return Stack(
+              // Mockup 02: rounded preview — clip the picture
+              // rect itself (video + overlays + text), 18dp.
+              return ClipRRect(
+                borderRadius: portraitPreview
+                    ? BorderRadius.circular(18)
+                    : BorderRadius.zero,
+                clipBehavior: Clip.antiAlias,
+                child: Stack(
                 children: <Widget>[
                   // The base picture — or, while the playhead is
                   // inside the split-screen partner's window, the
@@ -45986,6 +46042,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
                 ],
+                ),
               );
             },
           ),
