@@ -293,26 +293,36 @@ Future<WebExportResult?> exportWebVideo({
   required int width,
   required int height,
 }) async {
-  final WebExportResult? withAudio = await _exportWebVideoOnce(
-    segments: segments,
-    audio: audio,
-    texts: texts,
-    width: width,
-    height: height,
-    includeAudio: true,
-  );
-  if (withAudio != null) return withAudio;
+  Object? firstError;
+  try {
+    final WebExportResult? withAudio = await _exportWebVideoOnce(
+      segments: segments,
+      audio: audio,
+      texts: texts,
+      width: width,
+      height: height,
+      includeAudio: true,
+    );
+    if (withAudio != null) return withAudio;
+  } catch (e) {
+    firstError = e;
+  }
   // Some browsers produce no MediaRecorder data when a canvas
   // stream is combined with a WebAudio track. Retry video-only
   // rather than failing the whole export; caller labels it.
-  final WebExportResult? silent = await _exportWebVideoOnce(
-    segments: segments,
-    audio: const <WebAudioSegment>[],
-    texts: texts,
-    width: width,
-    height: height,
-    includeAudio: false,
-  );
+  WebExportResult? silent;
+  try {
+    silent = await _exportWebVideoOnce(
+      segments: segments,
+      audio: const <WebAudioSegment>[],
+      texts: texts,
+      width: width,
+      height: height,
+      includeAudio: false,
+    );
+  } catch (e) {
+    throw StateError('with sound: $firstError; silent retry: $e');
+  }
   if (silent == null) return null;
   return WebExportResult(
     bytes: silent.bytes,
@@ -711,16 +721,28 @@ Future<WebExportResult?> _exportWebVideoOnce({
     canvas.remove();
   }
   await stopped.future.timeout(const Duration(seconds: 15));
-  if (chunks.isEmpty) return null;
-  final html.Blob combined = html.Blob(chunks, mime);
-  final html.FileReader reader = html.FileReader();
-  reader.readAsArrayBuffer(combined);
-  await reader.onLoadEnd.first;
-  final Object? result = reader.result;
-  final Uint8List bytes = result is ByteBuffer
-      ? result.asUint8List()
+  if (chunks.isEmpty) {
+    throw StateError('no recorder chunks (mime=$mime)');
+  }
+  // Combine in JS: Dart html.Blob ignores raw JS chunk objects.
+  final Object combined = js_util.callConstructor<Object>(
+    js_util.getProperty<Object>(html.window, 'Blob'),
+    <Object>[
+      chunks,
+      js_util.jsify(<String, Object>{'type': mime}),
+    ],
+  );
+  final Object buffer = await js_util.promiseToFuture<Object>(
+    js_util.callMethod<Object>(
+        combined, 'arrayBuffer', const <Object>[]),
+  );
+  final Uint8List bytes = buffer is ByteBuffer
+      ? buffer.asUint8List()
       : Uint8List(0);
-  if (bytes.isEmpty) return null;
+  if (bytes.isEmpty) {
+    throw StateError(
+        'recorder chunks=${chunks.length} combined empty (mime=$mime)');
+  }
   return WebExportResult(
     bytes: bytes,
     mimeType: mime.isEmpty ? 'video/webm' : mime,
