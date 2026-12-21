@@ -40,6 +40,12 @@ const PASS_DAILY_LIMIT = 300;
 // real traffic before announcing.
 const IP_DAILY_LIMIT = 300;
 const MODEL = 'gemini-2.5-flash';
+// Request-body ceiling (trust-boundary check 2026-12-18):
+// the server must not accept anything — an unbounded JSON
+// body was parsed whole before the message caps applied.
+// Legit traffic is at most 20 messages x 8000 chars plus an
+// 8000-char system string, so 256K chars is generous.
+const MAX_BODY_CHARS = 262144;
 
 const memoryQuota = new Map();
 
@@ -63,7 +69,13 @@ function withQuotaLock(fn) {
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      // Replies are private chat content: never cache them
+      // (five-doors check 2026-12-18). No cookies are set.
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
   });
 }
 
@@ -110,13 +122,42 @@ async function ipQuotaKey(request, day) {
 
 export default {
   async fetch(request, env) {
+    // One route only (audit 2026-12-21): POST /chat. Any other
+    // path is not this API, whatever the method or body.
+    let pathname = '';
+    try {
+      pathname = new URL(request.url).pathname;
+    } catch (e) {
+      pathname = '';
+    }
+    if (pathname !== '/chat') {
+      return json({ error: 'Not found.' }, 404);
+    }
     if (request.method !== 'POST') {
       return json({ error: 'POST only.' }, 405);
     }
+    const contentType = request.headers.get('content-type') || '';
+    if (!contentType.toLowerCase().includes('application/json')) {
+      return json({ error: 'That request could not be read.' }, 415);
+    }
+    // Reject a declared-oversized body BEFORE reading it into
+    // memory (audit 2026-12-21); the post-read length check
+    // below still covers chunked / undeclared bodies.
+    const declaredLength = Number(request.headers.get('content-length'));
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_CHARS) {
+      return json({ error: 'That request is too large.' }, 413);
+    }
     let body;
     try {
-      body = await request.json();
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_CHARS) {
+        return json({ error: 'That request is too large.' }, 413);
+      }
+      body = JSON.parse(raw);
     } catch (e) {
+      return json({ error: 'That request could not be read.' }, 400);
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return json({ error: 'That request could not be read.' }, 400);
     }
 
@@ -125,8 +166,14 @@ export default {
       return json({ reply: 'ready' });
     }
 
-    const deviceId = String((body && body.deviceId) || '').slice(0, 128);
-    if (!deviceId) {
+    // The app sends a 64-char hex fingerprint. Anything with
+    // other characters (e.g. ':' quota-key injection) or an
+    // absurd length is not a device identity — reject it.
+    // Note: deviceId stays client-supplied until M6 store
+    // verification; the per-IP ceiling bounds minting abuse.
+    const deviceId =
+      typeof body.deviceId === 'string' ? body.deviceId : '';
+    if (!/^[A-Za-z0-9._-]{4,128}$/.test(deviceId)) {
       return json({ error: 'This device could not be identified.' }, 400);
     }
     if (!env || !env.GEMINI_API_KEY) {
@@ -146,7 +193,12 @@ export default {
       role: m && m.role === 'model' ? 'model' : 'user',
       parts: [{ text: String((m && m.text) || '').slice(0, 8000) }],
     }));
-    if (contents.length === 0) {
+    if (
+      contents.length === 0 ||
+      !contents.some((c) => c.parts[0].text.trim().length > 0)
+    ) {
+      // Empty/whitespace-only chats must not spend quota or a
+      // model call.
       return json({ error: 'Say something first, then send.' }, 400);
     }
 
@@ -216,6 +268,9 @@ export default {
             'x-goog-api-key': env.GEMINI_API_KEY,
           },
           body: JSON.stringify(payload),
+          // A hung upstream must not hold the reservation (or
+          // the worker) forever; timeout refunds like a failure.
+          signal: AbortSignal.timeout(30000),
         }
       );
     } catch (e) {
@@ -226,13 +281,22 @@ export default {
       await refund();
       return json({ error: 'Vydra AI is busy — try again in a moment.' }, 502);
     }
-    const data = await res.json();
     let reply = '';
     try {
+      const data = await res.json();
       const parts = data.candidates[0].content.parts || [];
       reply = parts.map((p) => p.text || '').join('');
     } catch (e) {
       reply = '';
+    }
+    if (!reply.trim()) {
+      // A 200 with no usable reply (non-JSON body, safety
+      // block, empty candidates) is a failed chat, not a
+      // successful one (audit 2026-12-21): refund instead of
+      // burning quota, and never let a parse throw escape as
+      // an unhandled 500.
+      await refund();
+      return json({ error: 'Vydra AI is busy — try again in a moment.' }, 502);
     }
 
     // The reservation stands: only successful chats count.

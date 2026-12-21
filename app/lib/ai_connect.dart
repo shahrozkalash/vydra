@@ -48,6 +48,25 @@ class AiChatException implements Exception {
   String toString() => message;
 }
 
+/// Reads an AI provider's response body with a hard ceiling
+/// (audit 2026-12-21): replies are capped at 1200 output
+/// tokens, so a body past 1M chars is not a reply — it is a
+/// broken or hostile endpoint trying to exhaust phone memory.
+/// The unbounded join() this replaces trusted the external
+/// API completely.
+Future<String> _readAiResponseCapped(Stream<List<int>> body) async {
+  final StringBuffer out = StringBuffer();
+  await for (final String chunk in body.transform(utf8.decoder)) {
+    out.write(chunk);
+    if (out.length > 1048576) {
+      throw const AiChatException(
+          'Your AI sent a reply that was too large to read — '
+          'try again in a moment.');
+    }
+  }
+  return out.toString();
+}
+
 /// The whole contract a connectable AI provider fulfils.
 abstract class AiProvider {
   /// Stable storage id ('gemini').
@@ -211,7 +230,7 @@ class GeminiProvider implements AiProvider {
       req.write(jsonEncode(body));
       final HttpClientResponse resp =
           await req.close().timeout(const Duration(seconds: 60));
-      final String text = await resp.transform(utf8.decoder).join();
+      final String text = await _readAiResponseCapped(resp);
       if (resp.statusCode == 404) {
         throw const AiChatException('model missing',
             modelMissing: true);
@@ -419,7 +438,7 @@ class OpenRouterProvider implements AiProvider {
       req.write(jsonEncode(body));
       final HttpClientResponse resp =
           await req.close().timeout(const Duration(seconds: 60));
-      final String text = await resp.transform(utf8.decoder).join();
+      final String text = await _readAiResponseCapped(resp);
       // OpenRouter error detail, when the body is JSON:
       // {"error": {"message": "...", "code": ...}}.
       String detail = '';
@@ -599,6 +618,13 @@ class VydraAiProvider implements AiProvider {
   }
 
   Future<dynamic> _post(Map<String, dynamic> body) async {
+    // The device fingerprint and entitlement token must never
+    // travel in cleartext (audit 2026-12-21): a misconfigured
+    // http:// endpoint at M6 fails closed instead of leaking.
+    if (!endpoint.startsWith('https://')) {
+      throw const AiChatException(
+          'Vydra AI couldn\'t be reached — try again in a moment.');
+    }
     final Uri uri = Uri.parse('$endpoint/chat');
     final HttpClient client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 20);
@@ -608,7 +634,7 @@ class VydraAiProvider implements AiProvider {
       req.write(jsonEncode(body));
       final HttpClientResponse resp =
           await req.close().timeout(const Duration(seconds: 60));
-      final String text = await resp.transform(utf8.decoder).join();
+      final String text = await _readAiResponseCapped(resp);
       dynamic decoded;
       try {
         decoded = jsonDecode(text);

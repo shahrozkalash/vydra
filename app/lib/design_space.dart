@@ -206,6 +206,35 @@ DesignDoc designTemplate(String name, {String? heroPath}) {
             0xFFF5F5F5),
         txt('⚙  510 HP', 0.72, 0.96, 0.44, 0.8, 0xFFF5F5F5),
       ]);
+    case 'GT3 Diagonal':
+      // Own template (poster_tools gt3_diagonal, 2026-12-17):
+      // hero, white diagonal band feel via gradient, navy title.
+      return DesignDoc(canvas: 'Post 4:5', bg: 0xFFF5F7FA,
+          layers: <DesignLayer>[
+        img(0.5, 0.58, 1, 0.72),
+        DesignLayer(
+            id: _id(), type: 'gradient', x: 0.5, y: 0.18,
+            w: 1, h: 0.36, color: 0xFFFFFFFF,
+            color2: 0xFFDCE9F7),
+        txt('YOUR BRAND', 0.5, 0.07, 0.8, 0.9, 0xFF123A6D),
+        txt('911 GT3', 0.5, 0.16, 0.9, 2.6, 0xFF0B2A52),
+        txt('WINGED GT3 - TRACK FOCUSED', 0.5, 0.93, 0.9,
+            0.8, 0xFF123A6D),
+      ]);
+    case 'Midnight':
+      // Own template (poster_tools midnight_porsche): dark
+      // cinematic grade feel, cyan accent subtitle.
+      return DesignDoc(canvas: 'Post 4:5', bg: 0xFF050A14,
+          layers: <DesignLayer>[
+        img(0.5, 0.55, 1, 0.8),
+        DesignLayer(
+            id: _id(), type: 'gradient', x: 0.5, y: 0.88,
+            w: 1, h: 0.4, color: 0x00000000,
+            color2: 0xF0050A14),
+        txt('MIDNIGHT', 0.5, 0.1, 0.9, 2.4, 0xFFFFFFFF),
+        txt('911', 0.5, 0.2, 0.6, 1.4, 0xFF7FD4FF),
+        txt('YOUR BRAND', 0.5, 0.93, 0.8, 0.8, 0xFF7FD4FF),
+      ]);
     case 'Portrait Poster':
       return DesignDoc(canvas: 'Post 4:5', layers: <DesignLayer>[
         img(0.5, 0.5, 1, 1),
@@ -253,6 +282,8 @@ DesignDoc designTemplate(String name, {String? heroPath}) {
 
 const List<String> kDesignTemplates = <String>[
   'Car Poster (reel)',
+  'GT3 Diagonal',
+  'Midnight',
   'Portrait Poster',
   'Product',
   'Story',

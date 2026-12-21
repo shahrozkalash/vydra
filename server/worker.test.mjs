@@ -137,3 +137,156 @@ test('missing server key fails closed without spending quota', async () => {
   const env = { GEMINI_API_KEY: 'test' };
   await useUpFreeQuota('dev-nokey', env);
 });
+
+// --- Trust-boundary additions 2026-12-18: server validation ---
+
+test('oversized body is rejected before parsing or quota', async () => {
+  const env = { GEMINI_API_KEY: 'test' };
+  const res = await worker.fetch(
+    new Request('https://vydra-ai.test/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'dev-huge',
+        messages: [{ role: 'user', text: 'x'.repeat(300000) }],
+      }),
+    }),
+    env
+  );
+  assert.equal(res.status, 413);
+  await useUpFreeQuota('dev-huge', env);
+});
+
+test('empty or whitespace-only messages spend no quota', async () => {
+  const env = { GEMINI_API_KEY: 'test' };
+  for (const text of ['', '   ', '\n\t']) {
+    const res = await worker.fetch(
+      new Request('https://vydra-ai.test/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'dev-empty',
+          messages: [{ role: 'user', text }],
+        }),
+      }),
+      env
+    );
+    assert.equal(res.status, 400);
+  }
+  await useUpFreeQuota('dev-empty', env);
+});
+
+test('deviceId with quota-key injection characters is rejected', async () => {
+  const env = { GEMINI_API_KEY: 'test' };
+  for (const deviceId of ['q:victim:2026-12-18', 'a b', 'x', '']) {
+    const res = await worker.fetch(chat(deviceId), env);
+    assert.equal(res.status, 400, `deviceId=${deviceId} must be rejected`);
+  }
+});
+
+test('non-JSON content type and non-object bodies are rejected', async () => {
+  const env = { GEMINI_API_KEY: 'test' };
+  const wrongType = await worker.fetch(
+    new Request('https://vydra-ai.test/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({
+        deviceId: 'dev-type',
+        messages: [{ role: 'user', text: 'hi' }],
+      }),
+    }),
+    env
+  );
+  assert.equal(wrongType.status, 415);
+  for (const raw of ['[]', '"hi"', '42', 'null']) {
+    const res = await worker.fetch(
+      new Request('https://vydra-ai.test/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: raw,
+      }),
+      env
+    );
+    assert.equal(res.status, 400, `body=${raw} must be rejected`);
+  }
+});
+
+// --- API-security audit additions 2026-12-21 ---
+
+test('only POST /chat exists: other paths 404, GET /chat 405', async () => {
+  const env = { GEMINI_API_KEY: 'test' };
+  for (const path of ['/', '/admin', '/chat/extra', '/v1/chat']) {
+    const res = await worker.fetch(
+      new Request('https://vydra-ai.test' + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ping: true }),
+      }),
+      env
+    );
+    assert.equal(res.status, 404, `path=${path} must 404`);
+  }
+  const get = await worker.fetch(
+    new Request('https://vydra-ai.test/chat', { method: 'GET' }),
+    env
+  );
+  assert.equal(get.status, 405);
+});
+
+test('declared-oversized Content-Length is rejected before quota', async () => {
+  const env = { GEMINI_API_KEY: 'test' };
+  const res = await worker.fetch(
+    new Request('https://vydra-ai.test/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': '999999999',
+      },
+      body: JSON.stringify({
+        deviceId: 'dev-declared-huge',
+        messages: [{ role: 'user', text: 'hi' }],
+      }),
+    }),
+    env
+  );
+  assert.equal(res.status, 413);
+  await useUpFreeQuota('dev-declared-huge', env);
+});
+
+test('non-JSON upstream reply refunds quota instead of throwing', async () => {
+  const env = { GEMINI_API_KEY: 'test' };
+  const goodFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => {
+      throw new SyntaxError('not json');
+    },
+  });
+  try {
+    for (let i = 0; i < 25; i++) {
+      const res = await worker.fetch(chat('dev-nonjson'), env);
+      assert.equal(res.status, 502);
+    }
+  } finally {
+    globalThis.fetch = goodFetch;
+  }
+  await useUpFreeQuota('dev-nonjson', env);
+});
+
+test('empty upstream reply (no candidates) refunds quota', async () => {
+  const env = { GEMINI_API_KEY: 'test' };
+  const goodFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ candidates: [] }),
+  });
+  try {
+    for (let i = 0; i < 25; i++) {
+      const res = await worker.fetch(chat('dev-emptyreply'), env);
+      assert.equal(res.status, 502);
+    }
+  } finally {
+    globalThis.fetch = goodFetch;
+  }
+  await useUpFreeQuota('dev-emptyreply', env);
+});
