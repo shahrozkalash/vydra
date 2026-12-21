@@ -708,7 +708,8 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
           child: LayoutBuilder(
             builder: (BuildContext ctx, BoxConstraints bc) {
               final Size stage = Size(bc.maxWidth, bc.maxHeight);
-              return ClipRect(
+              return ClipRRect(
+                borderRadius: BorderRadius.circular(12),
                 child: Container(
                   color: Color(_doc.bg),
                   child: Stack(
@@ -746,6 +747,8 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
                       ? VydraColors.textSecondary
                       : VydraColors.inkWhite),
               Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                       fontSize: 9,
                       color: VydraColors.textSecondary)),

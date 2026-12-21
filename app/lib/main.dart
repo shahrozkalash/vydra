@@ -617,18 +617,6 @@ const List<EditorTab> kEditorTabs = <EditorTab>[
     tools: <EditorTool>[
       EditorTool('Match This Edit', Icons.compare_arrows, premium: true),
       EditorTool('AI Edit Session', Icons.smart_toy, premium: true),
-      EditorTool(
-        'Brush Tracker',
-        Icons.brush,
-        premium: true,
-        note: 'Brush Tracker arrives when its AI brain finishes training',
-      ),
-      EditorTool(
-        'Object Remover',
-        Icons.auto_fix_high,
-        premium: true,
-        note: 'Object Remover arrives when its AI brain finishes training',
-      ),
       EditorTool('Best Thumbnail', Icons.image_search),
       EditorTool('Connect AI', Icons.key_outlined),
     ],
@@ -1356,8 +1344,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     // and each view panes itself for the width (the views
     // carry their own landscape arrangements). Portrait keeps
     // the floating nav pill exactly as it was.
-    final bool landscape =
-        MediaQuery.orientationOf(context) == Orientation.landscape;
+    const bool landscape = false; // portrait only
     return Scaffold(
       body: Container(
         color: Colors.transparent,
@@ -1868,7 +1855,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                 onDelete: () => _confirmDelete(project),
               ),
           ];
-    if (MediaQuery.orientationOf(context) == Orientation.landscape) {
+    if (false) { // portrait only
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -2186,8 +2173,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     // language, Sheroz 2026-12-07). The card is the portrait
     // phone's own width at half a landscape screen, so its
     // internals need no changes.
-    final bool landscape =
-        MediaQuery.orientationOf(context) == Orientation.landscape;
+    const bool landscape = false; // portrait only
     // PERF (2026-12-18): ListView.builder — cards build only
     // as they scroll into view. The old ListView(children:)
     // built every project card (and started every thumbnail
@@ -2346,8 +2332,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     // left, settings and about on the right — each column
     // scrolling its own content. Portrait stacks them in
     // one column, exactly as before.
-    final bool landscape =
-        MediaQuery.orientationOf(context) == Orientation.landscape;
+    const bool landscape = false; // portrait only
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -10097,14 +10082,9 @@ class _EditorScreenState extends State<EditorScreen> {
         if (pc.statusNow().isBlocked) {
           return BlockedScreen(tamper: pc.statusNow().tamper);
         }
-        return OrientationBuilder(
-          builder: (BuildContext context, Orientation orientation) {
-            if (orientation == Orientation.landscape) {
-              return _buildLandscapeScaffold();
-            }
-            return _buildPortraitScaffold();
-          },
-        );
+        // Portrait only (Sheroz 2026-12-21): landscape
+        // scaffold is unreachable by construction.
+        return _buildPortraitScaffold();
       },
     );
   }
@@ -24705,45 +24685,6 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
           looksRow(),
           layersCard(),
-          // Hero dials (Premium Feel round): the four most-
-          // reached-for parameters as rotary dials; the full
-          // slider set stays in the sections below.
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: <Widget>[
-                _DialControl(
-                  label: 'Exposure',
-                  value: _grade.exposure,
-                  onChanged: (int v) =>
-                      _setGrade(_grade.copyWith(exposure: v)),
-                  onChangeEnd: _persistGrade,
-                ),
-                _DialControl(
-                  label: 'Temperature',
-                  value: _grade.temperature,
-                  onChanged: (int v) =>
-                      _setGrade(_grade.copyWith(temperature: v)),
-                  onChangeEnd: _persistGrade,
-                ),
-                _DialControl(
-                  label: 'Tint',
-                  value: _grade.tint,
-                  onChanged: (int v) =>
-                      _setGrade(_grade.copyWith(tint: v)),
-                  onChangeEnd: _persistGrade,
-                ),
-                _DialControl(
-                  label: 'Saturation',
-                  value: _grade.saturation,
-                  onChanged: (int v) =>
-                      _setGrade(_grade.copyWith(saturation: v)),
-                  onChangeEnd: _persistGrade,
-                ),
-              ],
-            ),
-          ),
           section('Light', Icons.wb_sunny_outlined, 'light', <Widget>[
             slider(
               'Exposure',
@@ -34039,10 +33980,8 @@ class _EditorScreenState extends State<EditorScreen> {
       ];
     }
     if (_tab == 4) {
-      // AI Studio (M4): the door, Match This Edit, Best
-      // Thumbnail and Background Jobs are real; Brush Tracker
-      // and Object Remover stay placeholder tiles until the
-      // Round 4 brains verify.
+      // AI Studio: only real tools are shown — no
+      // placeholder/fake tiles (Sheroz deep audit).
       final List<EditorTool> tools = kEditorTabs[_tab].tools;
       return <Widget>[
         _DockTile(
@@ -34068,13 +34007,9 @@ class _EditorScreenState extends State<EditorScreen> {
           onTap: () => _toggleAiPanel('session'),
         ),
         const SizedBox(width: 6),
-        _toolTile(tools[2]),
-        const SizedBox(width: 6),
-        _toolTile(tools[3]),
-        const SizedBox(width: 6),
         _DockTile(
-          icon: tools[4].icon,
-          label: tools[4].name,
+          icon: tools[2].icon,
+          label: tools[2].name,
           // Best Thumbnail is Free — it wore a Pass badge it
           // should not have (audit F3); it is not one of the
           // five gated features.
@@ -47270,67 +47205,6 @@ class _MiniCurvePainter extends CustomPainter {
   bool shouldRepaint(_MiniCurvePainter oldDelegate) => false;
 }
 
-class _DialControl extends StatelessWidget {
-  const _DialControl({
-    required this.label,
-    required this.value,
-    required this.onChanged,
-    required this.onChangeEnd,
-  });
-
-  final String label;
-  final int value;
-  final ValueChanged<int> onChanged;
-  final VoidCallback onChangeEnd;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        GestureDetector(
-          onVerticalDragUpdate: (DragUpdateDetails d) {
-            final int next = (value - d.delta.dy * 0.6)
-                .round()
-                .clamp(-100, 100);
-            if (next != value) onChanged(next);
-          },
-          onVerticalDragEnd: (_) => onChangeEnd(),
-          onDoubleTap: () {
-            onChanged(0);
-            onChangeEnd();
-          },
-          child: SizedBox(
-            width: 58,
-            height: 58,
-            child: CustomPaint(
-              painter: _DialPainter(fraction: (value + 100) / 200),
-              child: Center(
-                child: Text(
-                  value == 0 ? '0' : (value > 0 ? '+$value' : '$value'),
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: VydraColors.inkWhite,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w600,
-            color: VydraColors.textSecondary,
-          ),
-        ),
-      ],
-    );
-  }
-}
 
 /// Paints the dial: a flat disc, the 270-degree track, and
 /// the blue value arc.
@@ -47620,68 +47494,6 @@ class _BrushStrokePainter extends CustomPainter {
   bool shouldRepaint(_BrushStrokePainter oldDelegate) => true;
 }
 
-class _DialPainter extends CustomPainter {
-  _DialPainter({required this.fraction});
-
-  final double fraction;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Offset centre = Offset(size.width / 2, size.height / 2);
-    final double radius = size.width / 2 - 3;
-    canvas.drawCircle(
-      centre,
-      radius,
-      Paint()..color = VydraColors.surfaceOverlay,
-    );
-    canvas.drawCircle(
-      centre,
-      radius,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1
-        ..color = VydraColors.border,
-    );
-    final Rect arcRect = Rect.fromCircle(center: centre, radius: radius - 2);
-    canvas.drawArc(
-      arcRect,
-      math.pi * 0.75,
-      math.pi * 1.5,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..color = VydraColors.border,
-    );
-    if (fraction > 0) {
-      canvas.drawArc(
-        arcRect,
-        math.pi * 0.75,
-        math.pi * 1.5 * fraction,
-        false,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 3
-          ..strokeCap = StrokeCap.round
-          ..color = VydraColors.inkWhite,
-      );
-      // The blue thumb dot riding the arc's end (the
-      // reference dial's signature detail).
-      final double endAngle =
-          math.pi * 0.75 + math.pi * 1.5 * fraction;
-      final Offset dot = Offset(
-        centre.dx + (radius - 2) * math.cos(endAngle),
-        centre.dy + (radius - 2) * math.sin(endAngle),
-      );
-      canvas.drawCircle(dot, 4, Paint()..color = const Color(0xFF9A9A9E));
-      canvas.drawCircle(dot, 3, Paint()..color = const Color(0xFFF5F5F5));
-    }
-  }
-
-  @override
-  bool shouldRepaint(_DialPainter oldDelegate) =>
-      oldDelegate.fraction != fraction;
-}
 
 /// One labelled trim slider row: "Start", the slider, and its time.
 class _TrimSliderRow extends StatelessWidget {

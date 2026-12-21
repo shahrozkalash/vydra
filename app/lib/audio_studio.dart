@@ -767,7 +767,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               ),
             ),
           );
-    if (MediaQuery.orientationOf(context) == Orientation.landscape) {
+    if (false) { // portrait only: landscape DAW unreachable
       final double inspectorWidth =
           (MediaQuery.sizeOf(context).width * 0.36).clamp(280.0, 340.0); // +93: lanes dominate (800dp: inspector 336->288, lanes 464->512)
       return Scaffold(
@@ -955,7 +955,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               width: 44,
               height: 44,
               decoration: const BoxDecoration(
-                color: VydraColors.inkWhite,
+                gradient: VydraColors.primaryGradient,
                 shape: BoxShape.circle,
               ),
               child: Icon(
@@ -3445,7 +3445,7 @@ class _WaveformPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final Color waveGreen =
-        muted ? VydraColors.textTertiary : VydraColors.inkWhite;
+        muted ? VydraColors.audioGreenMuted : VydraColors.audioGreen;
     if (peaks.isEmpty) {
       final Paint line = Paint()
         ..color = waveGreen.withAlpha(0x55)

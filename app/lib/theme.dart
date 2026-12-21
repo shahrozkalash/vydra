@@ -258,8 +258,6 @@ const Map<String, Color> kToolAccentColors = <String, Color>{
   'Connect AI': Color(0xFFF5F5F5),
   'Match This Edit': Color(0xFFF5F5F5),
   'AI Edit Session': Color(0xFFF5F5F5),
-  'Brush Tracker': Color(0xFFF5F5F5),
-  'Object Remover': Color(0xFFF5F5F5),
   'Best Thumbnail': Color(0xFFF5F5F5),
   'Thumbnail': Color(0xFFF5F5F5),
   'Background Jobs': Color(0xFFF5F5F5),
@@ -480,7 +478,7 @@ ThemeData buildVydraTheme() {
       ),
     ),
     // Dialogs (Studio Phase 3): the app's dialog surface —
-    // flat black card, sheet radius, serif display title —
+    // mix-tinted card, sheet radius, bold sans title —
     // so every AlertDialog / SimpleDialog in the app (delete
     // confirm, name/text prompts, the photo dialogs, project
     // details) wears the system without per-call styling.

@@ -4197,7 +4197,7 @@ class Project {
     this.vTracks,
     this.aTracks,
     this.aTrackMuted = const <bool>[],
-    this.filmstripColor = false,
+    this.filmstripColor = true,
     this.texts = const <TextItem>[],
     this.exportPreset = 'source',
     this.gradeLayers = const <GradeLayer>[GradeLayer()],
@@ -4338,9 +4338,9 @@ class Project {
               ?.map((dynamic e) => e as bool)
               .toList() ??
           const <bool>[],
-      // Projects saved before the filmstrip existed have no key:
-      // they load with the metallic black-and-white panel.
-      filmstripColor: json['filmstripColor'] as bool? ?? false,
+      // Filmstrip thumbnails are always colour (Sheroz
+      // 2026-12-21: B/W dot removed); legacy key ignored.
+      filmstripColor: true,
       // Projects saved before text overlays existed have no
       // 'texts' key: no overlays.
       texts: (json['texts'] as List<dynamic>?)
@@ -4545,11 +4545,8 @@ class Project {
   /// "live" for the missing entries.
   List<bool> aTrackMuted;
 
-  /// The V1 filmstrip's colour mode: false (the default) shows
-  /// the extracted frames in metallic black and white — Vydra's
-  /// flat identity — and true shows them in normal colour. The
-  /// filmstrip's open/closed state is session-only and lives in
-  /// the editor; this choice persists per project.
+  /// Legacy filmstrip colour flag, kept for JSON compat.
+  /// Thumbnails are always colour now; value forced true.
   bool filmstripColor;
 
   /// The text overlays on the edit, in the order they were

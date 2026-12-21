@@ -174,7 +174,7 @@ class _PremiumBodyState extends State<PremiumBody> {
         final List<Widget> leftSections = <Widget>[
           _PassHeader(status: status),
           const SizedBox(height: 16),
-            _glassCard(
+            _panelCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -257,7 +257,7 @@ class _PremiumBodyState extends State<PremiumBody> {
             ),
           ),
           for (final PassPlanOption plan in kPassPlans) ...<Widget>[
-              _glassCard(
+              _panelCard(
                 child: Row(
                   children: <Widget>[
                     Expanded(
@@ -302,7 +302,7 @@ class _PremiumBodyState extends State<PremiumBody> {
                       ),
                     ),
                     const SizedBox(width: 12),
-                    _GoldPillButton(
+                    _PassPillButton(
                       label: 'Get Pass',
                       onPressed: status.isPremium
                           ? null
@@ -318,7 +318,7 @@ class _PremiumBodyState extends State<PremiumBody> {
               child: const Text('Restore purchases'),
             ),
             const SizedBox(height: 8),
-            _glassCard(
+            _panelCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -354,7 +354,7 @@ class _PremiumBodyState extends State<PremiumBody> {
                         ),
                       ),
                       const SizedBox(width: 10),
-                      _GoldPillButton(
+                      _PassPillButton(
                         label: 'Redeem',
                         onPressed: _redeemTapped,
                       ),
@@ -388,8 +388,7 @@ class _PremiumBodyState extends State<PremiumBody> {
             ),
           ),
         ];
-        if (MediaQuery.orientationOf(context) ==
-            Orientation.landscape) {
+        if (false) { // portrait only
           return Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -442,7 +441,7 @@ class _PassHeader extends StatelessWidget {
     } else {
       detail = 'Your free trial has ended on this device.';
     }
-    return _glassCard(
+    return _panelCard(
       child: Row(
         children: <Widget>[
           Container(
@@ -492,13 +491,13 @@ class _PassHeader extends StatelessWidget {
 }
 
 /// The Pass screen's primary action (Studio Phase 3): the
-/// champagne-blue gradient as a pill — the same recipe as the
-/// editor's PrimaryFilledButton (polished metal fill, black
+/// blue-teal mix gradient as a pill — the same recipe as the
+/// editor's PrimaryFilledButton (gradient fill, white
 /// label, dimmed while disabled) at the compact scale the
 /// plan and redeem rows wear. Decoration only; the handlers
 /// it carries are the call sites' own.
-class _GoldPillButton extends StatelessWidget {
-  const _GoldPillButton({required this.label, required this.onPressed});
+class _PassPillButton extends StatelessWidget {
+  const _PassPillButton({required this.label, required this.onPressed});
 
   final String label;
   final VoidCallback? onPressed;
@@ -533,15 +532,10 @@ class _GoldPillButton extends StatelessWidget {
   }
 }
 
-Widget _glassCard({required Widget child}) {
-  // +91: flat Nexora panel (name kept for call sites).
+Widget _panelCard({required Widget child}) {
   return Container(
     padding: const EdgeInsets.all(16),
-    decoration: BoxDecoration(
-      color: VydraColors.surface,
-      borderRadius: BorderRadius.circular(12),
-      border: Border.all(color: VydraColors.border),
-    ),
+    decoration: vydraCardDecoration(radius: 12),
     child: child,
   );
 }
