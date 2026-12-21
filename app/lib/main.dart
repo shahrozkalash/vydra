@@ -4123,8 +4123,7 @@ class _EditorScreenState extends State<EditorScreen> {
   static const int _maxExtraAudioTracks = 4;
 
   /// Whether the V1 lane is showing its frame-by-frame filmstrip
-  /// (session-only; the metallic/colour choice persists on the
-  /// project as [Project.filmstripColor]). OPEN by default
+  /// (session-only). OPEN by default
   /// (design round +70): the VYDRA STUDIO mockup carries the
   /// thumbnails inside the V1 lane, so the lane presents them
   /// integrated; the lane's corner arrow still closes it.
@@ -4154,17 +4153,6 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Pixel height requested for extracted frames: twice the
   /// filmstrip lane height, so they stay sharp on dense screens.
   static const int _filmstripFrameHeightPx = 96;
-
-  /// The metallic black-and-white matrix for filmstrip frames:
-  /// the standard luminance weights with a slight contrast lift
-  /// (×1.12 around mid-grey), which is what makes the grey read
-  /// as polished flat rather than flat grey.
-  static const List<double> _metallicFrameMatrix = <double>[
-    0.2381, 0.8010, 0.0809, 0.0, -15.3,
-    0.2381, 0.8010, 0.0809, 0.0, -15.3,
-    0.2381, 0.8010, 0.0809, 0.0, -15.3,
-    0.0, 0.0, 0.0, 1.0, 0.0,
-  ];
 
   /// The V1 lane's current height: taller while its filmstrip
   /// is open (and the edit, not an export, is on the timeline).
@@ -7865,7 +7853,6 @@ class _EditorScreenState extends State<EditorScreen> {
       p.vTracks = restored.vTracks;
       p.aTracks = restored.aTracks;
       p.aTrackMuted = restored.aTrackMuted;
-      p.filmstripColor = restored.filmstripColor;
       p.texts = restored.texts;
       p.exportPreset = restored.exportPreset;
       p.gradeLayers = restored.gradeLayers;
@@ -31511,9 +31498,8 @@ class _EditorScreenState extends State<EditorScreen> {
   ///        duration, a divider at every join, the selected clip
   ///        outlined. The rounded arrow at its top-left corner
   ///        opens the frame-by-frame filmstrip (see
-  ///        _buildVideoTrack): extracted frames tiled across each
-  ///        block, metallic black-and-white unless the project
-  ///        chose colour. Tap selects; drag seeks.
+  ///        _buildVideoTrack): extracted colour frames tiled
+  ///        across each block. Tap selects; drag seeks.
   ///   A1 — the V1 clips' own audio, linked to V1: same block
   ///        joins, drawn as a waveform (see _buildAudioTrack's
   ///        honesty note). Tap/drag seeks; selection lives on
@@ -31722,7 +31708,6 @@ class _EditorScreenState extends State<EditorScreen> {
                   contentWidth,
                   totalMs,
                   laneHeight: v1Height,
-                  forceColorThumbs: portraitNexora,
                 ),
                 onTap: _onTimelineTap,
                 onTapUp: _onTimelineTapUp,
@@ -32432,17 +32417,6 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
-  /// The circle beside the filmstrip arrow: flips the frames
-  /// between metallic black-and-white and normal colour, and
-  /// persists the choice on the project (the mute toggle's
-  /// pattern).
-  void _toggleFilmstripColor() {
-    setState(() {
-      widget.project.filmstripColor = !widget.project.filmstripColor;
-    });
-    widget.store.update(widget.project);
-  }
-
   /// How many frames tile [clip]'s block of [blockWidth] px:
   /// one frame per frame-width, the frame width following the
   /// clip source's aspect at the filmstrip lane's height.
@@ -32537,14 +32511,12 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
-  /// One clip's filmstrip block: its extracted frames tiled
-  /// edge-to-edge across the block, in metallic black-and-white
-  /// unless the project chose colour. Until the batch lands —
+  /// One clip's filmstrip block: its extracted colour frames
+  /// tiled edge-to-edge across the block. Until the batch lands —
   /// and wherever a single frame could not be grabbed — the cell
   /// is the neutral block fill, so the lane never changes size
   /// while frames load.
-  Widget _buildFilmstripBlock(EditClip clip, double blockWidth,
-      {bool forceColor = false}) {
+  Widget _buildFilmstripBlock(EditClip clip, double blockWidth) {
     final int count = _filmstripFrameCount(clip, blockWidth);
     _ensureFilmstripFrames(clip, count);
     final List<String?>? frames =
@@ -32553,8 +32525,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // through the same native LUT call as the stage still;
     // cells fall back to the raw frame until their copy lands.
     if (frames != null) _ensureGradedFilmstripFrames(frames);
-    // Mockup 02 portrait: thumbnails always in colour.
-    final bool metallic = !forceColor && !widget.project.filmstripColor;
+    // Thumbnails are always in colour.
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -32562,20 +32533,17 @@ class _EditorScreenState extends State<EditorScreen> {
           Expanded(
             child: (frames == null || frames[i] == null)
                 ? const ColoredBox(color: Color(0xFF262626))
-                : _filmstripCell(frames[i]!, metallic),
+                : _filmstripCell(frames[i]!),
           ),
       ],
     );
   }
 
-  /// One filmstrip frame cell: the JPEG cover-filling its cell,
-  /// run through the metallic matrix while the project is in
-  /// metallic mode, plain in colour mode.
-  Widget _filmstripCell(String path, bool metallic) {
+  /// One filmstrip frame cell: the colour JPEG cover-filling
+  /// its cell.
+  Widget _filmstripCell(String path) {
     // The graded copy of this frame when one exists for the
-    // current grade; the raw frame otherwise. The metallic
-    // flat treatment below is the filmstrip's own display
-    // style and layers over whichever frame shows.
+    // current grade; the raw frame otherwise.
     final String effectivePath = !gradeLayersHaveEffect(_gradeLayers)
         ? path
         : (_gradedFramePaths[
@@ -32588,15 +32556,11 @@ class _EditorScreenState extends State<EditorScreen> {
       // PERF: frames extract at 96px tall; cap decode there.
       cacheHeight: 96,
     );
-    if (!metallic) return image;
-    return ColorFiltered(
-      colorFilter: const ColorFilter.matrix(_metallicFrameMatrix),
-      child: image,
-    );
+    return image;
   }
 
   /// A small round control overlaid on the V1 lane (the
-  /// filmstrip arrow and its colour circle): a dark disc with a
+  /// filmstrip arrow): a dark disc with a
   /// hairline border, sized to sit inside the lane's corner. Its
   /// own gesture detector wins taps over the lane's seek handler
   /// beneath it (the deepest recogniser takes the arena).
@@ -32620,22 +32584,6 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The colour circle's face: a hollow white ring while the
-  /// frames are metallic, a filled white disc in colour mode —
-  /// the circle itself shows which mode is live.
-  Widget _filmstripColorDot() {
-    final bool color = widget.project.filmstripColor;
-    return Container(
-      width: 11,
-      height: 11,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: color ? VydraColors.inkWhite : Colors.transparent,
-        border: Border.all(color: VydraColors.inkWhite, width: 1.5),
-      ),
-    );
-  }
-
   /// The V1 video lane's track: one block per clip on the edit's
   /// clock — width ∝ the clip's duration, a white divider at
   /// every join, the selected clip outlined in white. While an
@@ -32645,15 +32593,12 @@ class _EditorScreenState extends State<EditorScreen> {
   ///
   /// In filmstrip mode (the rounded-arrow button at the lane's
   /// top-left corner) the lane grows to [_filmstripLaneHeight]
-  /// and each block fills with the clip's extracted frames — see
-  /// _buildFilmstripBlock. The circle button beside the arrow
-  /// appears only in filmstrip mode and flips the frames between
-  /// metallic black-and-white and colour.
+  /// and each block fills with the clip's extracted colour
+  /// frames — see _buildFilmstripBlock.
   Widget _buildVideoTrack(
     double width,
     int totalMs, {
     double? laneHeight,
-    bool forceColorThumbs = false,
   }) {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
@@ -32709,7 +32654,6 @@ class _EditorScreenState extends State<EditorScreen> {
                                     totalMs,
                               ) -
                               xFor(_clipStartOffset(i) / totalMs),
-                          forceColor: forceColorThumbs,
                         )
                       : _clipBarThumb(_clips[i]),
                 ),
@@ -32815,36 +32759,22 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
               ],
-            // The filmstrip controls, overlaid at the lane's
+            // The filmstrip control, overlaid at the lane's
             // top-left corner: the rounded arrow opens/closes
-            // the filmstrip; the circle beside it — present only
-            // while the filmstrip is open — flips the frames
-            // between metallic black-and-white and colour.
+            // the filmstrip.
             if (!_previewingExport && totalMs > 0 && _clips.isNotEmpty)
               Positioned(
                 left: 4,
                 top: 4,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    _filmstripButton(
-                      onTap: _toggleFilmstrip,
-                      child: Icon(
-                        Icons.replay,
-                        size: 13,
-                        color: _filmstripOpen
-                            ? VydraColors.inkWhite
-                            : VydraColors.textSecondary,
-                      ),
-                    ),
-                    if (_filmstripOpen && !forceColorThumbs) ...<Widget>[
-                      const SizedBox(width: 6),
-                      _filmstripButton(
-                        onTap: _toggleFilmstripColor,
-                        child: _filmstripColorDot(),
-                      ),
-                    ],
-                  ],
+                child: _filmstripButton(
+                  onTap: _toggleFilmstrip,
+                  child: Icon(
+                    Icons.replay,
+                    size: 13,
+                    color: _filmstripOpen
+                        ? VydraColors.inkWhite
+                        : VydraColors.textSecondary,
+                  ),
                 ),
               ),
           ],
