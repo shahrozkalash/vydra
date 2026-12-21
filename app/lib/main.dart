@@ -45232,8 +45232,9 @@ class _EditorScreenState extends State<EditorScreen> {
       // size/position controls come later). Several tracks can be
       // live at once: their insets stack with a small offset per
       // track, the highest track painting on top.
-      final bool portraitPreview =
-          MediaQuery.orientationOf(context) == Orientation.portrait;
+      // Portrait-only app (Sheroz 2026-12-21): video preview
+      // always cover-fills, whatever the window shape.
+      final bool portraitPreview = !_photoMode;
       return LayoutBuilder(
         builder: (BuildContext context, BoxConstraints frame) {
           // Mockup 02 portrait: the picture COVER-fills the

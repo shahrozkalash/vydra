@@ -93,12 +93,22 @@
     // kept serving the replaced design after deploys.
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.getRegistrations().then(function (rs) {
-        rs.forEach(function (r) { r.unregister(); });
-      });
-    }
-    if (window.caches) {
-      caches.keys().then(function (ks) {
-        ks.forEach(function (k) { caches.delete(k); });
+        if (!rs.length) return;
+        Promise.all(rs.map(function (r) { return r.unregister(); }))
+          .then(function () {
+            return window.caches ? caches.keys() : [];
+          })
+          .then(function (ks) {
+            return Promise.all(ks.map(function (k) {
+              return caches.delete(k);
+            }));
+          })
+          .then(function () {
+            if (!sessionStorage.getItem('vydra-sw-killed')) {
+              sessionStorage.setItem('vydra-sw-killed', '1');
+              location.reload();
+            }
+          });
       });
     }
   </script>
