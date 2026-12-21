@@ -4109,13 +4109,6 @@ class _EditorScreenState extends State<EditorScreen> {
   static const int _maxExtraVideoTracks = 4;
   static const int _maxExtraAudioTracks = 4;
 
-  /// Whether the V1 lane is showing its frame-by-frame filmstrip
-  /// (session-only). OPEN by default
-  /// (design round +70): the VYDRA STUDIO mockup carries the
-  /// thumbnails inside the V1 lane, so the lane presents them
-  /// integrated; the lane's corner arrow still closes it.
-  bool _filmstripOpen = true;
-
   /// The quick dock's last-tapped shortcut name (icons-only
   /// round): the dock's icon row is icon-only at rest, and
   /// this name renders in the slim line under the row.
@@ -4134,17 +4127,17 @@ class _EditorScreenState extends State<EditorScreen> {
   /// rebuild never asks twice for the same frames.
   final Set<String> _filmstripLoading = <String>{};
 
-  /// The V1 lane's height while the filmstrip is open.
+  /// The V1 lane's height with filmstrip thumbnails (always shown).
   static const double _filmstripLaneHeight = 48;
 
   /// Pixel height requested for extracted frames: twice the
   /// filmstrip lane height, so they stay sharp on dense screens.
   static const int _filmstripFrameHeightPx = 96;
 
-  /// The V1 lane's current height: taller while its filmstrip
-  /// is open (and the edit, not an export, is on the timeline).
+  /// The V1 lane's current height: filmstrip thumbnails always
+  /// shown on the edit timeline (not an export preview).
   double get _v1LaneHeight =>
-      (_filmstripOpen && !_previewingExport)
+      (!_previewingExport)
           ? _filmstripLaneHeight
           : 34;
 
@@ -8641,7 +8634,6 @@ class _EditorScreenState extends State<EditorScreen> {
       _audioPanel = null;
       _fxPanel = null;
       _aiPanel = null;
-      _filmstripOpen = true;
       _maskDrawMode = false;
       _trackTapMode = false;
       _gradedStillPath = null;
@@ -14054,7 +14046,7 @@ class _EditorScreenState extends State<EditorScreen> {
     double gapH = (mini || slim || nexora) ? 3 : 4;
     double v1 = nexora
         ? 26
-        : ((_filmstripOpen && !_previewingExport)
+        : ((!_previewingExport)
             ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
             : (mini ? 32 : 34));
     double text = nexora ? 16 : (mini ? 24 : (slim ? 27 : 30));
@@ -31521,7 +31513,7 @@ class _EditorScreenState extends State<EditorScreen> {
     double gapH = (mini || slim || nexora) ? 3 : 4;
     double v1Height = nexora
         ? 26
-        : ((_filmstripOpen && !_previewingExport)
+        : ((!_previewingExport)
             ? (mini ? 40 : (slim ? 44 : _filmstripLaneHeight))
             : (portraitNexora ? 46 : (mini ? 32 : 34)));
     double textHeight =
@@ -32374,14 +32366,6 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The filmstrip arrow on the V1 lane: opens/closes the
-  /// frame-by-frame view of the lane.
-  void _toggleFilmstrip() {
-    setState(() {
-      _filmstripOpen = !_filmstripOpen;
-    });
-  }
-
   /// How many frames tile [clip]'s block of [blockWidth] px:
   /// one frame per frame-width, the frame width following the
   /// clip source's aspect at the filmstrip lane's height.
@@ -32524,31 +32508,6 @@ class _EditorScreenState extends State<EditorScreen> {
     return image;
   }
 
-  /// A small round control overlaid on the V1 lane (the
-  /// filmstrip arrow): a dark disc with a
-  /// hairline border, sized to sit inside the lane's corner. Its
-  /// own gesture detector wins taps over the lane's seek handler
-  /// beneath it (the deepest recogniser takes the arena).
-  Widget _filmstripButton({
-    required VoidCallback onTap,
-    required Widget child,
-  }) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        width: 22,
-        height: 22,
-        decoration: BoxDecoration(
-          color: const Color(0xD9161616),
-          shape: BoxShape.circle,
-          border: Border.all(color: VydraColors.border),
-        ),
-        child: Center(child: child),
-      ),
-    );
-  }
-
   /// The V1 video lane's track: one block per clip on the edit's
   /// clock — width ∝ the clip's duration, a white divider at
   /// every join, the selected clip outlined in white. While an
@@ -32556,10 +32515,9 @@ class _EditorScreenState extends State<EditorScreen> {
   /// (The shared playhead is drawn over all lanes by
   /// _buildTimeline.)
   ///
-  /// In filmstrip mode (the rounded-arrow button at the lane's
-  /// top-left corner) the lane grows to [_filmstripLaneHeight]
-  /// and each block fills with the clip's extracted colour
-  /// frames — see _buildFilmstripBlock.
+  /// The lane is [_filmstripLaneHeight] tall and each block
+  /// fills with the clip's extracted colour frames — see
+  /// _buildFilmstripBlock. Thumbnails always show; no toggle.
   Widget _buildVideoTrack(
     double width,
     int totalMs, {
@@ -32568,7 +32526,7 @@ class _EditorScreenState extends State<EditorScreen> {
     double xFor(double fraction) =>
         (fraction * width).clamp(0.0, width).toDouble();
     final int? selected = !_previewingExport ? _validSelectedClip : null;
-    final bool filmstrip = _filmstripOpen && !_previewingExport;
+    final bool filmstrip = !_previewingExport;
     return Container(
       height: laneHeight ?? _v1LaneHeight,
       decoration: BoxDecoration(
@@ -32724,24 +32682,6 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
               ],
-            // The filmstrip control, overlaid at the lane's
-            // top-left corner: the rounded arrow opens/closes
-            // the filmstrip.
-            if (!_previewingExport && totalMs > 0 && _clips.isNotEmpty)
-              Positioned(
-                left: 4,
-                top: 4,
-                child: _filmstripButton(
-                  onTap: _toggleFilmstrip,
-                  child: Icon(
-                    Icons.replay,
-                    size: 13,
-                    color: _filmstripOpen
-                        ? VydraColors.inkWhite
-                        : VydraColors.textSecondary,
-                  ),
-                ),
-              ),
           ],
         ),
       ),
