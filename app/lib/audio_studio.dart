@@ -1051,8 +1051,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   Widget _buildDawToolbar() {
     final bool hasClip = _selectedClip() != null;
     Widget tool(IconData icon, String label, VoidCallback? onTap) {
-      return SizedBox(
-        width: 104,
+      return Expanded(
         child: _StudioButton(icon: icon, label: label, onTap: onTap),
       );
     }
@@ -1060,11 +1059,9 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     return Container(
       color: VydraColors.background,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
+      child: Row(
           children: <Widget>[
-            tool(Icons.add, 'Add track', _addTrack),
+            tool(Icons.add, 'Track', _addTrack),
             const SizedBox(width: 8),
             tool(Icons.audiotrack, 'Import',
                 _importing ? null : _importAudio),
@@ -1072,12 +1069,11 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             tool(Icons.movie_outlined, 'Video',
                 _importing ? null : _importFromVideo),
             const SizedBox(width: 8),
-            tool(Icons.call_split, 'Split clip',
+            tool(Icons.call_split, 'Split',
                 hasClip ? _splitSelectedAtPlayhead : null),
             const SizedBox(width: 8),
-            tool(Icons.repeat, 'Loop clip', _toggleLoopForSelection),
+            tool(Icons.repeat, 'Loop', _toggleLoopForSelection),
           ],
-        ),
       ),
     );
   }

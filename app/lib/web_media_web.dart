@@ -311,7 +311,7 @@ Future<WebExportResult?> exportWebVideo({
 
   Object stream;
   try {
-    stream = js_util.callMethod<Object>(canvas, 'captureStream', <Object>[30]);
+    stream = js_util.callMethod<Object>(canvas, 'captureStream', const <Object>[]);
   } catch (_) {
     throw StateError(
       'This browser cannot record a canvas video stream. '
@@ -361,9 +361,9 @@ Future<WebExportResult?> exportWebVideo({
       js_util.getProperty<Object>(html.window, 'MediaRecorder');
   String mime = '';
   for (final String candidate in const <String>[
-    'video/webm;codecs=vp9,opus',
     'video/webm;codecs=vp8,opus',
     'video/webm',
+    'video/webm;codecs=vp9,opus',
     'video/mp4',
   ]) {
     try {
@@ -629,9 +629,22 @@ Future<WebExportResult?> exportWebVideo({
               ..fillStyle = '#ffffff'
               ..fillText(text.text, width / 2, height - fontSize);
           }
-          await Future<void>.delayed(
-            const Duration(milliseconds: 33),
-          );
+          try {
+            final List<Object?> vTracks =
+                js_util.callMethod<List<Object?>>(
+              stream,
+              'getVideoTracks',
+              const <Object>[],
+            );
+            if (vTracks.isNotEmpty && vTracks.first != null) {
+              js_util.callMethod<Object>(
+                vTracks.first!,
+                'requestFrame',
+                const <Object>[],
+              );
+            }
+          } catch (_) {}
+          await html.window.animationFrame;
         }
         video.pause();
       } finally {
