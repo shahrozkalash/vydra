@@ -26599,11 +26599,12 @@ class _EditorScreenState extends State<EditorScreen> {
     Map<String, double> channels, {
     bool persist = true,
   }) {
-    final KfPoint? existing = target.kf.pointAt(localMs);
-    final Map<String, double> v = _kfFrameAt(target, localMs)
+    final KfPoint? existing = target.kf.nearestWithin(localMs);
+    final int atMs = existing?.tMs ?? localMs;
+    final Map<String, double> v = _kfFrameAt(target, atMs)
       ..addAll(channels);
     final KfPoint point = KfPoint(
-      tMs: localMs,
+      tMs: atMs,
       easing: existing?.easing ?? _kfEasingChoice,
       v: v,
     );
@@ -26627,8 +26628,9 @@ class _EditorScreenState extends State<EditorScreen> {
     final int localMs =
         (_kfPlayheadMs - target.startMs).clamp(0, windowMs).toInt();
     HapticFeedback.selectionClick();
-    if (target.kf.pointAt(localMs) != null) {
-      _kfApplyTrack(target.key, target.kf.removeAt(localMs));
+    final KfPoint? snapped = target.kf.nearestWithin(localMs);
+    if (snapped != null) {
+      _kfApplyTrack(target.key, target.kf.removeAt(snapped.tMs));
     } else {
       _kfUpsert(target, localMs, const <String, double>{});
     }
@@ -26812,14 +26814,15 @@ class _EditorScreenState extends State<EditorScreen> {
       if (t.key == key) target = t;
     }
     if (target == null) return const SizedBox.shrink();
-    final int windowMs = target.endMs - target.startMs;
+    final ({String key, String label, int startMs, int endMs, KfTrack kf, Map<String, double> base}) t = target;
+    final int windowMs = t.endMs - t.startMs;
     final int localMs =
-        (_kfPlayheadMs - target.startMs).clamp(0, windowMs).toInt();
+        (_kfPlayheadMs - t.startMs).clamp(0, windowMs).toInt();
     final DiamondState state = diamondState(
       itemSelected: true,
-      playheadInsideItem: _kfPlayheadMs >= target.startMs &&
-          _kfPlayheadMs < target.endMs,
-      keyframeAtPlayhead: target.kf.pointAt(localMs) != null,
+      playheadInsideItem: _kfPlayheadMs >= t.startMs &&
+          _kfPlayheadMs < t.endMs,
+      keyframeAtPlayhead: t.kf.nearestWithin(localMs) != null,
     );
     final bool filled = state == DiamondState.remove;
     return Semantics(
@@ -26831,7 +26834,7 @@ class _EditorScreenState extends State<EditorScreen> {
         behavior: HitTestBehavior.opaque,
         onTap: state == DiamondState.hidden
             ? null
-            : () => _kfToggleAtPlayhead(target),
+            : () => _kfToggleAtPlayhead(t),
         onLongPress: () => _openKeyframesFor(key),
         child: SizedBox(
           width: 34,
@@ -26926,7 +26929,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   playhead < target.endMs;
               final int localMs =
                   (playhead - target.startMs).clamp(0, windowMs).toInt();
-              final KfPoint? atPlayhead = target.kf.pointAt(localMs);
+              final KfPoint? atPlayhead = target.kf.nearestWithin(localMs);
               final Map<String, double> frame =
                   _kfFrameAt(target, localMs);
               final bool isText = target.key.startsWith('text:');

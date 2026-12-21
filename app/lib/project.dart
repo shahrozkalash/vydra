@@ -2204,6 +2204,21 @@ class KfTrack {
     return KfTrack(next);
   }
 
+  /// Nearest point within [tolMs] of [localMs] — seeks land
+  /// ~100ms off, so diamond/slider/graph editing snaps to
+  /// the existing keyframe instead of spawning a duplicate.
+  KfPoint? nearestWithin(int localMs, [int tolMs = 150]) {
+    KfPoint? best;
+    for (final KfPoint p in points) {
+      if ((p.tMs - localMs).abs() <= tolMs &&
+          (best == null ||
+              (p.tMs - localMs).abs() < (best.tMs - localMs).abs())) {
+        best = p;
+      }
+    }
+    return best;
+  }
+
   KfTrack removeAt(int tMs) {
     return KfTrack(<KfPoint>[
       for (final KfPoint p in points)
