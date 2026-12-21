@@ -701,30 +701,66 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
 
   Widget _stage() {
     final (int cw, int ch) = _doc.size;
-    return Center(
-      child: AspectRatio(
-        aspectRatio: cw / ch,
-        child: RepaintBoundary(
-          key: _stageKey,
-          child: LayoutBuilder(
-            builder: (BuildContext ctx, BoxConstraints bc) {
-              final Size stage = Size(bc.maxWidth, bc.maxHeight);
-              return ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  color: Color(_doc.bg),
-                  child: Stack(
-                    children: <Widget>[
-                      for (final DesignLayer l in _doc.layers)
-                        if (!l.hidden) _layerWidget(l, stage),
-                    ],
+    final double aspect = cw / ch;
+    // The outlined canvas IS the poster: fit the exact
+    // canvas aspect inside the available area and size the
+    // outline to those fitted pixels, so there are never
+    // empty bands between the poster and its outline.
+    return LayoutBuilder(
+      builder: (BuildContext ctx, BoxConstraints bc) {
+        double w = bc.maxWidth;
+        double h = w / aspect;
+        if (h > bc.maxHeight) {
+          h = bc.maxHeight;
+          w = h * aspect;
+        }
+        final Size stage = Size(w, h);
+        return Center(
+          child: SizedBox(
+            width: w,
+            height: h,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                boxShadow: const <BoxShadow>[
+                  BoxShadow(
+                      color: Color(0x40000000),
+                      blurRadius: 18,
+                      offset: Offset(0, 8)),
+                ],
+              ),
+              child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border:
+                      Border.all(color: VydraColors.border),
+                ),
+                child: RepaintBoundary(
+                  key: _stageKey,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      width: w,
+                      height: h,
+                      color: Color(_doc.bg),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          for (final DesignLayer l
+                              in _doc.layers)
+                            if (!l.hidden)
+                              _layerWidget(l, stage),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              );
-            },
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -747,23 +783,32 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
 
   Widget _toolButton(IconData icon, String label,
       VoidCallback onTap) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: SizedBox(
-        width: 64,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            Icon(icon, size: 24, color: VydraColors.inkWhite),
-            const SizedBox(height: 4),
-            Text(label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    fontSize: 10,
-                    color: VydraColors.textSecondary)),
-          ],
+    // Expanded: all 9 tools share the row width equally, so
+    // every tool is visible at 360dp with no scrolling or
+    // cutoff. The label scales down instead of truncating.
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 1),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(icon,
+                  size: 21, color: VydraColors.inkWhite),
+              const SizedBox(height: 3),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: const TextStyle(
+                        fontSize: 9,
+                        color: VydraColors.textSecondary)),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -771,14 +816,13 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
 
   Widget _toolRow() {
     return Container(
-      height: 84,
+      height: 76,
       decoration: const BoxDecoration(
           gradient: VydraColors.panelGradient),
       child: SafeArea(
         top: false,
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
           child: Row(
             children: <Widget>[
               _toolButton(Icons.dashboard_customize_outlined,
@@ -1059,96 +1103,94 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
   }
 
   Widget _layersPanel() {
-    final DesignLayer? sel = _sel;
+    // Layers REPLACES the edit controls in the bottom area
+    // (see _bottomArea): the list gets the whole panel and
+    // no colour/opacity/action controls stack underneath.
+    // The tune button swaps this panel for the edit panel.
     return _panelShell(
       'LAYERS',
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Expanded(
-            child: _doc.layers.isEmpty
-                ? const Center(
-                    child: Text('No layers yet.',
-                        style: TextStyle(
-                            color:
-                                VydraColors.textSecondary)))
-                : ListView(
-                    children: <Widget>[
-                      for (final DesignLayer l
-                          in _doc.layers.reversed)
-                        ListTile(
-                          dense: true,
-                          selected: l.id == _selectedId,
-                          selectedTileColor:
-                              VydraColors.accentSoft,
-                          title: Text(l.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style:
-                                  const TextStyle(fontSize: 13)),
-                          leading: Icon(
-                            switch (l.type) {
-                              'image' => Icons.image_outlined,
-                              'cutout' => Icons.content_cut,
-                              'text' => Icons.text_fields,
-                              'gradient' => Icons.gradient,
-                              'badge' =>
-                                Icons.local_offer_outlined,
-                              _ => Icons.crop_square,
-                            },
-                            size: 17,
-                            color: l.id == _selectedId
-                                ? VydraColors.accent2
-                                : VydraColors.inkWhite,
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              IconButton(
-                                tooltip: l.hidden
-                                    ? 'Show layer'
-                                    : 'Hide layer',
-                                iconSize: 18,
-                                icon: Icon(l.hidden
-                                    ? Icons
-                                        .visibility_off_outlined
-                                    : Icons
-                                        .visibility_outlined),
-                                onPressed: () => _mutate(
-                                    () => l.hidden = !l.hidden),
-                              ),
-                              IconButton(
-                                tooltip: l.locked
-                                    ? 'Unlock layer'
-                                    : 'Lock layer',
-                                iconSize: 18,
-                                icon: Icon(l.locked
-                                    ? Icons.lock_outline
-                                    : Icons.lock_open_outlined),
-                                onPressed: () => _mutate(
-                                    () => l.locked = !l.locked),
-                              ),
-                            ],
-                          ),
-                          onTap: () => setState(
-                              () => _selectedId = l.id),
+      _doc.layers.isEmpty
+          ? const Center(
+              child: Text('No layers yet.',
+                  style: TextStyle(
+                      color: VydraColors.textSecondary)))
+          : ListView(
+              children: <Widget>[
+                for (final DesignLayer l in _doc.layers.reversed)
+                  ListTile(
+                    dense: true,
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 12),
+                    selected: l.id == _selectedId,
+                    selectedTileColor: VydraColors.accentSoft,
+                    title: Text(l.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13)),
+                    leading: Icon(
+                      switch (l.type) {
+                        'image' => Icons.image_outlined,
+                        'cutout' => Icons.content_cut,
+                        'text' => Icons.text_fields,
+                        'gradient' => Icons.gradient,
+                        'badge' => Icons.local_offer_outlined,
+                        _ => Icons.crop_square,
+                      },
+                      size: 17,
+                      color: l.id == _selectedId
+                          ? VydraColors.accent2
+                          : VydraColors.inkWhite,
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        IconButton(
+                          tooltip: 'Edit layer',
+                          iconSize: 18,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                              minWidth: 36, minHeight: 36),
+                          icon: const Icon(Icons.tune),
+                          onPressed: () => setState(() {
+                            _selectedId = l.id;
+                            _panel = 'edit';
+                          }),
                         ),
-                    ],
+                        IconButton(
+                          tooltip: l.hidden
+                              ? 'Show layer'
+                              : 'Hide layer',
+                          iconSize: 18,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                              minWidth: 36, minHeight: 36),
+                          icon: Icon(l.hidden
+                              ? Icons.visibility_off_outlined
+                              : Icons.visibility_outlined),
+                          onPressed: () => _mutate(
+                              () => l.hidden = !l.hidden),
+                        ),
+                        IconButton(
+                          tooltip: l.locked
+                              ? 'Unlock layer'
+                              : 'Lock layer',
+                          iconSize: 18,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                              minWidth: 36, minHeight: 36),
+                          icon: Icon(l.locked
+                              ? Icons.lock_outline
+                              : Icons.lock_open_outlined),
+                          onPressed: () => _mutate(
+                              () => l.locked = !l.locked),
+                        ),
+                      ],
+                    ),
+                    onTap: () =>
+                        setState(() => _selectedId = l.id),
                   ),
-          ),
-          if (sel != null) ...<Widget>[
-            const Divider(height: 1),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 168),
-              child: SingleChildScrollView(
-                padding:
-                    const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                child: _selectedControls(sel),
-              ),
+              ],
             ),
-          ],
-        ],
-      ),
     );
   }
 
@@ -1250,23 +1292,12 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
             _topBar(),
             // Canvas: big, centred, fits width, ~55% of the
             // screen height; the bottom area takes the rest.
+            // No outline around this whole area: _stage sizes
+            // its own outline to the exact canvas aspect.
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                        color: VydraColors.border),
-                    boxShadow: const <BoxShadow>[
-                      BoxShadow(
-                          color: Color(0x40000000),
-                          blurRadius: 18,
-                          offset: Offset(0, 8)),
-                    ],
-                  ),
-                  child: _stage(),
-                ),
+                child: _stage(),
               ),
             ),
             _bottomArea(),
