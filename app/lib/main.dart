@@ -31227,11 +31227,8 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The VYDRA STUDIO transport (design phase; layout rescue
   /// revision): ONE slim blue row docked in the timeline
-  /// block — play, previous / next clip boundary, the rotary
-  /// SPEED dial inline (0.25x – 4x, drag vertically,
-  /// double-tap resets to 1x; it sets the selected / current
-  /// clip's speed through the same [_applySpeed] the Speed
-  /// panel uses), and THE undo/redo pair at right (its one
+  /// block — play, previous / next clip boundary, and THE
+  /// undo/redo pair at right (its one
   /// home). The Phase 1 two-row split (a second row for the
   /// dial + aspect chips) cost the stage ~40px, so the
   /// timeline zoom group and the aspect chips moved to the
@@ -31251,11 +31248,6 @@ class _EditorScreenState extends State<EditorScreen> {
         final int positionMs = editClock
             ? _editPositionMs(value.position.inMilliseconds)
             : value.position.inMilliseconds;
-        final int speedTarget = _speedTargetIndex;
-        final double dialSpeed =
-            speedTarget >= 0 && speedTarget < _clips.length
-                ? _clips[speedTarget].speed
-                : 1.0;
         return SizedBox(
           height: 46,
           child: Row(
@@ -31289,12 +31281,6 @@ class _EditorScreenState extends State<EditorScreen> {
                 onPressed: editClock
                     ? () => _seekToBoundary(true, positionMs)
                     : null,
-              ),
-              const SizedBox(width: 8),
-              _SpeedDial(
-                speed: dialSpeed,
-                enabled: _clips.isNotEmpty && !_previewingExport,
-                onApply: _applySpeed,
               ),
               const Spacer(),
               if (showHistory) ...<Widget>[
@@ -47231,124 +47217,6 @@ class _WheelPainter extends CustomPainter {
 /// Drag vertically to turn it (up = more), double-tap resets.
 /// The value itself lives in GradeSettings; the dial only
 /// renders and reports, like the wheels.
-/// The transport's rotary SPEED dial (VYDRA STUDIO design):
-/// a 44 px blue-ring dial on a log scale from 0.25x to 4x.
-/// Drag vertically to sweep (the centre label follows the
-/// drag), release to apply through the same speed path the
-/// Speed panel uses, double-tap to return to 1x. Beside it,
-/// the range caption from the mockup ("0.25x – 4x").
-class _SpeedDial extends StatefulWidget {
-  const _SpeedDial({
-    required this.speed,
-    required this.enabled,
-    required this.onApply,
-  });
-
-  final double speed;
-  final bool enabled;
-  final ValueChanged<double> onApply;
-
-  @override
-  State<_SpeedDial> createState() => _SpeedDialState();
-}
-
-class _SpeedDialState extends State<_SpeedDial> {
-  double? _dragSpeed;
-
-  static double _tOf(double s) =>
-      (math.log(s) - math.log(0.25)) / (math.log(4) - math.log(0.25));
-
-  static double _speedOf(double t) => math.exp(
-        math.log(0.25) + t.clamp(0.0, 1.0) * (math.log(4) - math.log(0.25)),
-      );
-
-  static String _label(double s) {
-    if ((s - s.roundToDouble()).abs() < 0.005) return '${s.round()}×';
-    return '${s.toStringAsFixed(2)}×';
-  }
-
-  double get _shown => _dragSpeed ?? widget.speed;
-
-  @override
-  Widget build(BuildContext context) {
-    final Widget dial = GestureDetector(
-      onVerticalDragStart: widget.enabled
-          ? (_) => setState(() => _dragSpeed = widget.speed)
-          : null,
-      onVerticalDragUpdate: widget.enabled
-          ? (DragUpdateDetails d) {
-              final double t = _tOf(_dragSpeed ?? widget.speed) -
-                  d.delta.dy * 0.005;
-              setState(() => _dragSpeed = _speedOf(t));
-            }
-          : null,
-      onVerticalDragEnd: widget.enabled
-          ? (_) {
-              final double? s = _dragSpeed;
-              setState(() => _dragSpeed = null);
-              if (s != null) {
-                // Snap home to exactly 1x when close — the
-                // neutral rate should be easy to land on.
-                widget.onApply((s - 1.0).abs() < 0.04 ? 1.0 : s);
-              }
-            }
-          : null,
-      onDoubleTap: widget.enabled ? () => widget.onApply(1.0) : null,
-      child: SizedBox(
-        width: 44,
-        height: 44,
-        child: CustomPaint(
-          painter: _DialPainter(fraction: _tOf(_shown)),
-          child: Center(
-            child: Text(
-              _label(_shown),
-              style: const TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
-                color: VydraColors.inkWhite,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    return Opacity(
-      opacity: widget.enabled ? 1 : 0.35,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          dial,
-          const SizedBox(width: 7),
-          const Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                'SPEED',
-                style: TextStyle(
-                  fontSize: 8,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.4,
-                  color: VydraColors.textTertiary,
-                ),
-              ),
-              SizedBox(height: 1),
-              Text(
-                '0.25x – 4x',
-                style: TextStyle(
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w600,
-                  color: VydraColors.textSecondary,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// The Adjust card's Curves mini-glyph: a tiny grid with a
 /// blue S-curve — an icon, not data.
 class _MiniCurvePainter extends CustomPainter {
