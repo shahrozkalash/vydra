@@ -334,11 +334,13 @@ Future<WebExportResult?> _exportWebVideoOnce({
   final html.CanvasElement canvas =
       html.CanvasElement(width: width, height: height)
         ..style.position = 'fixed'
-        ..style.left = '0'
-        ..style.bottom = '0'
-        ..style.width = '2px'
-        ..style.height = '2px'
-        ..style.opacity = '0.01'
+        ..style.right = '12px'
+        ..style.bottom = '12px'
+        ..style.width = '192px'
+        ..style.height = '108px'
+        ..style.opacity = '1'
+        ..style.zIndex = '2147483646'
+        ..style.borderRadius = '8px'
         ..style.pointerEvents = 'none';
   html.document.body?.append(canvas);
   final html.CanvasRenderingContext2D ctx = canvas.context2D;
@@ -465,11 +467,12 @@ Future<WebExportResult?> _exportWebVideoOnce({
     ..setAttribute('playsinline', '')
     ..preload = 'auto'
     ..style.position = 'fixed'
-    ..style.left = '0'
-    ..style.bottom = '0'
-    ..style.width = '2px'
-    ..style.height = '2px'
-    ..style.opacity = '0.01'
+    ..style.right = '12px'
+    ..style.bottom = '128px'
+    ..style.width = '192px'
+    ..style.height = '108px'
+    ..style.opacity = '1'
+    ..style.zIndex = '2147483646'
     ..style.pointerEvents = 'none';
   html.document.body?.append(video);
 
