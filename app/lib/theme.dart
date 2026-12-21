@@ -6,11 +6,14 @@ import 'package:flutter/material.dart';
 /// panel/flat shell, no landscape composition.
 ///
 /// Tokens: near-black #101010 background, #1A1A1A panel,
-/// #262626 raised, white #F5F5F5 text, grey #9A9A9E secondary,
-/// blue #2E7CF6 ONLY for selected state and Export. Colour
-/// appears only inside colour tools (Color Mix circles, track
-/// clips, waveforms). Thin sliders, hollow white-ring thumbs,
-/// signed number on every slider.
+/// #262626 raised, white #F5F5F5 text, grey #9A9A9E secondary.
+/// Identity mix (Sheroz, 2026-12-21: "mixing two colors"):
+/// blue #2E7CF6 -> teal #18C8B9 gradient is THE accent, used
+/// for Export, New Project, selected nav/family/tool states,
+/// the logo wordmark and slider active tracks. Panels stay
+/// near-black; colour tools keep their own colours. Thin
+/// sliders, hollow white-ring thumbs, signed number on
+/// every slider.
 class VydraColors {
   VydraColors._();
 
@@ -22,9 +25,14 @@ class VydraColors {
   static const Color surfaceRaised = Color(0xFF262626);
   static const Color border = Color(0xFF2C2C2E);
 
-  /// Blue: selected tool/state and Export only.
+  /// Identity mix, colour 1: blue (selected state, Export).
   static const Color accent = Color(0xFF2E7CF6);
   static const Color accentSoft = Color(0x2E2E7CF6);
+
+  /// Identity mix, colour 2: teal — always paired with
+  /// [accent] as the blue->teal gradient, never a rainbow.
+  static const Color accent2 = Color(0xFF18C8B9);
+  static const Color accent2Soft = Color(0x2E18C8B9);
   static const Color onAccent = Color(0xFFFFFFFF);
   static const Color passAccent = Color(0xFF2E7CF6);
   static const Color passAccentSoft = Color(0x2E2E7CF6);
@@ -32,12 +40,33 @@ class VydraColors {
   /// Flat white for icons/labels on dark panels.
   static const Color inkWhite = Color(0xFFF5F5F5);
 
-  /// Flat blue (gradient type kept for call-site compatibility;
-  /// both stops identical, so it renders as a solid fill).
-  static const LinearGradient primaryGradient =
-      LinearGradient(colors: <Color>[accent, accent]);
-  static const LinearGradient passGradient =
-      LinearGradient(colors: <Color>[accent, accent]);
+  /// THE identity gradient: blue -> teal, diagonal. Export
+  /// pill, New Project, selected family chip/tool, primary
+  /// buttons and the logo wordmark wear this.
+  static const LinearGradient primaryGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: <Color>[accent, accent2],
+  );
+  static const LinearGradient passGradient = primaryGradient;
+
+  /// Soft blue->teal tint for selected pills/chips on dark
+  /// panels (bottom nav, family item, trial pill, home row
+  /// icon chips) — the mix at low alpha, white text on top.
+  static const LinearGradient selectionGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: <Color>[Color(0x402E7CF6), Color(0x4018C8B9)],
+  );
+
+  /// The soft tint reversed (teal -> blue) so alternating
+  /// home rows read as one mix, not two flat colours.
+  static const LinearGradient selectionGradientReverse =
+      LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: <Color>[Color(0x4018C8B9), Color(0x402E7CF6)],
+  );
   static const LinearGradient surfaceFlat =
       LinearGradient(colors: <Color>[surface, surface]);
 
@@ -222,7 +251,7 @@ ThemeData buildVydraTheme() {
   const ColorScheme colorScheme = ColorScheme.dark(
     primary: VydraColors.accent,
     onPrimary: VydraColors.onAccent,
-    secondary: VydraColors.accent,
+    secondary: VydraColors.accent2,
     onSecondary: VydraColors.onAccent,
     surface: VydraColors.surface,
     onSurface: VydraColors.textPrimary,
@@ -255,11 +284,16 @@ ThemeData buildVydraTheme() {
     ),
     // HDR-mockup sliders (+92): thin track, white round knob.
     sliderTheme: const SliderThemeData(
-      activeTrackColor: Color(0xFF9A9A9E),
+      // Active track paints the blue->teal identity gradient
+      // (VydraGradientSliderTrackShape); activeTrackColor is
+      // the fallback the shape honours when a caller sets it
+      // transparent for its own colour-tool gradient bar.
+      activeTrackColor: VydraColors.accent,
       inactiveTrackColor: Color(0xFF3A3A3C),
       thumbColor: Colors.white,
       overlayColor: VydraColors.selectionSoft,
       trackHeight: 2,
+      trackShape: VydraGradientSliderTrackShape(),
       thumbShape: VydraHollowThumbShape(),
       overlayShape: RoundSliderOverlayShape(overlayRadius: 16),
     ),
@@ -429,5 +463,81 @@ class VydraHollowThumbShape extends SliderComponentShape {
       ..style = PaintingStyle.fill;
     context.canvas.drawCircle(center, radius - 1, fill);
     context.canvas.drawCircle(center, radius - 1, ring);
+  }
+}
+
+/// Slider active track in the blue->teal identity gradient
+/// (Sheroz two-colour mix, 2026-12-21). Respects a caller
+/// that sets active/inactive track colours transparent —
+/// the colour tools paint their own meaningful gradient bar
+/// behind the slider and must not get this one on top.
+class VydraGradientSliderTrackShape extends SliderTrackShape {
+  const VydraGradientSliderTrackShape();
+
+  @override
+  Rect getPreferredRect({
+    required RenderBox parentBox,
+    Offset offset = Offset.zero,
+    required SliderThemeData sliderTheme,
+    bool isEnabled = false,
+    bool isDiscrete = false,
+  }) {
+    final double trackHeight = sliderTheme.trackHeight ?? 2;
+    final double trackLeft = offset.dx;
+    final double trackTop =
+        offset.dy + (parentBox.size.height - trackHeight) / 2;
+    return Rect.fromLTWH(
+        trackLeft, trackTop, parentBox.size.width, trackHeight);
+  }
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset, {
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required Animation<double> enableAnimation,
+    required TextDirection textDirection,
+    required Offset thumbCenter,
+    Offset? secondaryOffset,
+    bool isEnabled = false,
+    bool isDiscrete = false,
+  }) {
+    final Rect trackRect = getPreferredRect(
+      parentBox: parentBox,
+      offset: offset,
+      sliderTheme: sliderTheme,
+      isEnabled: isEnabled,
+      isDiscrete: isDiscrete,
+    );
+    final Radius radius = Radius.circular(trackRect.height / 2);
+    final Color inactive =
+        sliderTheme.inactiveTrackColor ?? const Color(0xFF3A3A3C);
+    if (inactive.a > 0) {
+      context.canvas.drawRRect(
+        RRect.fromRectAndRadius(trackRect, radius),
+        Paint()..color = inactive,
+      );
+    }
+    final Color active =
+        sliderTheme.activeTrackColor ?? VydraColors.accent;
+    if (active.a == 0) return;
+    final bool ltr = textDirection == TextDirection.ltr;
+    final Rect activeRect = ltr
+        ? Rect.fromLTRB(trackRect.left, trackRect.top,
+            thumbCenter.dx, trackRect.bottom)
+        : Rect.fromLTRB(thumbCenter.dx, trackRect.top,
+            trackRect.right, trackRect.bottom);
+    if (activeRect.width <= 0) return;
+    context.canvas.save();
+    context.canvas.clipRRect(
+        RRect.fromRectAndRadius(trackRect, radius));
+    context.canvas.drawRect(
+      activeRect,
+      Paint()
+        ..shader = VydraColors.primaryGradient
+            .createShader(trackRect),
+    );
+    context.canvas.restore();
   }
 }

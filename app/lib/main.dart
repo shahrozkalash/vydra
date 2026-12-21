@@ -136,9 +136,9 @@ class VydraApp extends StatelessWidget {
   }
 }
 
-/// The Vydra wordmark (current design, 2026-12-10): clean sans,
-/// letter-spaced caps in plain white — no metal gradient, no
-/// serif. The wordmark is type, not jewellery.
+/// The Vydra wordmark: clean sans, letter-spaced caps in the
+/// blue->teal identity gradient (Sheroz two-colour mix,
+/// 2026-12-21) — no metal, no serif.
 class VydraWordmark extends StatelessWidget {
   const VydraWordmark({super.key, this.fontSize = 26});
 
@@ -146,13 +146,17 @@ class VydraWordmark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Text(
-      'VYDRA',
-      style: TextStyle(
-        fontSize: fontSize,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 3.2,
-        color: VydraColors.textPrimary,
+    return ShaderMask(
+      shaderCallback: (Rect bounds) =>
+          VydraColors.primaryGradient.createShader(bounds),
+      child: Text(
+        'VYDRA',
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 3.2,
+          color: Colors.white,
+        ),
       ),
     );
   }
@@ -829,9 +833,10 @@ class VydraPassChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
-            color: VydraColors.accentSoft,
+            gradient: VydraColors.selectionGradient,
             borderRadius: VydraRadii.cardRadius,
-            border: Border.all(color: VydraColors.inkWhite),
+            border: Border.all(
+                color: VydraColors.accent2.withValues(alpha: 0.55)),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -839,7 +844,7 @@ class VydraPassChip extends StatelessWidget {
               const Icon(
                 Icons.workspace_premium_outlined,
                 size: 16,
-                color: VydraColors.inkWhite,
+                color: VydraColors.accent2,
               ),
               const SizedBox(width: 6),
               ListenableBuilder(
@@ -981,6 +986,16 @@ class ProjectListScreen extends StatefulWidget {
 class _ProjectListScreenState extends State<ProjectListScreen> {
   final ProjectStore _store = ProjectStore();
   List<Project> _projects = <Project>[];
+
+  /// Spark's browser-test projects (colour-bar test patterns
+  /// etc.) never show in Home/Recent/Projects lists — Sheroz
+  /// saw them as wrong-colour projects (2026-12-21). Display
+  /// filter only: the projects and their data stay untouched.
+  static final RegExp _testProjectName = RegExp(
+      r'^(EdgeTest|EdgeRetest|Portrait2cc|PortraitPhoto|VideoExportRetest|PhotoRetest)');
+  List<Project> get _visibleProjects => _projects
+      .where((Project p) => !_testProjectName.hasMatch(p.name))
+      .toList();
   bool _loading = true;
 
   /// The shell's selected destination (+90 whole-design):
@@ -1450,9 +1465,9 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           child: Container(
             padding: const EdgeInsets.symmetric(vertical: 7),
             decoration: BoxDecoration(
-              color: selected
-                  ? VydraColors.selectionSoft
-                  : Colors.transparent,
+              gradient:
+                  selected ? VydraColors.selectionGradient : null,
+              color: selected ? null : Colors.transparent,
               borderRadius: BorderRadius.circular(14),
             ),
             child: Column(
@@ -1462,7 +1477,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                   icon,
                   size: 21,
                   color: selected
-                      ? VydraColors.selection
+                      ? VydraColors.textPrimary
                       : VydraColors.textSecondary,
                 ),
                 const SizedBox(height: 2),
@@ -1476,7 +1491,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                         ? FontWeight.w700
                         : FontWeight.w500,
                     color: selected
-                        ? VydraColors.selection
+                        ? VydraColors.textPrimary
                         : VydraColors.textSecondary,
                   ),
                 ),
@@ -1533,9 +1548,9 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
             child: Container(
               width: 50,
               decoration: BoxDecoration(
-                color: selected
-                    ? VydraColors.selectionSoft
-                    : Colors.transparent,
+                gradient:
+                    selected ? VydraColors.selectionGradient : null,
+                color: selected ? null : Colors.transparent,
                 borderRadius: BorderRadius.circular(16),
               ),
               padding: const EdgeInsets.symmetric(
@@ -1683,7 +1698,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
-    final List<Project> recent = _projects.take(4).toList();
+    final List<Project> recent = _visibleProjects.take(4).toList();
     // DASHBOARD (+90, Nexora language): hero card, 2x2 studio
     // tiles, recent projects. Portrait stacks; landscape
     // panes hero+tiles left, recents right. Widths at 360dp:
@@ -1744,21 +1759,18 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           ),
         ),
         const SizedBox(height: 14),
-        FilledButton.icon(
-          onPressed: () => _createProject('video'),
-          icon: const Icon(Icons.add, size: 18),
-          label: const Text('New Project'),
-          style: FilledButton.styleFrom(
-            backgroundColor: Colors.white,
-            foregroundColor: const Color(0xFF101010),
-            padding: const EdgeInsets.symmetric(vertical: 15),
-            textStyle: const TextStyle(
-                fontSize: 16, fontWeight: FontWeight.w700),
+        SizedBox(
+          width: double.infinity,
+          child: PrimaryFilledButton.icon(
+            onPressed: () => _createProject('video'),
+            icon: const Icon(Icons.add, size: 18),
+            label: const Text('New Project'),
           ),
         ),
       ],
     );
-    Widget tile(String emblem, String name, String tagline, int tab) {
+    Widget tile(String emblem, String name, String tagline, int tab,
+        {bool tealFirst = false}) {
       return Container(
         margin: const EdgeInsets.only(bottom: 10),
         decoration: BoxDecoration(
@@ -1767,15 +1779,27 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           border: Border.all(color: VydraColors.border),
         ),
         child: ListTile(
-          leading: Icon(
-            switch (name) {
-              'Video' => Icons.movie_outlined,
-              'Photo' => Icons.image_outlined,
-              'Design' => Icons.dashboard_customize_outlined,
-              'Audio' => Icons.music_note_outlined,
-              _ => Icons.auto_awesome,
-            },
-            color: VydraColors.textPrimary,
+          leading: Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              gradient: tealFirst
+                  ? VydraColors.selectionGradientReverse
+                  : VydraColors.selectionGradient,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+              switch (name) {
+                'Video' => Icons.movie_outlined,
+                'Photo' => Icons.image_outlined,
+                'Design' => Icons.dashboard_customize_outlined,
+                'Audio' => Icons.music_note_outlined,
+                _ => Icons.auto_awesome,
+              },
+              color: tealFirst
+                  ? VydraColors.accent2
+                  : VydraColors.accent,
+            ),
           ),
           title: Text(
             name,
@@ -1805,9 +1829,11 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         tile('clapper', 'Video', 'Trim • Cut • Grade', 1),
-        tile('photo', 'Photo', 'Layers • Adjust • Mask', 2),
+        tile('photo', 'Photo', 'Layers • Adjust • Mask', 2,
+            tealFirst: true),
         tile('photo', 'Design', 'Posters • Covers • Free canvas', 8),
-        tile('audio', 'Audio', 'Mix • Polish • Master', 3),
+        tile('audio', 'Audio', 'Mix • Polish • Master', 3,
+            tealFirst: true),
         tile('logo', 'AI Studio', 'Your AI drives the edit', 4),
       ],
     );
@@ -1828,14 +1854,14 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           ),
         ),
         const Spacer(),
-        if (_projects.isNotEmpty)
+        if (_visibleProjects.isNotEmpty)
           TextButton(
             onPressed: () => setState(() => _shellTab = 5),
             child: const Text('See All'),
           ),
       ],
     );
-    final List<Widget> recentCards = _projects.isEmpty
+    final List<Widget> recentCards = _visibleProjects.isEmpty
         ? <Widget>[_buildNoProjects()]
         : <Widget>[
             for (final Project project in recent)
@@ -1899,7 +1925,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   /// when none exists — and lands straight on the named AI
   /// panel. Pass + Profile stay reachable.
   Widget _buildAiView() {
-    final List<Project> videos = _projects
+    final List<Project> videos = _visibleProjects
         .where((Project p) => !p.isPhoto && !p.isAudio && !p.isDesign)
         .take(4)
         .toList();
@@ -2048,10 +2074,10 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
             decoration: BoxDecoration(
-              gradient: VydraColors.panelFlat,
-              color: VydraColors.panelOverlay,
+              gradient: VydraColors.selectionGradient,
               borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: VydraColors.border),
+              border: Border.all(
+                  color: VydraColors.accent.withValues(alpha: 0.55)),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -2059,7 +2085,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                 const Icon(
                   Icons.workspace_premium,
                   size: 13,
-                  color: VydraColors.inkWhite,
+                  color: VydraColors.accent2,
                 ),
                 const SizedBox(width: 5),
                 Text(
@@ -2152,8 +2178,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   Widget _buildProjectsView({String? kind}) {
     final String? filter = kind ?? _projectsKindFilter;
     final List<Project> shown = filter == null
-        ? _projects
-        : _projects
+        ? _visibleProjects
+        : _visibleProjects
             .where((Project p) => p.kind == filter)
             .toList();
     final String filterLabel = switch (filter) {
@@ -2182,7 +2208,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         else
           SizedBox(
             width: double.infinity,
-            child: FilledButton.icon(
+            child: PrimaryFilledButton.icon(
               onPressed: () => _createProject(kind),
               icon: const Icon(Icons.add, size: 18),
               label: Text(switch (kind) {
@@ -2196,13 +2222,13 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         const SizedBox(height: 18),
       ],
     );
-    final int rowCount = _projects.isEmpty || shown.isEmpty
+    final int rowCount = _visibleProjects.isEmpty || shown.isEmpty
         ? 1
         : landscape
             ? (shown.length + 1) ~/ 2
             : shown.length;
     Widget buildRow(int index) {
-      if (_projects.isEmpty) return _buildNoProjects();
+      if (_visibleProjects.isEmpty) return _buildNoProjects();
       if (shown.isEmpty) {
         return Padding(
           padding: const EdgeInsets.only(top: 24),
@@ -10630,9 +10656,9 @@ class _EditorScreenState extends State<EditorScreen> {
             child: Container(
               padding:
                   const EdgeInsets.symmetric(horizontal: 15, vertical: 7),
-              decoration: BoxDecoration(
-                color: VydraColors.accent,
-                borderRadius: BorderRadius.circular(999),
+              decoration: const BoxDecoration(
+                gradient: VydraColors.primaryGradient,
+                borderRadius: BorderRadius.all(Radius.circular(999)),
               ),
               child: const Row(
                 mainAxisSize: MainAxisSize.min,
@@ -10833,9 +10859,9 @@ class _EditorScreenState extends State<EditorScreen> {
             child: Container(
               padding:
                   const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: _nxBlue,
-                borderRadius: BorderRadius.circular(999),
+              decoration: const BoxDecoration(
+                gradient: VydraColors.primaryGradient,
+                borderRadius: BorderRadius.all(Radius.circular(999)),
               ),
               child: const Text(
                 'Export',
@@ -11062,9 +11088,10 @@ class _EditorScreenState extends State<EditorScreen> {
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: _nxBlue,
-                          borderRadius: BorderRadius.circular(999),
+                        decoration: const BoxDecoration(
+                          gradient: VydraColors.primaryGradient,
+                          borderRadius:
+                              BorderRadius.all(Radius.circular(999)),
                         ),
                         child: Text(
                           _nxFamilyLabel(family),
@@ -11108,15 +11135,17 @@ class _EditorScreenState extends State<EditorScreen> {
         child: Container(
           margin: const EdgeInsets.symmetric(horizontal: 1),
           decoration: BoxDecoration(
-            color: selected
-                ? _nxBlue.withValues(alpha: 0.16)
-                : Colors.transparent,
+            gradient:
+                selected ? VydraColors.selectionGradient : null,
+            color: selected ? null : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
-              Icon(icon, size: 19, color: selected ? _nxBlue : _nxMuted),
+              Icon(icon,
+                  size: 19,
+                  color: selected ? _nxWhite : _nxMuted),
               const SizedBox(height: 3),
               Text(
                 label,
@@ -48510,11 +48539,12 @@ class _DockTileState extends State<_DockTile> {
       width: 26,
       height: 26,
       decoration: BoxDecoration(
-        // The signature colour tints the icon box (soft at
-        // rest, stronger when selected); without one, the
-        // original flat treatment applies.
+        // Selected tool wears the blue->teal identity
+        // gradient; at rest the signature colour tints the
+        // icon box softly.
+        gradient: selected ? VydraColors.primaryGradient : null,
         color: selected
-            ? VydraColors.selectionSoft
+            ? null
             : accent != null
                 ? accent.withValues(alpha: 0.16)
                 : premium
@@ -48523,7 +48553,7 @@ class _DockTileState extends State<_DockTile> {
         borderRadius: BorderRadius.circular(9),
         border: Border.all(
           color: selected
-              ? VydraColors.selection
+              ? Colors.transparent
               : accent != null
                   ? accent.withValues(alpha: 0.4)
                   : VydraColors.border,
@@ -48533,7 +48563,7 @@ class _DockTileState extends State<_DockTile> {
         widget.icon,
         size: 15,
         color: selected
-            ? VydraColors.selection
+            ? Colors.white
             : accent ??
                 (premium
                     ? VydraColors.inkWhite
