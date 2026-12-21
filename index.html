@@ -2,27 +2,92 @@
 <html>
 <head>
   <!--
-    Vydra web demo (2026-12-13): UI/design/timeline in a browser so
-    Sheroz's brother can open it on iPhone Safari. Native video
-    processing/export does not run on web; the Android app is the
-    real product.
+    Vydra browser version: real photo/design editing and basic
+    video/audio editing in the browser; advanced native tools
+    remain in the Android app.
   -->
   <base href="/vydra/">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="Vydra — mobile video editor (web demo)">
+  <meta name="description" content="Vydra — video, photo, design and audio editor in your browser">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0B0C0E">
 
-  <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Vydra">
 
   <title>Vydra</title>
   <link rel="manifest" href="manifest.json">
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #0B0C0E;
+      overflow: hidden;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    #vydra-loading {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      color: #E8EAF0;
+      background: #0B0C0E;
+      z-index: 9999;
+      transition: opacity 240ms ease;
+    }
+    #vydra-loading .mark {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: 6px;
+    }
+    #vydra-loading .sub {
+      font-size: 12px;
+      letter-spacing: 2px;
+      color: #8A8F98;
+      text-transform: uppercase;
+    }
+    #vydra-loading .bar {
+      width: 132px;
+      height: 3px;
+      border-radius: 999px;
+      background: #23262D;
+      overflow: hidden;
+    }
+    #vydra-loading .bar::after {
+      content: "";
+      display: block;
+      width: 45%;
+      height: 100%;
+      border-radius: 999px;
+      background: #2E9BFF;
+      animation: vydra-slide 1.1s ease-in-out infinite alternate;
+    }
+    @keyframes vydra-slide {
+      from { transform: translateX(-10%); }
+      to { transform: translateX(135%); }
+    }
+  </style>
 </head>
 <body>
+  <div id="vydra-loading" aria-label="Loading Vydra">
+    <div class="mark">VYDRA</div>
+    <div class="bar"></div>
+    <div class="sub">Loading studio</div>
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var el = document.getElementById('vydra-loading');
+      if (!el) return;
+      el.style.opacity = '0';
+      setTimeout(function () { el.remove(); }, 280);
+    });
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
