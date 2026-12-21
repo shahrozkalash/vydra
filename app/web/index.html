@@ -89,29 +89,38 @@
     });
   </script>
   <script>
-    // Kill stale service-worker caches (2026-12-21): old builds
-    // kept serving the replaced design after deploys.
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.getRegistrations().then(function (rs) {
-        if (!rs.length) return;
-        Promise.all(rs.map(function (r) { return r.unregister(); }))
-          .then(function () {
-            return window.caches ? caches.keys() : [];
-          })
-          .then(function (ks) {
-            return Promise.all(ks.map(function (k) {
-              return caches.delete(k);
-            }));
-          })
-          .then(function () {
-            if (!sessionStorage.getItem('vydra-sw-killed')) {
-              sessionStorage.setItem('vydra-sw-killed', '1');
-              location.reload();
-            }
-          });
-      });
-    }
+    // Kill stale service-worker caches BEFORE Flutter loads
+    // (2026-12-21): the old caching service worker kept
+    // serving replaced builds after deploys, and loading the
+    // bootstrap in parallel let it win. So: unregister every
+    // registration, delete every cache, THEN dynamically load
+    // flutter_bootstrap.js with a cache-busting query. The
+    // custom web/flutter_bootstrap.js registers no service
+    // worker, so this cleanup only has to happen once per
+    // already-poisoned browser. Any failure still loads the
+    // app — cleanup must never block startup.
+    (async function () {
+      try {
+        if ('serviceWorker' in navigator) {
+          var regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map(function (r) {
+            return r.unregister();
+          }));
+        }
+        if (window.caches) {
+          var keys = await caches.keys();
+          await Promise.all(keys.map(function (k) {
+            return caches.delete(k);
+          }));
+        }
+      } catch (e) {
+        // Fall through and load anyway.
+      }
+      var s = document.createElement('script');
+      s.src = 'flutter_bootstrap.js?v=' + Date.now();
+      s.async = true;
+      document.body.appendChild(s);
+    })();
   </script>
-  <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

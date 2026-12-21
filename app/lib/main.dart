@@ -45145,10 +45145,22 @@ class _EditorScreenState extends State<EditorScreen> {
           final double frameW = bounded ? frame.maxWidth : 320;
           final double frameH =
               bounded ? frame.maxHeight : 320 / videoAspect;
-          final double picW = portraitPreview
+          // Snap the picture rect to integer DEVICE pixels:
+          // a fractional top/size makes the compositor
+          // resample the video texture across pixel rows,
+          // which reads as a blurry upper edge (Sheroz
+          // 2026-12-21). Sizes ceil (cover never gaps),
+          // offsets round to the nearest device pixel.
+          final double dpr = MediaQuery.devicePixelRatioOf(context);
+          double snapCeil(double v) => (v * dpr).ceilToDouble() / dpr;
+          double snapRound(double v) => (v * dpr).roundToDouble() / dpr;
+          final double rawPicW = portraitPreview
               ? math.max(frameW, frameH * videoAspect)
               : math.min(frameW, frameH * videoAspect);
-          final double picH = picW / videoAspect;
+          final double picW = snapCeil(rawPicW);
+          final double picH = snapCeil(picW / videoAspect);
+          final double picLeft = snapRound((frameW - picW) / 2);
+          final double picTop = snapRound((frameH - picH) / 2);
           final BoxConstraints constraints =
               BoxConstraints.tight(Size(picW, picH));
           return ClipRRect(
@@ -45163,8 +45175,8 @@ class _EditorScreenState extends State<EditorScreen> {
                 clipBehavior: Clip.hardEdge,
                 children: <Widget>[
                   Positioned(
-                    left: (frameW - picW) / 2,
-                    top: (frameH - picH) / 2,
+                    left: picLeft,
+                    top: picTop,
                     width: picW,
                     height: picH,
                     child: Stack(
@@ -45935,14 +45947,12 @@ class _EditorScreenState extends State<EditorScreen> {
                           // Map through the cover picture rect:
                           // local is frame space, fractions are
                           // picture space.
-                          final double fx = ((local.dx -
-                                      (frameW - picW) / 2) /
-                                  picW)
-                              .clamp(0.0, 1.0);
-                          final double fy = ((local.dy -
-                                      (frameH - picH) / 2) /
-                                  picH)
-                              .clamp(0.0, 1.0);
+                          final double fx =
+                              ((local.dx - picLeft) / picW)
+                                  .clamp(0.0, 1.0);
+                          final double fy =
+                              ((local.dy - picTop) / picH)
+                                  .clamp(0.0, 1.0);
                           _runPointTrack(fx, fy);
                         },
                         child: Container(
