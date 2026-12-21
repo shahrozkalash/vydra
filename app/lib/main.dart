@@ -8927,7 +8927,10 @@ class _EditorScreenState extends State<EditorScreen> {
       });
       _showSnack(
         context,
-        'Exported ${result.extension.toUpperCase()} — download started.',
+        result.silentFallback
+            ? 'Exported ${result.extension.toUpperCase()} without sound '
+                '(browser limit) — download started.'
+            : 'Exported ${result.extension.toUpperCase()} — download started.',
       );
     } catch (e) {
       if (mounted) {

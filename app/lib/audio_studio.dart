@@ -3252,7 +3252,12 @@ class _StudioButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool enabled = onTap != null;
-    return GestureDetector(
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: label,
+      child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
@@ -3289,6 +3294,7 @@ class _StudioButton extends StatelessWidget {
             ),
           ],
         ),
+      ),
       ),
     );
   }

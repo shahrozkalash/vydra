@@ -293,6 +293,43 @@ Future<WebExportResult?> exportWebVideo({
   required int width,
   required int height,
 }) async {
+  final WebExportResult? withAudio = await _exportWebVideoOnce(
+    segments: segments,
+    audio: audio,
+    texts: texts,
+    width: width,
+    height: height,
+    includeAudio: true,
+  );
+  if (withAudio != null) return withAudio;
+  // Some browsers produce no MediaRecorder data when a canvas
+  // stream is combined with a WebAudio track. Retry video-only
+  // rather than failing the whole export; caller labels it.
+  final WebExportResult? silent = await _exportWebVideoOnce(
+    segments: segments,
+    audio: const <WebAudioSegment>[],
+    texts: texts,
+    width: width,
+    height: height,
+    includeAudio: false,
+  );
+  if (silent == null) return null;
+  return WebExportResult(
+    bytes: silent.bytes,
+    mimeType: silent.mimeType,
+    extension: silent.extension,
+    silentFallback: true,
+  );
+}
+
+Future<WebExportResult?> _exportWebVideoOnce({
+  required List<WebVideoSegment> segments,
+  required List<WebAudioSegment> audio,
+  required List<WebTextOverlay> texts,
+  required int width,
+  required int height,
+  required bool includeAudio,
+}) async {
   if (segments.isEmpty || width <= 0 || height <= 0) return null;
   final html.CanvasElement canvas =
       html.CanvasElement(width: width, height: height)
@@ -322,7 +359,7 @@ Future<WebExportResult?> exportWebVideo({
   // WebAudio graph for clip + extra-track sound.
   Object? audioContext;
   Object? audioDestination;
-  try {
+  if (includeAudio) try {
     final Object ctor = js_util.getProperty<Object>(
       html.window,
       'AudioContext',
@@ -360,12 +397,18 @@ Future<WebExportResult?> exportWebVideo({
   final Object recorderCtor =
       js_util.getProperty<Object>(html.window, 'MediaRecorder');
   String mime = '';
-  for (final String candidate in const <String>[
-    'video/webm;codecs=vp8,opus',
-    'video/webm',
-    'video/webm;codecs=vp9,opus',
-    'video/mp4',
-  ]) {
+  for (final String candidate in includeAudio
+      ? const <String>[
+          'video/webm;codecs=vp8,opus',
+          'video/webm',
+          'video/webm;codecs=vp9,opus',
+          'video/mp4',
+        ]
+      : const <String>[
+          'video/webm;codecs=vp8',
+          'video/webm',
+          'video/mp4',
+        ]) {
     try {
       final bool ok = js_util.callMethod<bool>(
         recorderCtor,
@@ -654,9 +697,15 @@ Future<WebExportResult?> exportWebVideo({
     }
   } finally {
     try {
+      js_util.callMethod<Object>(
+          recorder, 'requestData', const <Object>[]);
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    try {
       js_util.callMethod<Object>(recorder, 'stop', const <Object>[]);
     } catch (_) {}
     video.remove();
+    canvas.remove();
   }
   await stopped.future.timeout(const Duration(seconds: 15));
   if (chunks.isEmpty) return null;

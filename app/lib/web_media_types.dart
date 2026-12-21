@@ -19,11 +19,13 @@ class WebExportResult {
     required this.bytes,
     required this.mimeType,
     required this.extension,
+    this.silentFallback = false,
   });
 
   final Uint8List bytes;
   final String mimeType;
   final String extension;
+  final bool silentFallback;
 }
 
 class WebVideoSegment {
