@@ -14390,7 +14390,7 @@ class _EditorScreenState extends State<EditorScreen> {
                           : _buildNxEmptyTimeline(),
                     ),
                   if (_showTimeline && !nxPortrait)
-                    _buildTimeline(slim: slim, mini: mini)
+                    _buildTimeline(slim: slim, mini: mini),
                   if (_photoMode && active == null)
                     const Spacer(),
                   if (tabDockWanted) _buildToolsStrip(),
