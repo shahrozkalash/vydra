@@ -21,7 +21,15 @@ Future<List<WebPickedFile>> pickWebFiles({
       html.FileUploadInputElement()
         ..accept = accept
         ..multiple = multiple
-        ..style.display = 'none';
+        ..id = 'vydra-file-input'
+        ..setAttribute('aria-label', 'Choose file to import')
+        ..style.position = 'fixed'
+        ..style.left = '0'
+        ..style.bottom = '0'
+        ..style.width = '1px'
+        ..style.height = '1px'
+        ..style.opacity = '0.01'
+        ..style.zIndex = '2147483647';
   html.document.body?.append(input);
   final Completer<List<WebPickedFile>> done =
       Completer<List<WebPickedFile>>();
@@ -55,6 +63,7 @@ Future<List<WebPickedFile>> pickWebFiles({
   }
 
   input.onChange.listen((_) => finish());
+  input.addEventListener('cancel', (_) => finish());
   // Browsers do not fire change on cancel. When focus returns
   // and no file arrived shortly after, settle as cancelled so
   // the app never hangs in an "Importing…" state.

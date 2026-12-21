@@ -1883,7 +1883,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   /// panel. Pass + Profile stay reachable.
   Widget _buildAiView() {
     final List<Project> videos = _projects
-        .where((Project p) => !p.isPhoto && !p.isAudio)
+        .where((Project p) => !p.isPhoto && !p.isAudio && !p.isDesign)
         .take(4)
         .toList();
     void openAi(String panel) {
@@ -2354,7 +2354,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   /// the touch-feedback setting, and the about card.
   List<Widget> _profileItems() {
     final int videos =
-        _projects.where((Project p) => !p.isPhoto && !p.isAudio).length;
+        _projects.where((Project p) => !p.isPhoto && !p.isAudio && !p.isDesign).length;
     final int photos = _projects.where((Project p) => p.isPhoto).length;
     final int audios = _projects.where((Project p) => p.isAudio).length;
     Widget stat(String label, int count, IconData icon) {
@@ -2981,7 +2981,9 @@ class _ProjectCard extends StatelessWidget {
         ? 'Photo'
         : project.isAudio
             ? 'Audio'
-            : project.sourceVideoPath != null
+            : project.isDesign
+                ? 'Design'
+                : project.sourceVideoPath != null
                 ? 'Video · Imported'
                 : 'Video';
     final Widget thumb = thumbPath != null
@@ -3065,7 +3067,9 @@ class _ProjectCard extends StatelessWidget {
                                   ? Icons.image_outlined
                                   : project.isAudio
                                       ? Icons.audiotrack
-                                      : Icons.movie_outlined,
+                                      : project.isDesign
+                                          ? Icons.dashboard_customize_outlined
+                                          : Icons.movie_outlined,
                               size: 11,
                               color: VydraColors.textTertiary,
                             ),
@@ -3152,7 +3156,9 @@ class _ProjectCard extends StatelessWidget {
               ? 'photo'
               : project.isAudio
                   ? 'audio'
-                  : 'clapper',
+                  : project.isDesign
+                      ? 'photo'
+                      : 'clapper',
           size: 40,
         ),
       ),
@@ -11092,7 +11098,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   onTap: () => setState(() => _nxMediaTab = t.id),
                   child: Container(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                     decoration: BoxDecoration(
                       border: Border(
                         bottom: BorderSide(

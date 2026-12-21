@@ -1066,10 +1066,10 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           children: <Widget>[
             tool(Icons.add, 'Add track', _addTrack),
             const SizedBox(width: 8),
-            tool(Icons.audiotrack, 'Import audio',
+            tool(Icons.audiotrack, 'Import',
                 _importing ? null : _importAudio),
             const SizedBox(width: 8),
-            tool(Icons.movie_outlined, 'From video',
+            tool(Icons.movie_outlined, 'Video',
                 _importing ? null : _importFromVideo),
             const SizedBox(width: 8),
             tool(Icons.call_split, 'Split clip',
