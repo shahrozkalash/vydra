@@ -1076,6 +1076,28 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           ? clips.first.effectiveSourcePath
           : project.sourceVideoPath;
       if (source == null) return null;
+      if (kIsWeb) {
+        // Native frame extraction has no web implementation;
+        // capture through the browser video element instead.
+        try {
+          final int atMs = (clips != null && clips.isNotEmpty)
+              ? clips.first.startMs + 100
+              : 100;
+          final Uint8List? png = await captureWebVideoFrame(
+            bytes: await File(source).readAsBytes(),
+            atMs: atMs,
+          );
+          if (png == null) return null;
+          final Directory docs =
+              await getApplicationDocumentsDirectory();
+          final String target =
+              '${docs.path}/thumbs/home_${project.id}.png';
+          await File(target).writeAsBytes(png, flush: true);
+          return target;
+        } catch (_) {
+          return null;
+        }
+      }
       try {
         final List<String?> frames =
             await MobileVideoFrames.extractFrames(
@@ -1855,7 +1877,9 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       );
     }
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      // 8dp sides: Home content width matches the editor's
+      // timeline/panel width inside the 480 column.
+      padding: const EdgeInsets.fromLTRB(8, 14, 8, 16),
       children: <Widget>[
         topBar,
         const SizedBox(height: 16),
@@ -4247,6 +4271,32 @@ class _EditorScreenState extends State<EditorScreen> {
   /// the media directory, a missing file, and any copy failure
   /// all return the original path — the hardening must never
   /// break an import or a load.
+  /// Sanitized original base name (no extension) embedded in
+  /// stored media filenames so the UI can show the picked
+  /// file's real name instead of a numeric stamp.
+  String _storedBaseName(String originalName) {
+    String base = originalName.split('/').last.split('\\').last;
+    final String ext = _extensionOf(base);
+    if (ext.isNotEmpty) base = base.substring(0, base.length - ext.length);
+    base = base.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    if (base.length > 60) base = base.substring(0, 60);
+    return base.isEmpty ? 'media' : base;
+  }
+
+  /// Display name for a stored media path: strips the
+  /// '<projectId>_<stamp>_' storage prefix; old numeric-only
+  /// names (original lost) read as 'Imported clip'.
+  String _displayFileName(String path) {
+    String name = path.split('/').last;
+    final RegExpMatch? m =
+        RegExp(r'^[^_]+_\d+_(.+)$').firstMatch(name);
+    if (m != null) name = m.group(1)!;
+    if (RegExp(r'^[\d_]+\.[A-Za-z0-9]+$').hasMatch(name)) {
+      return 'Imported clip';
+    }
+    return name;
+  }
+
   Future<String> _copyIntoMediaDir(String sourcePath) async {
     try {
       if (sourcePath.startsWith('blob:') ||
@@ -4260,7 +4310,8 @@ class _EditorScreenState extends State<EditorScreen> {
       final File source = File(sourcePath);
       if (!await source.exists()) return sourcePath;
       final String name = '${widget.project.id}_'
-          '${DateTime.now().microsecondsSinceEpoch}'
+          '${DateTime.now().microsecondsSinceEpoch}_'
+          '${_storedBaseName(sourcePath)}'
           '${_extensionOf(sourcePath)}';
       final String target = '${dir.path}/$name';
       await source.copy(target);
@@ -4349,7 +4400,8 @@ class _EditorScreenState extends State<EditorScreen> {
         };
       }
       final String target = '${dir.path}/${widget.project.id}_'
-          '${DateTime.now().microsecondsSinceEpoch}$ext';
+          '${DateTime.now().microsecondsSinceEpoch}_'
+          '${_storedBaseName(file.name)}$ext';
       await File(target).writeAsBytes(file.bytes, flush: true);
       return target;
     }
@@ -10350,7 +10402,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                   const SizedBox(width: 14),
                                   const Icon(Icons.movie_outlined,
                                       size: 17, color: _nxMuted),
-                                  const SizedBox(width: 8),
+                                  const SizedBox(width: 6),
                                   const Expanded(
                                     child: Text(
                                       'Import a video to start the timeline',
@@ -10973,7 +11025,7 @@ class _EditorScreenState extends State<EditorScreen> {
         color: _nxPanel,
         border: Border(top: BorderSide(color: _nxLine)),
       ),
-      padding: const EdgeInsets.fromLTRB(4, 5, 4, 7),
+      padding: const EdgeInsets.fromLTRB(6, 5, 6, 7),
       child: family == null
           ? SizedBox(
               height: 52,
@@ -11064,14 +11116,14 @@ class _EditorScreenState extends State<EditorScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
-              Icon(icon, size: 20, color: selected ? _nxBlue : _nxMuted),
+              Icon(icon, size: 19, color: selected ? _nxBlue : _nxMuted),
               const SizedBox(height: 3),
               Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 9.5,
                   fontWeight:
                       selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected ? _nxWhite : _nxMuted,
@@ -11159,12 +11211,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
               ),
             ),
-          _nxIconBtn(Icons.undo, 'Undo',
-              _undoStack.isEmpty ? null : _undo,
-              size: 17, box: 30),
-          _nxIconBtn(Icons.redo, 'Redo',
-              _redoStack.isEmpty ? null : _redo,
-              size: 17, box: 30),
+          // Undo/redo live in the portrait top bar only.
         ],
       ),
     );
@@ -11213,7 +11260,6 @@ class _EditorScreenState extends State<EditorScreen> {
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Row(
             children: <Widget>[
@@ -11299,15 +11345,14 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             )
           else
-            SizedBox(
-              height: 64,
+            Expanded(
               child: ListView(
                 scrollDirection: Axis.horizontal,
                 children: <Widget>[
                   for (final Widget tile in tiles)
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
-                      child: SizedBox(width: 104, height: 64, child: tile),
+                      child: SizedBox(width: 104, child: tile),
                     ),
                 ],
               ),
@@ -14279,7 +14324,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     // Fixed preview height: opening a family /
                     // panel never shrinks the picture.
                     SizedBox(
-                      height: constraints.maxHeight * 0.44,
+                      height: constraints.maxHeight * 0.42,
                       child: Padding(
                         padding: EdgeInsets.zero,
                         child: _buildPreview(fill: true, nexora: true),
@@ -14313,21 +14358,63 @@ class _EditorScreenState extends State<EditorScreen> {
                         ),
                       ),
                     )
+                  else if (active != null && nxPortrait)
+                    // Tight Expanded (not loose flex): the panel
+                    // gets every dp between preview info and
+                    // timeline, so Trim Start+End are fully
+                    // visible, never hidden behind the timeline.
+                    Expanded(
+                      child: Padding(
+                        padding:
+                            const EdgeInsets.fromLTRB(8, 6, 8, 2),
+                        child: _PanelShell(
+                          key: ValueKey<String>('panel-${active.id}'),
+                          title: _sheetTitleForPanel(active.id),
+                          expanded: panelExpanded,
+                          onToggleExpand: () {
+                            setState(() {
+                              _expandedPanelId =
+                                  panelExpanded ? null : active.id;
+                            });
+                          },
+                          child: active.panel,
+                        ),
+                      ),
+                    )
                   else if (active != null)
                     _panelSlot(active.id, active.panel, panelExpanded)
                   else if (nxPortrait && _nxPortraitInspectorOpen)
-                    _panelSlot(
-                      'inspector',
-                      _buildNxInspector(embedded: true),
-                      panelExpanded,
+                    Expanded(
+                      child: Padding(
+                        padding:
+                            const EdgeInsets.fromLTRB(8, 6, 8, 2),
+                        child: _PanelShell(
+                          key: const ValueKey<String>('panel-inspector'),
+                          title: 'Inspector',
+                          expanded: panelExpanded,
+                          onToggleExpand: () {
+                            setState(() {
+                              _expandedPanelId =
+                                  panelExpanded ? null : 'inspector';
+                            });
+                          },
+                          child: _buildNxInspector(embedded: true),
+                        ),
+                      ),
                     )
-                  else if (nxPortrait && _nxFamily == 'media')
-                    _buildNxPortraitMediaPanel(),
-                  if (nxPortrait &&
-                      active == null &&
-                      !_nxPortraitInspectorOpen &&
-                      _nxFamily != 'media')
-                    const Spacer(),
+                  else if (nxPortrait)
+                    // No dead black gap: inspector strip + media
+                    // panel fill the zone between preview and
+                    // timeline; preview height is fixed above,
+                    // so opening a family never shrinks it.
+                    Expanded(
+                      child: Column(
+                        children: <Widget>[
+                          _buildNxInspectorStrip(),
+                          Expanded(child: _buildNxPortraitMediaPanel()),
+                        ],
+                      ),
+                    ),
                   if (_showTimeline)
                     if (nxPortrait)
                       Container(
@@ -31180,7 +31267,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// timeline's bottom control row. No seek slider — the
   /// lanes seek, tapping the stage toggles play, and the
   /// timecode lives in the stage info row under the preview.
-  Widget _buildTransportHeader() {
+  Widget _buildTransportHeader({bool showHistory = true}) {
     final VideoPlayerController controller = _controller!;
     return ValueListenableBuilder<VideoPlayerValue>(
       valueListenable: controller,
@@ -31239,6 +31326,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 onApply: _applySpeed,
               ),
               const Spacer(),
+              if (showHistory) ...<Widget>[
               // THE undo/redo pair — its one home (Premium
               // Feel dedupe): always visible here in the
               // transport header, so it also serves right
@@ -31255,6 +31343,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 tooltip: 'Redo',
                 onPressed: _redoStack.isEmpty ? null : _redo,
               ),
+              ],
             ],
           ),
         );
@@ -31567,7 +31656,8 @@ class _EditorScreenState extends State<EditorScreen> {
           if (nexora)
             _buildNxTimelineToolbar(totalMs)
           else
-            _buildTransportHeader(),
+            // Portrait top bar owns undo/redo; no duplicate here.
+            _buildTransportHeader(showHistory: !portraitNexora),
           const SizedBox(height: 2),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
@@ -32460,6 +32550,41 @@ class _EditorScreenState extends State<EditorScreen> {
             .round()
             .clamp(clip.effectiveStartMs, clip.effectiveEndMs - 1),
     ];
+    if (kIsWeb) {
+      // Browser capture path: native extraction is absent on
+      // web, which left clip bars/media tiles blank.
+      () async {
+        final List<String?> paths = <String?>[];
+        try {
+          final Uint8List bytes =
+              await File(clip.effectiveSourcePath).readAsBytes();
+          final Directory docs =
+              await getApplicationDocumentsDirectory();
+          for (int i = 0; i < timestamps.length; i++) {
+            final Uint8List? png = await captureWebVideoFrame(
+              bytes: bytes,
+              atMs: timestamps[i],
+            );
+            if (png == null) {
+              paths.add(null);
+            } else {
+              final String target = '${docs.path}/thumbs/'
+                  'film_${key.hashCode}_$i.png';
+              await File(target).writeAsBytes(png, flush: true);
+              paths.add(target);
+            }
+          }
+        } catch (_) {
+          while (paths.length < timestamps.length) {
+            paths.add(null);
+          }
+        }
+        _filmstripLoading.remove(key);
+        _filmstripFrames[key] = paths;
+        if (mounted) setState(() {});
+      }();
+      return;
+    }
     MobileVideoFrames.extractFrames(
       clip.effectiveSourcePath,
       timestamps,
@@ -32646,7 +32771,7 @@ class _EditorScreenState extends State<EditorScreen> {
                               ) -
                               xFor(_clipStartOffset(i) / totalMs),
                         )
-                      : const ColoredBox(color: Color(0xFF262626)),
+                      : _clipBarThumb(_clips[i]),
                 ),
                 // A white divider on every join between clips.
                 if (i > 0)
@@ -32785,6 +32910,25 @@ class _EditorScreenState extends State<EditorScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  /// Clip-bar thumbnail: one cached frame cover-filling the
+  /// block (never a blank bar), neutral fill until it lands.
+  Widget _clipBarThumb(EditClip clip) {
+    _ensureFilmstripFrames(clip, 1);
+    final List<String?>? frames =
+        _filmstripFrames[_filmstripKey(clip, 1)];
+    final String? frame =
+        (frames != null && frames.isNotEmpty) ? frames.first : null;
+    if (frame == null) {
+      return const ColoredBox(color: Color(0xFF262626));
+    }
+    return fileImage(
+      File(frame),
+      fit: BoxFit.cover,
+      gaplessPlayback: true,
+      cacheHeight: 96,
     );
   }
 
@@ -44156,7 +44300,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     final String fileName = _clips.isEmpty
         ? ''
-        : _clips[_currentClipIndex].sourcePath.split('/').last;
+        : _displayFileName(_clips[_currentClipIndex].sourcePath);
     final String preset = widget.project.exportPreset;
     final ({int width, int height})? frame = _presetFrames[preset];
     final IconData aspectIcon = frame == null
@@ -44258,84 +44402,115 @@ class _EditorScreenState extends State<EditorScreen> {
   /// the picture's own bottom edge. Either way the overlay
   /// never takes a gesture (IgnorePointer throughout).
   Widget _stageFrameOverlay({bool fullBleed = false, bool nexora = false}) {
-    Widget corner(bool top, bool left) {
-      final BorderSide gold = BorderSide(
-        color: nexora ? _nxWhite : VydraColors.inkWhite,
-        width: 2,
-      );
-      return Positioned(
-        top: top ? 6 : null,
-        bottom: top ? null : 6,
-        left: left ? 6 : null,
-        right: left ? null : 6,
-        child: Container(
-          width: 18,
-          height: 18,
-          decoration: BoxDecoration(
-            border: Border(
-              top: top ? gold : BorderSide.none,
-              bottom: top ? BorderSide.none : gold,
-              left: left ? gold : BorderSide.none,
-              right: left ? BorderSide.none : gold,
-            ),
-          ),
-        ),
-      );
-    }
-
+    // Brackets align to the IMAGE rect (aspect-fit, centred),
+    // not the stage box: no 6px overhang on any side.
     return Positioned.fill(
       child: IgnorePointer(
-        child: Stack(
-          children: <Widget>[
-            if (!fullBleed) ...<Widget>[
-              corner(true, true),
-              corner(true, false),
-              corner(false, true),
-              corner(false, false),
-            ],
-            if (!nexora && !_photoMode && _controller != null && _videoReady)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 8,
-                child: Center(
-                  child: ValueListenableBuilder<VideoPlayerValue>(
-                    valueListenable: _controller!,
-                    builder: (
-                      BuildContext context,
-                      VideoPlayerValue value,
-                      Widget? child,
-                    ) {
-                      final int ms = _previewingExport
-                          ? value.position.inMilliseconds
-                          : _editPositionMs(value.position.inMilliseconds);
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xA8101010),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: VydraColors.border),
-                        ),
-                        child: Text(
-                          _formatDuration(Duration(milliseconds: ms)),
-                          style: const TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                            color: VydraColors.inkWhite,
-                            fontFeatures: <FontFeature>[
-                              FontFeature.tabularFigures(),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints c) {
+            double imgW = c.maxWidth;
+            double imgH = c.maxHeight;
+            final VideoPlayerController? controller = _controller;
+            if (!_photoMode &&
+                controller != null &&
+                controller.value.isInitialized) {
+              final double ar = _safeAspectRatio(controller);
+              if (ar > 0 && c.maxWidth > 0 && c.maxHeight > 0) {
+                if (c.maxWidth / c.maxHeight > ar) {
+                  imgH = c.maxHeight;
+                  imgW = imgH * ar;
+                } else {
+                  imgW = c.maxWidth;
+                  imgH = imgW / ar;
+                }
+              }
+            }
+            final double ox = (c.maxWidth - imgW) / 2;
+            final double oy = (c.maxHeight - imgH) / 2;
+            Widget corner(bool top, bool left) {
+              final BorderSide side = BorderSide(
+                color: nexora ? _nxWhite : VydraColors.inkWhite,
+                width: 2,
+              );
+              return Positioned(
+                top: top ? oy : null,
+                bottom: top ? null : oy,
+                left: left ? ox : null,
+                right: left ? null : ox,
+                child: Container(
+                  width: 18,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: top ? side : BorderSide.none,
+                      bottom: top ? BorderSide.none : side,
+                      left: left ? side : BorderSide.none,
+                      right: left ? BorderSide.none : side,
+                    ),
                   ),
                 ),
-              ),
-          ],
+              );
+            }
+
+            return Stack(
+              children: <Widget>[
+                if (!fullBleed) ...<Widget>[
+                  corner(true, true),
+                  corner(true, false),
+                  corner(false, true),
+                  corner(false, false),
+                ],
+                if (!nexora &&
+                    !_photoMode &&
+                    _controller != null &&
+                    _videoReady)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: oy + 8,
+                    child: Center(
+                      child: ValueListenableBuilder<VideoPlayerValue>(
+                        valueListenable: _controller!,
+                        builder: (
+                          BuildContext context,
+                          VideoPlayerValue value,
+                          Widget? child,
+                        ) {
+                          final int ms = _previewingExport
+                              ? value.position.inMilliseconds
+                              : _editPositionMs(
+                                  value.position.inMilliseconds);
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xA8101010),
+                              borderRadius: BorderRadius.circular(999),
+                              border:
+                                  Border.all(color: VydraColors.border),
+                            ),
+                            child: Text(
+                              _formatDuration(
+                                  Duration(milliseconds: ms)),
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: VydraColors.inkWhite,
+                                fontFeatures: <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -46039,8 +46214,8 @@ class _TrimCard extends StatelessWidget {
     final bool isTrimmed =
         startMs > 0 || endMs < (endMaxMs ?? durationMs);
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      margin: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
       decoration: BoxDecoration(
         color: VydraColors.surface,
         borderRadius: VydraRadii.cardRadius,
@@ -46052,8 +46227,8 @@ class _TrimCard extends StatelessWidget {
           Row(
             children: <Widget>[
               Container(
-                width: 38,
-                height: 38,
+                width: 30,
+                height: 30,
                 decoration: BoxDecoration(
                   color: VydraColors.accentSoft,
                   borderRadius: BorderRadius.circular(10),
