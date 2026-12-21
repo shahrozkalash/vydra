@@ -140,7 +140,7 @@ class RecolourSettings {
   /// so the edge looks the same at preview and export size).
   final double feather;
 
-  /// 0..1 how much near-white, low-saturation pixels (gloss,
+  /// 0..1 how much near-white, low-saturation pixels (flat,
   /// teeth, speculars) resist the dye.
   final double preserveHighlights;
 
@@ -195,7 +195,7 @@ class RecolourSettings {
 /// point + feather pair here (the touch pattern): the weight
 /// ramps with a smoothstep across [point - feather/2,
 /// point + feather/2], so splitting the white slider to
-/// restore lip gloss is "white point ~85%, feather ~30%".
+/// restore lip flat is "white point ~85%, feather ~30%".
 /// Defaults (black 0, white 1, feathers 0) pass every pixel —
 /// a bit-exact no-op — and null on a layer is off entirely.
 class BlendIfSettings {
@@ -684,7 +684,7 @@ class WarpSettings {
 /// background colour (corner patches, or the tapped sample
 /// point), recovers per-pixel alpha along the colour ray
 /// from that background, un-blends the foreground colour,
-/// and writes the result with the recovered alpha — glass
+/// and writes the result with the recovered alpha — panel
 /// and translucent plastic survive the cutout. [contiguous]
 /// erases only the border-connected background (an enclosed
 /// background-coloured hole stays). Null = off, bit-exact.

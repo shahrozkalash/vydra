@@ -5,7 +5,7 @@ import 'project.dart';
 
 /// Safelight-template develop features (Sheroz, 2026-12-13:
 /// "Look at this template we need these too") — Vydra's own
-/// implementation, silver/blue design, features only.
+/// implementation, white/blue design, features only.
 ///
 /// A develop PROFILE is a real [GradeSettings] recipe applied
 /// as a named adjustment layer ('Profile: Vivid' etc.), so it

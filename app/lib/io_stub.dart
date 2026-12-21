@@ -384,7 +384,7 @@ Widget fileImage(
       width: width,
       height: height,
       child: const ColoredBox(
-        color: Color(0xFF23262D),
+        color: Color(0xFF262626),
         child: Icon(Icons.image_outlined, color: Color(0xFF8A8F98)),
       ),
     );

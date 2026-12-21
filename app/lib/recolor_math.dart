@@ -178,7 +178,7 @@ double _tanh(double x) {
   }
 
   // Highlight preservation: near-white, low-saturation pixels
-  // (gloss, teeth) resist the dye.
+  // (flat, teeth) resist the dye.
   double weightFactor = 1.0;
   if (s.preserveHighlights > 0.0) {
     final double bright =

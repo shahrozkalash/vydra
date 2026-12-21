@@ -821,7 +821,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   }
 
   /// DAW title bar (+91): back, italic V, AUDIO STUDIO +
-  /// project name, undo/redo, and a silver Export pill that
+  /// project name, undo/redo, and a white Export pill that
   /// opens the Master inspector (the real mixdown controls).
   /// Width at 360dp: padding 12 + back 34 + V 20 + gaps 16
   /// + undo/redo 68 + Export ~76 = 226 fixed; the title
@@ -851,7 +851,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               fontSize: 20,
               fontStyle: FontStyle.italic,
               fontWeight: FontWeight.w800,
-              color: VydraColors.silver,
+              color: VydraColors.inkWhite,
             ),
           ),
           const SizedBox(width: 8),
@@ -907,7 +907,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           const SizedBox(width: 4),
           FilledButton(
             style: FilledButton.styleFrom(
-              backgroundColor: VydraColors.silver,
+              backgroundColor: VydraColors.inkWhite,
               foregroundColor: VydraColors.background,
               minimumSize: const Size(0, 34),
               padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -955,7 +955,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               width: 44,
               height: 44,
               decoration: const BoxDecoration(
-                color: VydraColors.silver,
+                color: VydraColors.inkWhite,
                 shape: BoxShape.circle,
               ),
               child: Icon(
@@ -1272,7 +1272,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                         child: SliderTheme(
                           data: SliderTheme.of(context).copyWith(
                             activeTrackColor: VydraColors.selection,
-                            thumbColor: VydraColors.silver,
+                            thumbColor: VydraColors.inkWhite,
                             inactiveTrackColor: VydraColors.border,
                           ),
                           child: Slider(
@@ -1313,7 +1313,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                   SliderTheme(
                     data: SliderTheme.of(context).copyWith(
                       activeTrackColor: VydraColors.selection,
-                      thumbColor: VydraColors.silver,
+                      thumbColor: VydraColors.inkWhite,
                       inactiveTrackColor: VydraColors.border,
                     ),
                     child: Slider(
@@ -1440,7 +1440,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           decoration: BoxDecoration(
             color: active
                 ? VydraColors.selectionSoft
-                : VydraColors.surfaceFrosted,
+                : VydraColors.surfaceOverlay,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: active ? VydraColors.selection : VydraColors.border,
@@ -2212,7 +2212,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           decoration: BoxDecoration(
             // The rack's audio family (layout rescue): deep
             // green block, darker still when the track is
-            // muted; the waveform inside stays mint.
+            // muted; the waveform inside stays green.
             color: track.muted
                 ? const Color(0xFF262626)
                 : const Color(0xFF1A1A1A),
@@ -2591,7 +2591,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           decoration: BoxDecoration(
             color: active
                 ? VydraColors.selectionSoft
-                : VydraColors.surfaceFrosted,
+                : VydraColors.surfaceOverlay,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: active ? VydraColors.selection : VydraColors.border,
@@ -2620,7 +2620,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           decoration: BoxDecoration(
             color: value
                 ? VydraColors.selectionSoft
-                : VydraColors.surfaceFrosted,
+                : VydraColors.surfaceOverlay,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: value ? VydraColors.selection : VydraColors.border,
@@ -2666,7 +2666,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                 height: 13,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: VydraColors.silver,
+                  color: VydraColors.inkWhite,
                 ),
               ),
               const SizedBox(width: 6),
@@ -3113,11 +3113,11 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                   decoration: BoxDecoration(
                     color: _variationSteps.contains(step)
                         ? VydraColors.selectionSoft
-                        : VydraColors.surfaceFrosted,
+                        : VydraColors.surfaceOverlay,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color: _variationSteps.contains(step)
-                          ? VydraColors.silver
+                          ? VydraColors.inkWhite
                           : VydraColors.border,
                     ),
                   ),
@@ -3127,7 +3127,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
                       color: _variationSteps.contains(step)
-                          ? VydraColors.silver
+                          ? VydraColors.inkWhite
                           : VydraColors.textSecondary,
                     ),
                   ),
@@ -3235,8 +3235,8 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   }
 }
 
-/// A compact glass button for the studio: frosted-glass
-/// sheen fill, hairline border, and a slim gold line icon
+/// A compact panel button for the studio: flat-panel
+/// flat fill, hairline border, and a slim blue line icon
 /// (the Phase 1 Studio language) with a white label.
 class _StudioButton extends StatelessWidget {
   const _StudioButton({
@@ -3274,7 +3274,7 @@ class _StudioButton extends StatelessWidget {
               icon,
               size: 16,
               color: enabled
-                  ? VydraColors.silver
+                  ? VydraColors.inkWhite
                   : VydraColors.textTertiary,
             ),
             const SizedBox(width: 6),
@@ -3348,8 +3348,8 @@ class _TrackToggleChip extends StatelessWidget {
 
 /// A labelled mini slider row used across the studio panels.
 /// The slider wears a colour by MEANING (the glow-up rule):
-/// gold by default; the track header's Vol/Pan pass the
-/// audio family's mint, the sound colour.
+/// blue by default; the track header's Vol/Pan pass the
+/// audio family's green, the sound colour.
 class _MiniSlider extends StatelessWidget {
   const _MiniSlider({
     required this.label,
@@ -3438,17 +3438,17 @@ class _WaveformPainter extends CustomPainter {
   final double fadeInFrac;
   final double fadeOutFrac;
 
-  /// Muted tracks draw the resting mint, per the rack
-  /// decision (live mint #7FE7B2 / muted #46685A).
+  /// Muted tracks draw the resting green, per the rack
+  /// decision (live green #7FE7B2 / muted #46685A).
   final bool muted;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final Color mint =
-        muted ? VydraColors.textTertiary : VydraColors.silver;
+    final Color waveGreen =
+        muted ? VydraColors.textTertiary : VydraColors.inkWhite;
     if (peaks.isEmpty) {
       final Paint line = Paint()
-        ..color = mint.withAlpha(0x55)
+        ..color = waveGreen.withAlpha(0x55)
         ..strokeWidth = 1;
       canvas.drawLine(
         Offset(0, size.height / 2),
@@ -3457,7 +3457,7 @@ class _WaveformPainter extends CustomPainter {
       );
       return;
     }
-    final Paint bar = Paint()..color = mint.withAlpha(0xD9);
+    final Paint bar = Paint()..color = waveGreen.withAlpha(0xD9);
     final double mid = size.height / 2;
     final double barWidth = size.width / peaks.length;
     for (int i = 0; i < peaks.length; i++) {
@@ -3618,7 +3618,7 @@ class _EqCurvePainter extends CustomPainter {
       ..strokeWidth = 2
       ..style = PaintingStyle.stroke;
     canvas.drawPath(path, curve);
-    final Paint dot = Paint()..color = VydraColors.silver;
+    final Paint dot = Paint()..color = VydraColors.inkWhite;
     for (final Offset point in points) {
       canvas.drawCircle(point, 3.5, dot);
     }

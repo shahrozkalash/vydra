@@ -4,8 +4,8 @@
 /// what Pass unlocks, plan options, access-card redeem — so a
 /// blocked user reaches purchase and redeem in place.
 ///
-/// Design language matches the app: glossy black, chrome
-/// silver, floating glass cards. Everything stated here is
+/// Design language matches the app: flat black, flat
+/// white, floating panel cards. Everything stated here is
 /// honest about the current build: Pass is sold through
 /// Google Play billing once Vydra is on the Play Store; on a
 /// sideloaded build the purchase buttons say exactly that.
@@ -57,13 +57,7 @@ class PremiumScreen extends StatelessWidget {
         ),
       ),
       body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: <Color>[Color(0xFF0A0A0A), VydraColors.background],
-          ),
-        ),
+        color: VydraColors.background,
         child: const PremiumBody(),
       ),
     );
@@ -498,8 +492,8 @@ class _PassHeader extends StatelessWidget {
 }
 
 /// The Pass screen's primary action (Studio Phase 3): the
-/// champagne-gold gradient as a pill — the same recipe as the
-/// editor's SilverFilledButton (polished metal fill, black
+/// champagne-blue gradient as a pill — the same recipe as the
+/// editor's PrimaryFilledButton (polished metal fill, black
 /// label, dimmed while disabled) at the compact scale the
 /// plan and redeem rows wear. Decoration only; the handlers
 /// it carries are the call sites' own.
@@ -514,7 +508,7 @@ class _GoldPillButton extends StatelessWidget {
     const BorderRadius pillRadius = BorderRadius.all(Radius.circular(999));
     return DecoratedBox(
       decoration: const BoxDecoration(
-        gradient: VydraColors.silverGradient,
+        gradient: VydraColors.primaryGradient,
         borderRadius: pillRadius,
       ),
       child: Opacity(
@@ -569,13 +563,7 @@ class BlockedScreen extends StatelessWidget {
     if (tamper) {
       return Scaffold(
         body: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: <Color>[Color(0xFF0A0A0A), VydraColors.background],
-            ),
-          ),
+          color: VydraColors.background,
           child: const SafeArea(
             child: Padding(
               padding: EdgeInsets.all(24),
@@ -586,7 +574,7 @@ class BlockedScreen extends StatelessWidget {
                   Icon(
                     Icons.shield_outlined,
                     size: 48,
-                    color: VydraColors.silver,
+                    color: VydraColors.inkWhite,
                   ),
                   SizedBox(height: 16),
                   Text(
@@ -618,13 +606,7 @@ class BlockedScreen extends StatelessWidget {
     }
     return Scaffold(
       body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: <Color>[Color(0xFF0A0A0A), VydraColors.background],
-          ),
-        ),
+        color: VydraColors.background,
         child: const SafeArea(
           child: Column(
             children: <Widget>[

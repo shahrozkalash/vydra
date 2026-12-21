@@ -4547,7 +4547,7 @@ class Project {
 
   /// The V1 filmstrip's colour mode: false (the default) shows
   /// the extracted frames in metallic black and white — Vydra's
-  /// chrome identity — and true shows them in normal colour. The
+  /// flat identity — and true shows them in normal colour. The
   /// filmstrip's open/closed state is session-only and lives in
   /// the editor; this choice persists per project.
   bool filmstripColor;
