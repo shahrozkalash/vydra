@@ -368,6 +368,7 @@ Widget fileImage(
   ImageErrorWidgetBuilder? errorBuilder,
   int? cacheWidth,
   int? cacheHeight,
+  FilterQuality filterQuality = FilterQuality.high,
 }) {
   final String p = file.path;
   final int? decodeW = cacheWidth ??
@@ -398,6 +399,7 @@ Widget fileImage(
       height: height,
       fit: fit,
       gaplessPlayback: gaplessPlayback,
+      filterQuality: filterQuality,
       cacheWidth: decodeW,
       cacheHeight: decodeH,
       errorBuilder: placeholder,
@@ -410,6 +412,7 @@ Widget fileImage(
       height: height,
       fit: fit,
       gaplessPlayback: gaplessPlayback,
+      filterQuality: filterQuality,
       cacheWidth: decodeW,
       cacheHeight: decodeH,
       errorBuilder: placeholder,
@@ -429,6 +432,7 @@ Widget fileImage(
           height: height,
           fit: fit,
           gaplessPlayback: gaplessPlayback,
+          filterQuality: filterQuality,
           cacheWidth: decodeW,
           cacheHeight: decodeH,
           errorBuilder: placeholder,

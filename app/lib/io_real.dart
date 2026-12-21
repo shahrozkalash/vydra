@@ -18,6 +18,7 @@ Widget fileImage(
   ImageErrorWidgetBuilder? errorBuilder,
   int? cacheWidth,
   int? cacheHeight,
+  FilterQuality filterQuality = FilterQuality.high,
 }) {
   // PERF (2026-12-18): decode at display size, not source
   // size. Without cacheWidth a 124x70 project thumbnail of a
@@ -40,6 +41,7 @@ Widget fileImage(
     height: height,
     fit: fit,
     gaplessPlayback: gaplessPlayback,
+    filterQuality: filterQuality,
     errorBuilder: errorBuilder,
     cacheWidth: decodeW,
     cacheHeight: decodeH,

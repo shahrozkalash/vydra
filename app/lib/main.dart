@@ -31567,7 +31567,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // and track count can push the stage off screen or
     // overflow the column — extra tracks shrink the lanes
     // a little instead of eating the preview.
-    final double gapH = (mini || slim || nexora) ? 3 : 4;
+    double gapH = (mini || slim || nexora) ? 3 : 4;
     double v1Height = nexora
         ? 26
         : ((_filmstripOpen && !_previewingExport)
@@ -45234,19 +45234,50 @@ class _EditorScreenState extends State<EditorScreen> {
       // track, the highest track painting on top.
       final bool portraitPreview =
           MediaQuery.orientationOf(context) == Orientation.portrait;
-      return Center(
-        child: AspectRatio(
-          aspectRatio: _safeAspectRatio(controller),
-          child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              // Mockup 02: rounded preview — clip the picture
-              // rect itself (video + overlays + text), 18dp.
-              return ClipRRect(
-                borderRadius: portraitPreview
-                    ? BorderRadius.circular(18)
-                    : BorderRadius.zero,
-                clipBehavior: Clip.antiAlias,
-                child: Stack(
+      return LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints frame) {
+          // Mockup 02 portrait: the picture COVER-fills the
+          // rounded preview frame edge-to-edge (centre crop) —
+          // no letterbox bars, no blurred fill, no stretched
+          // edge pixels (Sheroz: "blurred sides aren't fixed").
+          // The whole layer stack (video, graded still, PiP,
+          // images, text, pen) lives in the cover-sized
+          // picture rect, centred and clipped by the frame, so
+          // overlay fractions keep mapping to the picture
+          // exactly as they did in the aspect-fit box; only the
+          // visible window changed. Landscape keeps aspect-fit.
+          // Export geometry is untouched.
+          final double videoAspect = _safeAspectRatio(controller);
+          final bool bounded = frame.hasBoundedWidth &&
+              frame.hasBoundedHeight &&
+              frame.maxWidth > 0 &&
+              frame.maxHeight > 0;
+          final double frameW = bounded ? frame.maxWidth : 320;
+          final double frameH =
+              bounded ? frame.maxHeight : 320 / videoAspect;
+          final double picW = portraitPreview
+              ? math.max(frameW, frameH * videoAspect)
+              : math.min(frameW, frameH * videoAspect);
+          final double picH = picW / videoAspect;
+          final BoxConstraints constraints =
+              BoxConstraints.tight(Size(picW, picH));
+          return ClipRRect(
+            borderRadius: portraitPreview
+                ? BorderRadius.circular(18)
+                : BorderRadius.zero,
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(
+              width: frameW,
+              height: frameH,
+              child: Stack(
+                clipBehavior: Clip.hardEdge,
+                children: <Widget>[
+                  Positioned(
+                    left: (frameW - picW) / 2,
+                    top: (frameH - picH) / 2,
+                    width: picW,
+                    height: picH,
+                    child: Stack(
                 children: <Widget>[
                   // The base picture — or, while the playhead is
                   // inside the split-screen partner's window, the
@@ -45384,7 +45415,9 @@ class _EditorScreenState extends State<EditorScreen> {
                     Positioned.fill(
                       child: fileImage(
                         File(_gradedStillPath!),
-                        fit: BoxFit.fill,
+                        // Cover, never fill: no stretched edges.
+                        fit: BoxFit.cover,
+                        filterQuality: FilterQuality.high,
                         gaplessPlayback: true,
                         errorBuilder: (
                           BuildContext context,
@@ -46009,10 +46042,17 @@ class _EditorScreenState extends State<EditorScreen> {
                           if (box == null) return;
                           final Offset local =
                               box.globalToLocal(details.globalPosition);
-                          final double fx =
-                              (local.dx / box.size.width).clamp(0.0, 1.0);
-                          final double fy =
-                              (local.dy / box.size.height).clamp(0.0, 1.0);
+                          // Map through the cover picture rect:
+                          // local is frame space, fractions are
+                          // picture space.
+                          final double fx = ((local.dx -
+                                      (frameW - picW) / 2) /
+                                  picW)
+                              .clamp(0.0, 1.0);
+                          final double fy = ((local.dy -
+                                      (frameH - picH) / 2) /
+                                  picH)
+                              .clamp(0.0, 1.0);
                           _runPointTrack(fx, fy);
                         },
                         child: Container(
@@ -46042,11 +46082,13 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                     ),
                 ],
-                ),
-              );
-            },
-          ),
-        ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       );
     }
     if (_videoMissing) {
