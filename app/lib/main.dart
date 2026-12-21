@@ -14256,7 +14256,18 @@ class _EditorScreenState extends State<EditorScreen> {
                     // height in every state — a family/panel
                     // opening never shrinks the picture.
                     SizedBox(
-                      height: constraints.maxHeight * 0.56,
+                      // Snap to whole device pixels: a
+                      // fractional frame height puts the
+                      // preview's top edge between pixel
+                      // rows and the clip blends it
+                      // (blurry upper edge, Sheroz
+                      // 2026-12-21).
+                      height: (constraints.maxHeight *
+                                  0.56 *
+                                  MediaQuery.devicePixelRatioOf(
+                                      context))
+                              .roundToDouble() /
+                          MediaQuery.devicePixelRatioOf(context),
                       child: Padding(
                         padding:
                             const EdgeInsets.fromLTRB(14, 6, 14, 0),
@@ -30129,7 +30140,16 @@ class _EditorScreenState extends State<EditorScreen> {
               // centre" fix). A drag on the bare picture at fit
               // zoom simply does nothing, as before.
               Positioned.fill(
-                child: Transform(transform: transform, child: child),
+                // At fit zoom (scale 1, no pan) skip the
+                // Transform entirely: an identity matrix with
+                // a fractional centre still makes the
+                // compositor resample the video texture,
+                // which reads as a blurry top edge (Sheroz
+                // 2026-12-21, after the pic-rect snap).
+                child: (_stageScale == 1.0 &&
+                        _stageOffset == Offset.zero)
+                    ? child
+                    : Transform(transform: transform, child: child),
               ),
               if (_stageScale > 1.01 &&
                   (widget.project.sourceVideoPath != null ||
@@ -45107,7 +45127,13 @@ class _EditorScreenState extends State<EditorScreen> {
             borderRadius: portraitPreview
                 ? BorderRadius.circular(18)
                 : BorderRadius.zero,
-            clipBehavior: Clip.antiAlias,
+            // hardEdge here: the outer stage ClipRRect in
+            // _buildPreview already anti-aliases the same
+            // rounded corners; a second anti-aliased clip
+            // over the video blends its straight top edge
+            // row with the backdrop (blurry upper edge,
+            // Sheroz 2026-12-21).
+            clipBehavior: Clip.hardEdge,
             child: SizedBox(
               width: frameW,
               height: frameH,
