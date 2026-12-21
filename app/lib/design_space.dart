@@ -759,7 +759,8 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
   Widget _toolRail() {
     return Container(
       width: 68,
-      color: VydraColors.surface,
+      decoration: const BoxDecoration(
+          gradient: VydraColors.panelGradient),
       child: SingleChildScrollView(
         child: Column(
           children: <Widget>[
@@ -868,7 +869,8 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
     final DesignLayer? sel = _sel;
     return Container(
       width: 212,
-      color: VydraColors.surface,
+      decoration: const BoxDecoration(
+          gradient: VydraColors.cardGradientReverse),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -1054,9 +1056,9 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: VydraColors.background,
+      backgroundColor: Colors.transparent,
       appBar: AppBar(
-        backgroundColor: VydraColors.surface,
+        backgroundColor: const Color(0xFF182A3E),
         title: Text('Design Space — ${widget.project.name}',
             style: const TextStyle(fontSize: 15)),
         actions: <Widget>[
@@ -1089,7 +1091,7 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
           _toolRail(),
           Expanded(
             child: Container(
-              color: const Color(0xFF101010),
+              color: Colors.transparent,
               padding: const EdgeInsets.all(14),
               child: _stage(),
             ),

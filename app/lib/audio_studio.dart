@@ -772,7 +772,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           (MediaQuery.sizeOf(context).width * 0.36).clamp(280.0, 340.0); // +93: lanes dominate (800dp: inspector 336->288, lanes 464->512)
       return Scaffold(
         body: Container(
-          color: VydraColors.background,
+          color: Colors.transparent,
           child: SafeArea(
             child: Column(
               children: <Widget>[
@@ -800,7 +800,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     }
     return Scaffold(
       body: Container(
-        color: VydraColors.background,
+        color: Colors.transparent,
         child: SafeArea(
           child: Column(
             children: <Widget>[
@@ -828,7 +828,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
   /// column flexes in the remaining ~134dp and ellipsizes.
   Widget _buildHeader() {
     return Container(
-      color: VydraColors.surface,
+      decoration: vydraBarDecoration(),
       padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
       child: Row(
         children: <Widget>[
@@ -934,7 +934,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     // engine has no tempo grid to show.
     final bool loopOn = _doc.loopStartMs != null;
     return Container(
-      color: VydraColors.surface,
+      decoration: vydraBarDecoration(),
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: Row(
         children: <Widget>[
@@ -1057,7 +1057,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
     }
 
     return Container(
-      color: VydraColors.background,
+      color: Colors.transparent,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       child: Row(
           children: <Widget>[

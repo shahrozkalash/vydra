@@ -109,8 +109,9 @@ class VydraApp extends StatelessWidget {
       // size so no landscape layout can be reached. Dialogs live
       // inside the same column, matching the phone composition.
       builder: (BuildContext context, Widget? child) {
-        return ColoredBox(
-          color: VydraColors.background,
+        return DecoratedBox(
+          decoration: const BoxDecoration(
+              gradient: VydraColors.interfaceWash),
           child: LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final double width =
@@ -1359,7 +1360,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         MediaQuery.orientationOf(context) == Orientation.landscape;
     return Scaffold(
       body: Container(
-        color: VydraColors.background,
+        color: Colors.transparent,
         child: Stack(
           children: <Widget>[
             SafeArea(
@@ -1466,7 +1467,9 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
             padding: const EdgeInsets.symmetric(vertical: 7),
             decoration: BoxDecoration(
               gradient:
-                  selected ? VydraColors.selectionGradient : null,
+                  selected
+                      ? VydraColors.selectionGradientStrong
+                      : null,
               color: selected ? null : Colors.transparent,
               borderRadius: BorderRadius.circular(14),
             ),
@@ -1506,12 +1509,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     // destinations, each 360/5 = 72dp at phone width, icon
     // 21 + label fits with room to spare.
     return Container(
-      decoration: const BoxDecoration(
-        color: VydraColors.surface,
-        border: Border(
-          top: BorderSide(color: VydraColors.border),
-        ),
-      ),
+      decoration: vydraBarDecoration(topEdge: true),
       padding: const EdgeInsets.fromLTRB(6, 5, 6, 7),
       child: Row(
         children: <Widget>[
@@ -1773,11 +1771,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         {bool tealFirst = false}) {
       return Container(
         margin: const EdgeInsets.only(bottom: 10),
-        decoration: BoxDecoration(
-          color: VydraColors.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: VydraColors.border),
-        ),
+        decoration:
+            vydraCardDecoration(radius: 14, reverse: tealFirst),
         child: ListTile(
           leading: Container(
             width: 40,
@@ -1944,11 +1939,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         VoidCallback onTap) {
       return Container(
         margin: const EdgeInsets.only(bottom: 10),
-        decoration: BoxDecoration(
-          color: VydraColors.surface,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: VydraColors.border),
-        ),
+        decoration: vydraCardDecoration(radius: 16),
         child: ListTile(
           leading: Icon(icon, color: VydraColors.inkWhite),
           title: Text(
@@ -2850,11 +2841,7 @@ class _CreateOptionCard extends StatelessWidget {
     return AspectRatio(
       aspectRatio: 1,
       child: Container(
-        decoration: BoxDecoration(
-          color: VydraColors.surface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: VydraColors.border),
-        ),
+        decoration: vydraCardDecoration(radius: 12, reverse: true),
         child: Material(
           color: Colors.transparent,
           borderRadius: BorderRadius.circular(12),
@@ -10144,7 +10131,7 @@ class _EditorScreenState extends State<EditorScreen> {
       // the +90 mockup layout below, untouched.
       return Scaffold(
         body: Container(
-          color: _nxBg,
+          color: Colors.transparent,
           child: SafeArea(
             bottom: false,
             child: _buildCenterSection(),
@@ -10156,7 +10143,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return Scaffold(
       extendBody: true,
       body: Container(
-        color: VydraColors.background,
+        color: Colors.transparent,
         // bottom: false is load-bearing: the system bottom inset
         // must NOT lift the body column, or the floating panel
         // bars (tools strip, tab bar) sit that far short of the
@@ -10313,7 +10300,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool exportOpen = _tab == 5;
     return Scaffold(
       body: Container(
-        color: _nxBg,
+        color: Colors.transparent,
         child: SafeArea(
           bottom: false,
           child: Column(
@@ -10418,11 +10405,7 @@ class _EditorScreenState extends State<EditorScreen> {
                               height: 46,
                               margin:
                                   const EdgeInsets.fromLTRB(6, 6, 6, 6),
-                              decoration: BoxDecoration(
-                                color: _nxPanel,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: _nxLine),
-                              ),
+                              decoration: vydraPanelDecoration(radius: 12),
                               child: Row(
                                 children: <Widget>[
                                   const SizedBox(width: 14),
@@ -10557,10 +10540,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return Container(
       height: 42,
       padding: const EdgeInsets.symmetric(horizontal: 6),
-      decoration: const BoxDecoration(
-        color: _nxBg,
-        border: Border(bottom: BorderSide(color: _nxLine)),
-      ),
+      decoration: vydraBarDecoration(),
       child: Row(
         children: <Widget>[
           _nxIconBtn(Icons.arrow_back_ios_new, 'Back to projects',
@@ -11047,10 +11027,7 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _buildNxFamilyBar() {
     final String? family = _nxFamily;
     return Container(
-      decoration: const BoxDecoration(
-        color: _nxPanel,
-        border: Border(top: BorderSide(color: _nxLine)),
-      ),
+      decoration: vydraBarDecoration(topEdge: true),
       padding: const EdgeInsets.fromLTRB(6, 5, 6, 7),
       child: family == null
           ? SizedBox(
@@ -11182,11 +11159,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return Container(
       margin: const EdgeInsets.fromLTRB(8, 4, 8, 0),
       padding: const EdgeInsets.fromLTRB(8, 2, 2, 2),
-      decoration: BoxDecoration(
-        color: _nxPanel,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: _nxLine),
-      ),
+      decoration: vydraPanelDecoration(radius: 10),
       child: Row(
         children: <Widget>[
           for (final ({String id, String label}) t in tabs)
@@ -11282,11 +11255,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return Container(
       margin: const EdgeInsets.fromLTRB(8, 6, 8, 2),
       padding: const EdgeInsets.fromLTRB(10, 6, 6, 8),
-      decoration: BoxDecoration(
-        color: _nxPanel,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _nxLine),
-      ),
+      decoration: vydraPanelDecoration(radius: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -11397,11 +11366,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return Container(
       margin: const EdgeInsets.fromLTRB(8, 6, 8, 4),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: _nxPanel,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _nxLine),
-      ),
+      decoration: vydraPanelDecoration(radius: 12),
       child: Row(
         children: <Widget>[
           const Icon(Icons.movie_outlined, size: 17, color: _nxMuted),
@@ -11432,11 +11397,7 @@ class _EditorScreenState extends State<EditorScreen> {
     VoidCallback? onClose,
   }) {
     return Container(
-      decoration: BoxDecoration(
-        color: _nxPanel,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _nxLine),
-      ),
+      decoration: vydraPanelDecoration(radius: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -11578,11 +11539,7 @@ class _EditorScreenState extends State<EditorScreen> {
       (id: 'stock', label: 'Stock'),
     ];
     return Container(
-      decoration: BoxDecoration(
-        color: _nxPanel,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _nxLine),
-      ),
+      decoration: vydraPanelDecoration(radius: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -11905,11 +11862,7 @@ class _EditorScreenState extends State<EditorScreen> {
         height: 32,
         margin: const EdgeInsets.only(top: 4),
         padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          color: _nxPanel,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: _nxLine),
-        ),
+        decoration: vydraPanelDecoration(radius: 10),
         child: Row(
           children: <Widget>[
             Flexible(
@@ -12187,11 +12140,7 @@ class _EditorScreenState extends State<EditorScreen> {
       (id: 'enhance', label: 'Enhance'),
     ];
     return Container(
-      decoration: BoxDecoration(
-        color: _nxPanel,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _nxLine),
-      ),
+      decoration: vydraPanelDecoration(radius: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -13367,7 +13316,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // fills its narrower column, see _buildPhotoToolDock).
     return Scaffold(
       body: Container(
-        color: VydraColors.background,
+        color: Colors.transparent,
         child: SafeArea(
           bottom: false,
           child: Column(
@@ -14448,11 +14397,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     if (nxPortrait)
                       Container(
                         margin: const EdgeInsets.fromLTRB(8, 6, 8, 4),
-                        decoration: BoxDecoration(
-                          color: _nxPanel,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: _nxLine),
-                        ),
+                        decoration: vydraPanelDecoration(radius: 12),
                         child: _buildTimeline(
                           slim: slim,
                           mini: mini,
@@ -14598,10 +14543,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // floating pill. Six tabs at 360dp = 60dp each; icon 20
     // + 10.5px label fits. Blue = selected only.
     return Container(
-      decoration: const BoxDecoration(
-        color: VydraColors.surface,
-        border: Border(top: BorderSide(color: VydraColors.border)),
-      ),
+      decoration: vydraBarDecoration(topEdge: true),
       padding: const EdgeInsets.fromLTRB(4, 5, 4, 7),
       child: Row(
         children: <Widget>[
@@ -32438,10 +32380,10 @@ class _EditorScreenState extends State<EditorScreen> {
       height: height,
       decoration: BoxDecoration(
         color: isVideoLane
-            ? VydraColors.surfaceRaised
+            ? VydraColors.videoLane
             : (label.startsWith('A')
-                ? VydraColors.selectionSoft
-                : VydraColors.surface),
+                ? VydraColors.audioLane
+                : VydraColors.textLane),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: VydraColors.border),
       ),
@@ -32458,7 +32400,11 @@ class _EditorScreenState extends State<EditorScreen> {
               size: 14,
               color: muted
                   ? VydraColors.textTertiary
-                  : VydraColors.textSecondary,
+                  : (isVideoLane
+                      ? VydraColors.accent
+                      : (label.startsWith('A')
+                          ? VydraColors.accent2
+                          : VydraColors.inkWhite)),
               semanticLabel: label,
             ),
             if (muteControl) ...<Widget>[
@@ -46758,11 +46704,7 @@ class _PanelShellState extends State<_PanelShell> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      decoration: BoxDecoration(
-        color: VydraColors.surface,
-        borderRadius: BorderRadius.circular(VydraRadii.sheet),
-        border: Border.all(color: VydraColors.border),
-      ),
+      decoration: vydraPanelDecoration(radius: VydraRadii.sheet),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(VydraRadii.sheet),
         child: Column(

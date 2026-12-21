@@ -18,12 +18,17 @@ class VydraColors {
   VydraColors._();
 
   static const Color background = Color(0xFF101010);
-  static const Color surface = Color(0xFF1A1A1A);
+
+  /// Mix-tinted panel (Sheroz: "these interface too" — the
+  /// blue->teal mix colours the whole interface, not only
+  /// buttons): near-black lifted toward blue, still dark
+  /// enough for white text everywhere.
+  static const Color surface = Color(0xFF17212D);
 
   /// Translucent panel over preview (flat, no blur).
-  static const Color surfaceOverlay = Color(0xCC1A1A1A);
-  static const Color surfaceRaised = Color(0xFF262626);
-  static const Color border = Color(0xFF2C2C2E);
+  static const Color surfaceOverlay = Color(0xCC17212D);
+  static const Color surfaceRaised = Color(0xFF223140);
+  static const Color border = Color(0xFF2E4256);
 
   /// Identity mix, colour 1: blue (selected state, Export).
   static const Color accent = Color(0xFF2E7CF6);
@@ -67,13 +72,73 @@ class VydraColors {
     end: Alignment.bottomRight,
     colors: <Color>[Color(0x4018C8B9), Color(0x402E7CF6)],
   );
+  /// Stronger soft mix for the selected bottom-nav pill.
+  static const LinearGradient selectionGradientStrong =
+      LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: <Color>[Color(0x732E7CF6), Color(0x7318C8B9)],
+  );
+
+  /// Whole-interface wash: blue glow top-left, near-black
+  /// middle, teal glow bottom-right. Flat gradient only —
+  /// no blur, cheap on low-end phones. Behind every screen
+  /// via the app builder + transparent scaffolds.
+  static const LinearGradient interfaceWash = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: <Color>[
+      Color(0xFF16283F),
+      Color(0xFF101418),
+      Color(0xFF122B28),
+    ],
+    stops: <double>[0.0, 0.55, 1.0],
+  );
+
+  /// Card fill: dark surface with a faint mix wash.
+  static const LinearGradient cardGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: <Color>[Color(0xFF1B2A3C), Color(0xFF152A2A)],
+  );
+  static const LinearGradient cardGradientReverse =
+      LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: <Color>[Color(0xFF152A2A), Color(0xFF1B2A3C)],
+  );
+
+  /// Tool-panel fill: fainter mix wash than cards.
+  static const LinearGradient panelGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: <Color>[Color(0xFF182636), Color(0xFF142624)],
+  );
+
+  /// Top/bottom bar fill: horizontal blue->teal tint.
+  static const LinearGradient barGradient = LinearGradient(
+    begin: Alignment.centerLeft,
+    end: Alignment.centerRight,
+    colors: <Color>[Color(0xFF1A2C42), Color(0xFF14302C)],
+  );
+
+  /// Gradient-tinted card/panel borders (blue side / teal
+  /// side alternate so rows read as one mix).
+  static const Color borderBlue = Color(0xFF33587E);
+  static const Color borderTeal = Color(0xFF256B63);
+
+  /// Timeline lane tints: video blue, audio teal, text the
+  /// mix midpoint. Dark enough under clips/waveforms.
+  static const Color videoLane = Color(0xFF1B2F47);
+  static const Color audioLane = Color(0xFF14332E);
+  static const Color textLane = Color(0xFF18313B);
+
   static const LinearGradient surfaceFlat =
       LinearGradient(colors: <Color>[surface, surface]);
 
   /// Translucent flat panel fill (no flat blur).
-  static const Color panelOverlay = Color(0xB81A1A1A);
-  static const LinearGradient panelFlat =
-      LinearGradient(colors: <Color>[panelOverlay, panelOverlay]);
+  static const Color panelOverlay = Color(0xB817212D);
+  static const LinearGradient panelFlat = panelGradient;
 
   /// Audio waveform green (track colour, not flat accent).
   static const Color audioGreen = Color(0xFF2FBF71);
@@ -87,6 +152,65 @@ class VydraColors {
   static const Color error = Color(0xFFFF6B6B);
   static const Color selection = Color(0xFF2E7CF6);
   static const Color selectionSoft = Color(0x2E2E7CF6);
+}
+
+/// Shared interface decorations (blue->teal mix everywhere):
+/// cards, tool panels and bars wear the same wash so Home,
+/// editor, photo, audio and design read as one interface.
+BoxDecoration vydraCardDecoration({
+  double radius = 14,
+  bool reverse = false,
+}) {
+  return BoxDecoration(
+    gradient: reverse
+        ? VydraColors.cardGradientReverse
+        : VydraColors.cardGradient,
+    borderRadius: BorderRadius.circular(radius),
+    border: Border.all(
+      color: reverse
+          ? VydraColors.borderTeal
+          : VydraColors.borderBlue,
+    ),
+  );
+}
+
+BoxDecoration vydraPanelDecoration({double radius = 12}) {
+  return BoxDecoration(
+    gradient: VydraColors.panelGradient,
+    borderRadius: BorderRadius.circular(radius),
+    border: Border.all(color: VydraColors.border),
+  );
+}
+
+/// Top/bottom bar: horizontal mix tint + hairline edge.
+BoxDecoration vydraBarDecoration({bool topEdge = false}) {
+  return BoxDecoration(
+    gradient: VydraColors.barGradient,
+    border: Border(
+      top: topEdge
+          ? const BorderSide(color: VydraColors.borderBlue)
+          : BorderSide.none,
+      bottom: topEdge
+          ? BorderSide.none
+          : const BorderSide(color: VydraColors.borderTeal),
+    ),
+  );
+}
+
+/// Full-screen interface wash behind a screen's content.
+class VydraInterfaceBackground extends StatelessWidget {
+  const VydraInterfaceBackground({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration:
+          const BoxDecoration(gradient: VydraColors.interfaceWash),
+      child: child,
+    );
+  }
 }
 
 /// Tool tile icons are flat white; blue is reserved for the
@@ -265,7 +389,10 @@ ThemeData buildVydraTheme() {
     useMaterial3: true,
     brightness: Brightness.dark,
     colorScheme: colorScheme,
-    scaffoldBackgroundColor: VydraColors.background,
+    // Transparent: the interface wash (app builder) shows
+    // through every screen — Home, editor, photo, audio,
+    // design all inherit the blue->teal mix background.
+    scaffoldBackgroundColor: Colors.transparent,
     // Inter is the design typeface; until the font files are bundled as
     // assets (polish step), the platform fallback chain applies.
     fontFamily: 'Inter',
@@ -277,7 +404,7 @@ ThemeData buildVydraTheme() {
       },
     ),
     appBarTheme: const AppBarTheme(
-      backgroundColor: VydraColors.background,
+      backgroundColor: Color(0xFF182A3E),
       foregroundColor: VydraColors.textPrimary,
       elevation: 0,
       scrolledUnderElevation: 0,
@@ -298,7 +425,7 @@ ThemeData buildVydraTheme() {
       overlayShape: RoundSliderOverlayShape(overlayRadius: 16),
     ),
     navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: VydraColors.surface,
+      backgroundColor: Color(0xFF16283A),
       indicatorColor: VydraColors.selectionSoft,
       height: 68,
       labelTextStyle: WidgetStateProperty.resolveWith<TextStyle>(
