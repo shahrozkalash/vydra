@@ -70,3 +70,5 @@ android/         Minimal hand-written Gradle scaffold (Kotlin DSL)
 - The `mobile_video_pro` plugin has never been compiled (static checks
   only, per its own connection report) — the first CI build is its first
   real test, and defects there are expected and fixable.
+
+Eraser wired under Overlay/Photo Mask; spatial grade (Texture/Clarity/Dehaze) rides PhotoCompositeLayer.spatial.
