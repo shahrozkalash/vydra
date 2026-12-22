@@ -44559,11 +44559,28 @@ class _EditorScreenState extends State<EditorScreen> {
           final GradeSettings grade =
               layer.grade ?? const GradeSettings();
           if (!grade.isNeutral) {
+            // Dehaze is spatial: the grade matrix cannot carry
+            // it, so run the real dark-channel pass on the
+            // stack below first (web twin of the native pass).
+            // Without this the Dehaze slider did nothing on web.
+            ui.Image gradeSource = below;
+            if (grade.dehaze != 0) {
+              final ByteData? raw = await below.toByteData(
+                  format: ui.ImageByteFormat.rawRgba);
+              if (raw != null) {
+                gradeSource = await _imageFromRgba(
+                  applyDehazeRgba(raw.buffer.asUint8List(), w, h,
+                      grade.dehaze),
+                  w,
+                  h,
+                );
+              }
+            }
             // Re-draw the stack below through the grade matrix.
             // The ungraded copy drawn above is covered by the
             // graded copy at the layer opacity.
             canvas.drawImage(
-              below,
+              gradeSource,
               Offset.zero,
               ui.Paint()
                 ..colorFilter = ui.ColorFilter.matrix(
@@ -44599,6 +44616,9 @@ class _EditorScreenState extends State<EditorScreen> {
                     <double>[0.55, 1.0],
                   ),
               );
+            }
+            if (!identical(gradeSource, below)) {
+              gradeSource.dispose();
             }
           }
         default:

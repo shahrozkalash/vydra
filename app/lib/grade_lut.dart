@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:mobile_video_pro/mobile_video_pro.dart';
 
@@ -1065,3 +1066,120 @@ double rangeMaskWeight(
     chroma: sat * (1.0 - (2.0 * lum - 1.0).abs()),
   );
 }
+
+/// Dark-channel dehaze on raw RGBA — the web twin of
+/// color_grade.py's _apply_dehaze (and the native spatial
+/// pass). Dehaze is spatial, so it cannot ride the LUT or
+/// the web grade matrix; before this, the browser compositor
+/// silently dropped it and the slider did nothing on web
+/// (brother's test, 2026-12-22). [amount] is the slider
+/// value -100..100: positive clears haze, negative adds a
+/// uniform veil. Returns a new buffer; alpha untouched.
+Uint8List applyDehazeRgba(
+    Uint8List rgba, int width, int height, int amount) {
+  final Uint8List out = Uint8List.fromList(rgba);
+  if (amount == 0 || width <= 0 || height <= 0) return out;
+  final double a = (amount / 100.0).clamp(-1.0, 1.0).toDouble();
+  final int n = width * height;
+  // Airlight: brightest colour among the top 0.1% darkest-
+  // channel pixels (color_grade.py _estimate_haze), clipped
+  // to [0.25, 0.98] per channel.
+  final List<int> darkHist = List<int>.filled(256, 0);
+  for (int i = 0; i < n; i++) {
+    final int o = i * 4;
+    int d = rgba[o];
+    if (rgba[o + 1] < d) d = rgba[o + 1];
+    if (rgba[o + 2] < d) d = rgba[o + 2];
+    darkHist[d]++;
+  }
+  final int topCount = math.max(1, (n * 0.001).round());
+  int threshold = 255;
+  int seen = 0;
+  for (int v = 255; v >= 0; v--) {
+    seen += darkHist[v];
+    if (seen >= topCount) {
+      threshold = v;
+      break;
+    }
+  }
+  double airR = 0, airG = 0, airB = 0;
+  for (int i = 0; i < n; i++) {
+    final int o = i * 4;
+    int d = rgba[o];
+    if (rgba[o + 1] < d) d = rgba[o + 1];
+    if (rgba[o + 2] < d) d = rgba[o + 2];
+    if (d >= threshold) {
+      if (rgba[o] > airR) airR = rgba[o].toDouble();
+      if (rgba[o + 1] > airG) airG = rgba[o + 1].toDouble();
+      if (rgba[o + 2] > airB) airB = rgba[o + 2].toDouble();
+    }
+  }
+  airR = (airR / 255.0).clamp(0.25, 0.98).toDouble();
+  airG = (airG / 255.0).clamp(0.25, 0.98).toDouble();
+  airB = (airB / 255.0).clamp(0.25, 0.98).toDouble();
+  if (a < 0) {
+    final double veil = 0.65 * -a;
+    for (int i = 0; i < n; i++) {
+      final int o = i * 4;
+      out[o] = _dehazeByte(rgba[o] / 255.0 * (1 - veil) + airR * veil);
+      out[o + 1] =
+          _dehazeByte(rgba[o + 1] / 255.0 * (1 - veil) + airG * veil);
+      out[o + 2] =
+          _dehazeByte(rgba[o + 2] / 255.0 * (1 - veil) + airB * veil);
+    }
+    return out;
+  }
+  // Eroded dark channel of the airlight-normalised image,
+  // approximated by block minima (cell ~ patch/2, min over
+  // the 3x3 neighbouring cells) — same patch rule as Python.
+  int patch = math.max(3, math.min(15, math.min(width, height) ~/ 16));
+  if (patch % 2 == 0) patch += 1;
+  final int cell = math.max(1, patch ~/ 2);
+  final int gw = (width + cell - 1) ~/ cell;
+  final int gh = (height + cell - 1) ~/ cell;
+  final Float64List grid = Float64List(gw * gh)
+    ..fillRange(0, gw * gh, 1.0);
+  for (int y = 0; y < height; y++) {
+    for (int x = 0; x < width; x++) {
+      final int o = (y * width + x) * 4;
+      double d = rgba[o] / 255.0 / airR;
+      final double dg = rgba[o + 1] / 255.0 / airG;
+      final double db = rgba[o + 2] / 255.0 / airB;
+      if (dg < d) d = dg;
+      if (db < d) d = db;
+      final int gi = (y ~/ cell) * gw + (x ~/ cell);
+      if (d < grid[gi]) grid[gi] = d;
+    }
+  }
+  final double omega = 0.85 * a;
+  for (int y = 0; y < height; y++) {
+    final int cy = y ~/ cell;
+    for (int x = 0; x < width; x++) {
+      final int cx = x ~/ cell;
+      double darkNorm = 1.0;
+      for (int gy = cy - 1; gy <= cy + 1; gy++) {
+        if (gy < 0 || gy >= gh) continue;
+        for (int gx = cx - 1; gx <= cx + 1; gx++) {
+          if (gx < 0 || gx >= gw) continue;
+          final double v = grid[gy * gw + gx];
+          if (v < darkNorm) darkNorm = v;
+        }
+      }
+      double t = (1.0 - omega * darkNorm).clamp(0.18, 1.0).toDouble();
+      // Bright-patch guard (Python v7): never extrapolate
+      // bright surfaces away from the airlight.
+      final double floor = 0.60 * darkNorm;
+      if (t < floor) t = floor;
+      final int o = (y * width + x) * 4;
+      out[o] = _dehazeByte((rgba[o] / 255.0 - airR) / t + airR);
+      out[o + 1] =
+          _dehazeByte((rgba[o + 1] / 255.0 - airG) / t + airG);
+      out[o + 2] =
+          _dehazeByte((rgba[o + 2] / 255.0 - airB) / t + airB);
+    }
+  }
+  return out;
+}
+
+int _dehazeByte(double v) =>
+    (v.clamp(0.0, 1.0).toDouble() * 255).round();
