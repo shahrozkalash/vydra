@@ -11189,7 +11189,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   ],
                 ),
                 SizedBox(
-                  height: 56,
+                  height: 78,
                   child: ListView(
                     scrollDirection: Axis.horizontal,
                     padding:
@@ -11798,7 +11798,7 @@ class _EditorScreenState extends State<EditorScreen> {
           children: <Widget>[
             Icon(
               _importing ? Icons.hourglass_top : Icons.add,
-              size: 22,
+              size: 24,
               color: _nxBlue,
             ),
             const SizedBox(height: 3),
@@ -12194,7 +12194,7 @@ class _EditorScreenState extends State<EditorScreen> {
             style: const TextStyle(fontSize: 11, color: _nxMuted)),
         const SizedBox(width: 5),
         SizedBox(
-          width: 52,
+          width: 74,
           height: 30,
           child: TextFormField(
             key: ValueKey<String>('$label-${value.round()}$suffix'),
@@ -13576,7 +13576,24 @@ class _EditorScreenState extends State<EditorScreen> {
     final List<({IconData icon, String label, bool selected, VoidCallback? onTap})>
         tiles = _photoDockTiles();
     final List<Widget> rows = <Widget>[];
+    // Adjust tab grouped under main families (Sheroz
+    // 2026-12-22): Colour/Adjust 0-11, Face 12-19,
+    // Effects 20-24. Headers, readable labels, no
+    // tiny truncated row.
+    const Map<int, String> groupAt = <int, String>{
+      0: 'COLOUR / ADJUST', 12: 'FACE', 20: 'EFFECTS'};
     for (int i = 0; i < tiles.length; i += 3) {
+      if (_tab == 1 && groupAt.containsKey(i)) {
+        if (rows.isNotEmpty) rows.add(const SizedBox(height: 14));
+        rows.add(Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(groupAt[i]!,
+              style: const TextStyle(
+                  fontSize: 11, fontWeight: FontWeight.w700,
+                  letterSpacing: 1.4,
+                  color: VydraColors.textTertiary)),
+        ));
+      }
       final List<Widget> cells = <Widget>[];
       for (int j = i; j < i + 3; j++) {
         if (j > i) cells.add(const SizedBox(width: 6));
@@ -13644,7 +13661,7 @@ class _EditorScreenState extends State<EditorScreen> {
       onTap: t.onTap,
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        height: 70,
+        height: 78,
         padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 7),
         decoration: BoxDecoration(
           color: t.selected
@@ -13722,6 +13739,10 @@ class _EditorScreenState extends State<EditorScreen> {
         return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
           (icon: Icons.tune, label: 'Add Adjustment', selected: false, onTap: _photoAddAdjustmentLayer),
           (icon: Icons.show_chart, label: 'Develop', selected: _photoPanel == 'develop', onTap: () => _togglePhotoPanel('develop')),
+          (icon: Icons.color_lens_outlined, label: 'Color Mix', selected: false, onTap: _openPhotoAdjustmentTools),
+          (icon: Icons.filter_alt_outlined, label: 'Qualifier', selected: false, onTap: _openPhotoAdjustmentTools),
+          (icon: Icons.gradient, label: 'Blend If', selected: false, onTap: _openPhotoAdjustmentTools),
+          (icon: Icons.show_chart, label: 'Curves', selected: false, onTap: _openPhotoAdjustmentTools),
           (icon: Icons.palette_outlined, label: 'Recolour', selected: false, onTap: _photoAddRecolourLayer),
           (icon: Icons.opacity, label: 'Layer Blend', selected: _photoPanel == 'adjust', onTap: selected == null ? null : () => _togglePhotoPanel('adjust')),
           (icon: Icons.auto_fix_high, label: 'Auto Blend', selected: _photoPanel == 'adjust' && selected?.autoBlend != null, onTap: selected?.type == 'image' ? () {
@@ -13736,10 +13757,9 @@ class _EditorScreenState extends State<EditorScreen> {
             }
             if (_photoPanel != 'adjust') _togglePhotoPanel('adjust');
           } : null),
-          (icon: Icons.color_lens_outlined, label: 'Color Mix', selected: false, onTap: _openPhotoAdjustmentTools),
-          (icon: Icons.filter_alt_outlined, label: 'Qualifier', selected: false, onTap: _openPhotoAdjustmentTools),
-          (icon: Icons.gradient, label: 'Blend If', selected: false, onTap: _openPhotoAdjustmentTools),
-          (icon: Icons.show_chart, label: 'Curves', selected: false, onTap: _openPhotoAdjustmentTools),
+          (icon: Icons.wb_sunny_outlined, label: 'White Balance Fix', selected: _wiredToolId == 'wb_fix', onTap: () => _openWiredTool('wb_fix')),
+          (icon: Icons.photo_camera_front_outlined, label: 'Studio Preset', selected: _wiredToolId == 'studio_preset', onTap: () => _openWiredTool('studio_preset')),
+          (icon: Icons.copy_all_outlined, label: 'Copy Edit', selected: _wiredToolId == 'copy_edit', onTap: () => _openWiredTool('copy_edit')),
           (icon: Icons.auto_awesome, label: 'Enhancer', selected: _photoPanel == 'enhancer', onTap: _photoOpenEnhancer),
           (icon: Icons.face_retouching_natural, label: 'Skin Retouch', selected: _photoPanel == 'skinretouch', onTap: _photoOpenSkinRetouch),
           (icon: Icons.badge_outlined, label: 'Passport', selected: _photoPanel == 'passport', onTap: () => _togglePhotoPanel('passport')),
@@ -13748,12 +13768,9 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.content_cut, label: 'Hair Masking', selected: _wiredToolId == 'hair_masking', onTap: () => _openWiredTool('hair_masking')),
           (icon: Icons.favorite_outline, label: 'Lip Color', selected: _wiredToolId == 'lip_color', onTap: () => _openWiredTool('lip_color')),
           (icon: Icons.portrait_outlined, label: 'Portrait Retouch', selected: _wiredToolId == 'portrait_retouch', onTap: () => _openWiredTool('portrait_retouch')),
-          (icon: Icons.wb_sunny_outlined, label: 'White Balance Fix', selected: _wiredToolId == 'wb_fix', onTap: () => _openWiredTool('wb_fix')),
-          (icon: Icons.photo_camera_front_outlined, label: 'Studio Preset', selected: _wiredToolId == 'studio_preset', onTap: () => _openWiredTool('studio_preset')),
           (icon: Icons.grain, label: 'Halftone', selected: _wiredToolId == 'halftone', onTap: () => _openWiredTool('halftone')),
           (icon: Icons.flare, label: 'Flare', selected: _wiredToolId == 'flare', onTap: () => _openWiredTool('flare')),
           (icon: Icons.emoji_emotions_outlined, label: 'Live Filters', selected: _wiredToolId == 'live_filters', onTap: () => _openWiredTool('live_filters')),
-          (icon: Icons.copy_all_outlined, label: 'Copy Edit', selected: _wiredToolId == 'copy_edit', onTap: () => _openWiredTool('copy_edit')),
           (icon: Icons.wb_twilight_outlined, label: 'Slit Golden Light', selected: _wiredToolId == 'slit_golden', onTap: () => _openWiredTool('slit_golden')),
           (icon: Icons.wb_sunny_outlined, label: 'Aura Sunset', selected: _wiredToolId == 'aura_sunset', onTap: () => _openWiredTool('aura_sunset')),
         ];
@@ -49721,8 +49738,8 @@ class _DockTileState extends State<_DockTile> {
     final bool premium = widget.premium;
     final Color? accent = widget.accentColor ?? kToolAccentColors[widget.label];
     final Widget iconBox = Container(
-      width: 26,
-      height: 26,
+      width: 34,
+      height: 34,
       decoration: BoxDecoration(
         // Selected tool wears the blue->teal identity
         // gradient; at rest the signature colour tints the
@@ -49746,7 +49763,7 @@ class _DockTileState extends State<_DockTile> {
       ),
       child: Icon(
         widget.icon,
-        size: 15,
+        size: 20,
         color: selected
             ? Colors.white
             : accent ??
@@ -49822,15 +49839,14 @@ class _DockTileState extends State<_DockTile> {
               // only while the tile is selected or flashing
               // after a tap — icons only at rest.
               SizedBox(
-                height: 12,
+                height: 26,
                 child: (selected || _flashLabel || widget.alwaysLabel)
                     ? Text(
                         widget.label,
-                        maxLines: 1,
+                        maxLines: 2,
                         textAlign: TextAlign.center,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 8.5,
+                          fontSize: 10,
                           height: 1.1,
                           fontWeight:
                               selected ? FontWeight.w600 : FontWeight.w500,
