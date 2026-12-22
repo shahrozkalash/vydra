@@ -36,6 +36,8 @@ import 'plan_engine.dart';
 import 'jobs.dart';
 import 'theme.dart';
 import 'web_media.dart';
+import 'wired_tools.dart';
+import 'live_filters.dart';
 
 /// PERF (2026-12-18): base64 model decode for [compute] —
 /// the Enhancer asset is ~5.3 MB of text; stripping
@@ -869,6 +871,7 @@ class PrimaryFilledButton extends StatelessWidget {
     super.key,
     required this.onPressed,
     required Widget child,
+    this.compact = false,
   })  : icon = null,
         label = child;
 
@@ -877,11 +880,16 @@ class PrimaryFilledButton extends StatelessWidget {
     required this.onPressed,
     required this.icon,
     required this.label,
+    this.compact = false,
   });
 
   final VoidCallback? onPressed;
   final Widget? icon;
   final Widget label;
+
+  /// Home hero only: same gradient/shape, tighter padding
+  /// and type so Recent Projects starts higher.
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -892,8 +900,14 @@ class PrimaryFilledButton extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: VydraRadii.cardRadius,
       ),
-      textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+      textStyle: TextStyle(
+        fontSize: compact ? 14.5 : 16,
+        fontWeight: FontWeight.w600,
+      ),
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 18 : 24,
+        vertical: compact ? 10 : 14,
+      ),
     );
     final Widget button = icon == null
         ? FilledButton(onPressed: onPressed, style: style, child: label)
@@ -1452,7 +1466,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           behavior: HitTestBehavior.opaque,
           onTap: () => _selectShellTab(tab),
           child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 7),
+            padding: const EdgeInsets.symmetric(vertical: 5),
             decoration: BoxDecoration(
               gradient:
                   selected
@@ -1466,18 +1480,18 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               children: <Widget>[
                 Icon(
                   icon,
-                  size: 21,
+                  size: 19,
                   color: selected
                       ? VydraColors.textPrimary
                       : VydraColors.textSecondary,
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: 1),
                 Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 10.5,
+                    fontSize: 10,
                     fontWeight: selected
                         ? FontWeight.w700
                         : FontWeight.w500,
@@ -1498,7 +1512,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     // 21 + label fits with room to spare.
     return Container(
       decoration: vydraBarDecoration(topEdge: true),
-      padding: const EdgeInsets.fromLTRB(6, 5, 6, 7),
+      padding: const EdgeInsets.fromLTRB(6, 4, 6, 5),
       child: Row(
         children: <Widget>[
           item(0, Icons.home_outlined, 'Home'),
@@ -1692,20 +1706,20 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     // each; hero text flexes beside the 64px emblem.
     final Widget topBar = Row(
       children: <Widget>[
-        const VydraIconArt(size: 32),
+        const VydraIconArt(size: 28),
         const SizedBox(width: 8),
         const Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              VydraWordmark(fontSize: 20),
+              VydraWordmark(fontSize: 18),
               Text(
                 'STUDIO',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 9,
-                  letterSpacing: 3,
+                  fontSize: 8,
+                  letterSpacing: 2.6,
                   color: VydraColors.textSecondary,
                 ),
               ),
@@ -1730,26 +1744,27 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         Text(
           greeting,
           style: const TextStyle(
-            fontSize: 13,
+            fontSize: 12,
             color: VydraColors.textSecondary,
           ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: 1),
         const Text(
           'Create something worth watching',
           style: TextStyle(
-            fontSize: 24,
-            height: 1.15,
+            fontSize: 20,
+            height: 1.1,
             fontWeight: FontWeight.w800,
             color: VydraColors.textPrimary,
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 9),
         SizedBox(
           width: double.infinity,
           child: PrimaryFilledButton.icon(
+            compact: true,
             onPressed: () => _createProject('video'),
-            icon: const Icon(Icons.add, size: 18),
+            icon: const Icon(Icons.add, size: 16),
             label: const Text('New Project'),
           ),
         ),
@@ -1758,18 +1773,24 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     Widget tile(String emblem, String name, String tagline, int tab,
         {bool tealFirst = false}) {
       return Container(
-        margin: const EdgeInsets.only(bottom: 10),
+        margin: const EdgeInsets.only(bottom: 7),
         decoration:
-            vydraCardDecoration(radius: 14, reverse: tealFirst),
+            vydraCardDecoration(radius: 12, reverse: tealFirst),
         child: ListTile(
+          dense: true,
+          visualDensity: const VisualDensity(vertical: -2),
+          minLeadingWidth: 34,
+          horizontalTitleGap: 10,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
           leading: Container(
-            width: 40,
-            height: 40,
+            width: 34,
+            height: 34,
             decoration: BoxDecoration(
               gradient: tealFirst
                   ? VydraColors.selectionGradientReverse
                   : VydraColors.selectionGradient,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(
               switch (name) {
@@ -1779,6 +1800,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
                 'Audio' => Icons.music_note_outlined,
                 _ => Icons.auto_awesome,
               },
+              size: 19,
               color: tealFirst
                   ? VydraColors.accent2
                   : VydraColors.accent,
@@ -1787,7 +1809,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           title: Text(
             name,
             style: const TextStyle(
-              fontSize: 15,
+              fontSize: 14,
               fontWeight: FontWeight.w600,
               color: VydraColors.textPrimary,
             ),
@@ -1795,12 +1817,13 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           subtitle: Text(
             tagline,
             style: const TextStyle(
-              fontSize: 12,
+              fontSize: 11,
               color: VydraColors.textSecondary,
             ),
           ),
           trailing: const Icon(
             Icons.chevron_right,
+            size: 20,
             color: VydraColors.textTertiary,
           ),
           onTap: () => _selectShellTab(tab),
@@ -1824,14 +1847,14 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       children: <Widget>[
         const Icon(
           Icons.folder_outlined,
-          size: 19,
+          size: 17,
           color: VydraColors.inkWhite,
         ),
         const SizedBox(width: 8),
         const Text(
           'Recent Projects',
           style: TextStyle(
-            fontSize: 18,
+            fontSize: 16,
             fontWeight: FontWeight.w700,
             color: VydraColors.textPrimary,
           ),
@@ -1839,6 +1862,12 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         const Spacer(),
         if (_visibleProjects.isNotEmpty)
           TextButton(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, 32),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              textStyle: const TextStyle(fontSize: 13),
+            ),
             onPressed: () => setState(() => _shellTab = 5),
             child: const Text('See All'),
           ),
@@ -1849,6 +1878,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         : <Widget>[
             for (final Project project in recent)
               _ProjectCard(
+                compact: true,
                 project: project,
                 thumbPath: _thumbFor(project),
                 onTap: () => _openProject(project),
@@ -1886,18 +1916,18 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
       );
     }
     return ListView(
-      // 8dp sides: Home content width matches the editor's
-      // timeline/panel width inside the 480 column.
-      padding: const EdgeInsets.fromLTRB(8, 14, 8, 16),
+      // Compact Home (Sheroz 2026-12-22): same design, tighter
+      // padding/gaps so Recent Projects is visible sooner.
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
       children: <Widget>[
         topBar,
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
         hero,
-        const SizedBox(height: 14),
+        const SizedBox(height: 10),
         tiles,
-        const SizedBox(height: 22),
+        const SizedBox(height: 12),
         projectsHead,
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         ...recentCards,
       ],
     );
@@ -2051,7 +2081,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         return GestureDetector(
           onTap: () => setState(() => _shellTab = 6),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
             decoration: BoxDecoration(
               gradient: VydraColors.selectionGradient,
               borderRadius: BorderRadius.circular(999),
@@ -2063,14 +2093,14 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               children: <Widget>[
                 const Icon(
                   Icons.workspace_premium,
-                  size: 13,
+                  size: 12,
                   color: VydraColors.accent2,
                 ),
                 const SizedBox(width: 5),
                 Text(
                   label,
                   style: const TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 11,
                     fontWeight: FontWeight.w600,
                     color: VydraColors.textPrimary,
                   ),
@@ -2094,15 +2124,15 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 34,
-        height: 34,
+        width: 30,
+        height: 30,
         decoration: BoxDecoration(
           gradient: VydraColors.panelFlat,
           color: VydraColors.panelOverlay,
           shape: BoxShape.circle,
           border: Border.all(color: VydraColors.border),
         ),
-        child: Icon(icon, size: 17, color: VydraColors.textPrimary),
+        child: Icon(icon, size: 16, color: VydraColors.textPrimary),
       ),
     );
   }
@@ -2983,8 +3013,12 @@ class _ProjectCard extends StatelessWidget {
     required this.onTap,
     required this.onRename,
     required this.onDelete,
+    this.compact = false,
   });
 
+  /// Home Recent Projects only: smaller thumb/padding/type,
+  /// same card design; other lists keep the roomier card.
+  final bool compact;
   final Project project;
   final String? thumbPath;
   final VoidCallback onTap;
@@ -3002,11 +3036,13 @@ class _ProjectCard extends StatelessWidget {
                 : project.sourceVideoPath != null
                 ? 'Video · Imported'
                 : 'Video';
+    final double thumbW = compact ? 104 : 124;
+    final double thumbH = compact ? 58 : 70;
     final Widget thumb = thumbPath != null
         ? fileImage(
             File(thumbPath!),
-            width: 124,
-            height: 70,
+            width: thumbW,
+            height: thumbH,
             fit: BoxFit.cover,
             errorBuilder: (BuildContext context, Object error,
                 StackTrace? stack) {
@@ -3017,7 +3053,7 @@ class _ProjectCard extends StatelessWidget {
     return _Pressable(
       scale: 0.98,
       child: Container(
-        margin: const EdgeInsets.only(bottom: 12),
+        margin: EdgeInsets.only(bottom: compact ? 8 : 12),
         decoration: BoxDecoration(
           color: VydraColors.surface,
           borderRadius: BorderRadius.circular(12),
@@ -3031,14 +3067,14 @@ class _ProjectCard extends StatelessWidget {
             onTap: onTap,
             onLongPress: onDelete,
             child: Padding(
-              padding: const EdgeInsets.all(10),
+              padding: EdgeInsets.all(compact ? 8 : 10),
               child: Row(
                 children: <Widget>[
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
-                    child: SizedBox(width: 124, height: 70, child: thumb),
+                    child: SizedBox(width: thumbW, height: thumbH, child: thumb),
                   ),
-                  const SizedBox(width: 12),
+                  SizedBox(width: compact ? 10 : 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -3047,8 +3083,8 @@ class _ProjectCard extends StatelessWidget {
                           project.name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 16,
+                          style: TextStyle(
+                            fontSize: compact ? 14.5 : 16,
                             fontWeight: FontWeight.w700,
                             color: VydraColors.textPrimary,
                           ),
@@ -3067,8 +3103,8 @@ class _ProjectCard extends StatelessWidget {
                                 _formatDate(project.createdAt),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 11.5,
+                                style: TextStyle(
+                                  fontSize: compact ? 11 : 11.5,
                                   color: VydraColors.textSecondary,
                                 ),
                               ),
@@ -3097,8 +3133,8 @@ class _ProjectCard extends StatelessWidget {
                                 kindLine,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 11.5,
+                                style: TextStyle(
+                                  fontSize: compact ? 11 : 11.5,
                                   color: VydraColors.textSecondary,
                                 ),
                               ),
@@ -3111,25 +3147,31 @@ class _ProjectCard extends StatelessWidget {
                   GestureDetector(
                     onTap: onTap,
                     child: Container(
-                      width: 40,
-                      height: 40,
+                      width: compact ? 34 : 40,
+                      height: compact ? 34 : 40,
                       decoration: BoxDecoration(
                         gradient: VydraColors.panelFlat,
                         color: VydraColors.panelOverlay,
                         shape: BoxShape.circle,
                         border: Border.all(color: VydraColors.border),
                       ),
-                      child: const Icon(
+                      child: Icon(
                         Icons.play_arrow,
-                        size: 20,
+                        size: compact ? 18 : 20,
                         color: VydraColors.inkWhite,
                       ),
                     ),
                   ),
                   PopupMenuButton<String>(
-                    icon: const Icon(
+                    padding: compact
+                        ? EdgeInsets.zero
+                        : const EdgeInsets.all(8),
+                    constraints: compact
+                        ? const BoxConstraints(minWidth: 32, minHeight: 32)
+                        : null,
+                    icon: Icon(
                       Icons.more_vert,
-                      size: 20,
+                      size: compact ? 18 : 20,
                       color: VydraColors.textSecondary,
                     ),
                     color: VydraColors.surfaceRaised,
@@ -3165,8 +3207,8 @@ class _ProjectCard extends StatelessWidget {
 
   Widget _thumbPlaceholder() {
     return Container(
-      width: 124,
-      height: 70,
+      width: compact ? 104 : 124,
+      height: compact ? 58 : 70,
       color: VydraColors.surfaceOverlay,
       child: Center(
         child: ChromeEmblem(
@@ -3177,7 +3219,7 @@ class _ProjectCard extends StatelessWidget {
                   : project.isDesign
                       ? 'photo'
                       : 'clapper',
-          size: 40,
+          size: compact ? 32 : 40,
         ),
       ),
     );
@@ -3760,12 +3802,16 @@ class _EditorScreenState extends State<EditorScreen> {
   /// kCurveChannelNames).
   int _hslBand = 0;
   int _curveChannel = 0;
+  String _effectsTab = 'effects'; // effects|vignette|grain|glow
 
   /// The Color & Image sub-panel currently open above the strip
   /// besides Adjust: 'mask', 'scopes', 'motion', 'stabilize' or
   /// 'continuity'; null when none. One panel at a time, like the
   /// Edit tab's panels.
   String? _colorPanel;
+  String? _wiredToolId; // wired-tools round 2026-12-22
+  int _wiredStrength = 70;
+  String? _wiredGroup; // Lightroom-style group tab
 
   /// The project's mask-blur region, mirrored from the project
   /// on load and persisted back on every change; null = none.
@@ -10213,6 +10259,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _gradeOpen = false;
     _colorPanel = null;
     _fxPanel = null;
+    _wiredToolId = null;
     _audioPanel = null;
     _aiPanel = null;
     _expandedPanelId = null;
@@ -10822,6 +10869,12 @@ class _EditorScreenState extends State<EditorScreen> {
     if (_tab == 1) _scheduleGradedStill();
   }
 
+  Widget _wiredTile(String id, IconData icon, String label) => _DockTile(
+        icon: icon, label: label, alwaysLabel: true,
+        selected: _wiredToolId == id,
+        onTap: () => _openWiredTool(id),
+      );
+
   List<Widget> _nxFamilyTools(String id) {
     switch (id) {
       case 'trim':
@@ -10847,6 +10900,15 @@ class _EditorScreenState extends State<EditorScreen> {
           _DockTile(icon: Icons.content_cut, label: 'Trim',
               alwaysLabel: true, selected: _trimOpen,
               onTap: _toggleTrim),
+          _DockTile(icon: Icons.swap_horiz, label: 'Transition',
+              alwaysLabel: true, selected: _transitionOpen,
+              onTap: _toggleTransitionPanel),
+          _DockTile(icon: Icons.file_upload_outlined, label: 'Import',
+              alwaysLabel: true,
+              onTap: _importing ? null : _onImportTileTap),
+          _wiredTile('clean_cut', Icons.content_cut, 'Clean Cut'),
+          _wiredTile('multicam', Icons.video_library_outlined, 'Multicam'),
+          _wiredTile('nested', Icons.folder_special_outlined, 'Nested Sequences'),
         ];
       case 'text':
         return <Widget>[
@@ -10860,30 +10922,37 @@ class _EditorScreenState extends State<EditorScreen> {
               label: 'Captions', alwaysLabel: true,
               selected: _captionsOpen,
               onTap: _toggleCaptionsPanel),
+          _wiredTile('cylinder_text', Icons.text_rotation_none, 'Cylinder Text'),
+          _wiredTile('vanishing_text', Icons.architecture_outlined, 'Vanishing Point Text'),
+          _wiredTile('highlight', Icons.highlight_outlined, 'Highlight + Magnifier'),
+          _wiredTile('poster', Icons.post_add_outlined, 'Poster Maker'),
+          _wiredTile('design_space', Icons.design_services_outlined, 'Design Space'),
         ];
       case 'overlay':
+        // Sheroz rule 2026-12-22: ALL overlay tools under
+        // Overlay, none hidden in More/Effects.
         return <Widget>[
-          _DockTile(icon: Icons.layers_outlined, label: 'Overlays',
-              alwaysLabel: true, selected: _fxPanel == 'overlays',
-              onTap: () => _toggleFxPanel('overlays')),
-          _DockTile(icon: Icons.category_outlined, label: 'Shapes',
-              alwaysLabel: true, selected: _fxPanel == 'shapes',
-              onTap: () => _toggleFxPanel('shapes')),
-          _DockTile(icon: Icons.grain, label: 'Particles',
-              alwaysLabel: true, selected: _fxPanel == 'particles',
-              onTap: () => _toggleFxPanel('particles')),
-          _DockTile(icon: Icons.file_upload_outlined, label: 'Import',
-              alwaysLabel: true,
-              onTap: _importing ? null : _onImportTileTap),
+          _DockTile(icon: Icons.layers_outlined, label: 'Overlays', alwaysLabel: true, selected: _fxPanel == 'overlays', onTap: () => _toggleFxPanel('overlays')),
+          _DockTile(icon: Icons.emoji_emotions_outlined, label: 'Stickers', alwaysLabel: true, selected: _fxPanel == 'shapes', onTap: () => _toggleFxPanel('shapes')),
+          _DockTile(icon: Icons.category_outlined, label: 'Shapes', alwaysLabel: true, selected: _fxPanel == 'shapes', onTap: () => _toggleFxPanel('shapes')),
+          _DockTile(icon: Icons.grain, label: 'Particles', alwaysLabel: true, selected: _fxPanel == 'particles', onTap: () => _toggleFxPanel('particles')),
+          _DockTile(icon: Icons.gradient, label: 'Chroma Key', alwaysLabel: true, selected: _fxPanel == 'chroma', onTap: () => _toggleFxPanel('chroma')),
+          _DockTile(icon: Icons.splitscreen, label: 'Split Screen', alwaysLabel: true, selected: _fxPanel == 'split', onTap: () => _toggleFxPanel('split')),
+          _DockTile(icon: Icons.tune, label: 'Overlay FX', alwaysLabel: true, selected: _fxPanel == 'overlayfx', onTap: () => _toggleFxPanel('overlayfx')),
+          _DockTile(icon: Icons.person_remove, label: 'Cutout', alwaysLabel: true, selected: _fxPanel == 'cutout', onTap: () => _toggleFxPanel('cutout')),
+          _wiredTile('eraser', Icons.auto_fix_off_outlined, 'Eraser'),
+          _wiredTile('blend_key', Icons.gradient, 'Blend Key'),
+          _wiredTile('light_strip', Icons.light_mode_outlined, 'Light Strip'),
+          _wiredTile('fill', Icons.format_color_fill, 'Fill'),
+          _wiredTile('mask_edge', Icons.crop_free, 'Mask Edge Refine'),
+          _wiredTile('white_edge', Icons.border_clear, 'White Edge Remover'),
+          _DockTile(icon: Icons.file_upload_outlined, label: 'Import', alwaysLabel: true, onTap: _importing ? null : _onImportTileTap),
         ];
       case 'more':
         return <Widget>[
           for (final ({String id, IconData icon, String label}) item
               in const <({String id, IconData icon, String label})>[
             (id: 'media', icon: Icons.movie_creation_outlined, label: 'Media'),
-            (id: 'transitions', icon: Icons.swap_horiz, label: 'Transitions'),
-            (id: 'filters', icon: Icons.filter_vintage_outlined, label: 'Filters'),
-            (id: 'stickers', icon: Icons.emoji_emotions_outlined, label: 'Stickers'),
             (id: 'ai', icon: Icons.auto_awesome, label: 'AI Studio'),
             (id: 'inspector', icon: Icons.tune, label: 'Inspector'),
             (id: 'export', icon: Icons.ios_share, label: 'Export'),
@@ -10945,9 +11014,47 @@ class _EditorScreenState extends State<EditorScreen> {
               alwaysLabel: true,
               onTap: _canTrim ? _freezeFrame : null),
         ];
+      case 'audio':
+        return <Widget>[
+          _DockTile(icon: Icons.call_split, label: 'Extract audio',
+              alwaysLabel: true, onTap: _separateAudio),
+          ..._stripTiles(),
+        ];
+      case 'colour':
+        // Filters/Looks live under Colour (not More), then
+        // every Colour tool tile: Adjust, Auto Grade, Reset,
+        // Clarity & Sharpen (Effects tabs incl. Dehaze/
+        // Texture), Perspective, Motion Blur, LockSteady,
+        // Mask Blur, Color Scopes, Color Tools, Smart
+        // Continuity.
+        return <Widget>[
+          _DockTile(icon: Icons.filter_vintage_outlined, label: 'Filters',
+              alwaysLabel: true, selected: _gradeOpen,
+              onTap: () => _openGradePanelAt('light')),
+          _wiredTile('live_filters', Icons.emoji_emotions_outlined, 'Live Filters'),
+          _wiredTile('copy_edit', Icons.copy_all_outlined, 'Copy Edit'),
+          _wiredTile('wb_fix', Icons.wb_sunny_outlined, 'White Balance Fix'),
+          _wiredTile('studio_preset', Icons.photo_camera_front_outlined, 'Studio Preset'),
+          _wiredTile('halftone', Icons.grain, 'Halftone'),
+          _wiredTile('flare', Icons.flare, 'Flare'),
+          _wiredTile('enhancer', Icons.auto_awesome, 'Enhancer'),
+          _wiredTile('eraser', Icons.auto_fix_off_outlined, 'Eraser'),
+          ..._stripTiles(),
+        ];
+      case 'effects':
+        return <Widget>[
+          ..._stripTiles(),
+          _wiredTile('eraser', Icons.auto_fix_off_outlined, 'Eraser'),
+          _wiredTile('enhancer', Icons.auto_awesome, 'Enhancer'),
+          _wiredTile('blend_key', Icons.gradient, 'Blend Key'),
+          _wiredTile('light_strip', Icons.light_mode_outlined, 'Light Strip'),
+          _wiredTile('fill', Icons.format_color_fill, 'Fill'),
+          _wiredTile('mask_edge', Icons.crop_free, 'Mask Edge Refine'),
+          _wiredTile('white_edge', Icons.border_clear, 'White Edge Remover'),
+          _wiredTile('highlight', Icons.highlight_outlined, 'Highlight + Magnifier'),
+        ];
       default:
-        // Effects / Audio / Colour / Transitions / Filters /
-        // Stickers / AI: the tab's real tool tiles.
+        // Audio / Transitions / Filters / Stickers / AI.
         return _stripTiles();
     }
   }
@@ -13588,6 +13695,17 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.auto_awesome, label: 'Enhancer', selected: _photoPanel == 'enhancer', onTap: _photoOpenEnhancer),
           (icon: Icons.face_retouching_natural, label: 'Skin Retouch', selected: _photoPanel == 'skinretouch', onTap: _photoOpenSkinRetouch),
           (icon: Icons.badge_outlined, label: 'Passport', selected: _photoPanel == 'passport', onTap: () => _togglePhotoPanel('passport')),
+          (icon: Icons.visibility_outlined, label: 'Dark Circles', selected: _wiredToolId == 'dark_circles', onTap: () => _openWiredTool('dark_circles')),
+          (icon: Icons.face_outlined, label: 'Face Fix', selected: _wiredToolId == 'face_fix', onTap: () => _openWiredTool('face_fix')),
+          (icon: Icons.content_cut, label: 'Hair Masking', selected: _wiredToolId == 'hair_masking', onTap: () => _openWiredTool('hair_masking')),
+          (icon: Icons.favorite_outline, label: 'Lip Color', selected: _wiredToolId == 'lip_color', onTap: () => _openWiredTool('lip_color')),
+          (icon: Icons.portrait_outlined, label: 'Portrait Retouch', selected: _wiredToolId == 'portrait_retouch', onTap: () => _openWiredTool('portrait_retouch')),
+          (icon: Icons.wb_sunny_outlined, label: 'White Balance Fix', selected: _wiredToolId == 'wb_fix', onTap: () => _openWiredTool('wb_fix')),
+          (icon: Icons.photo_camera_front_outlined, label: 'Studio Preset', selected: _wiredToolId == 'studio_preset', onTap: () => _openWiredTool('studio_preset')),
+          (icon: Icons.grain, label: 'Halftone', selected: _wiredToolId == 'halftone', onTap: () => _openWiredTool('halftone')),
+          (icon: Icons.flare, label: 'Flare', selected: _wiredToolId == 'flare', onTap: () => _openWiredTool('flare')),
+          (icon: Icons.emoji_emotions_outlined, label: 'Live Filters', selected: _wiredToolId == 'live_filters', onTap: () => _openWiredTool('live_filters')),
+          (icon: Icons.copy_all_outlined, label: 'Copy Edit', selected: _wiredToolId == 'copy_edit', onTap: () => _openWiredTool('copy_edit')),
         ];
       case 2:
         return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
@@ -13597,11 +13715,20 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.waves, label: 'Liquify', selected: _photoPanel == 'liquify', onTap: _photoOpenLiquify),
           (icon: Icons.grid_on, label: 'Warp', selected: _photoPanel == 'warp', onTap: _photoOpenWarp),
           (icon: Icons.auto_fix_off_outlined, label: 'Background Eraser', selected: _photoPanel == 'bgerase', onTap: _photoOpenBgErase),
+          (icon: Icons.content_cut, label: 'Hair Masking', selected: _wiredToolId == 'hair_masking', onTap: () => _openWiredTool('hair_masking')),
+          (icon: Icons.crop_free, label: 'Mask Edge Refine', selected: _wiredToolId == 'mask_edge', onTap: () => _openWiredTool('mask_edge')),
+          (icon: Icons.border_clear, label: 'White Edge Remover', selected: _wiredToolId == 'white_edge', onTap: () => _openWiredTool('white_edge')),
+          (icon: Icons.format_color_fill, label: 'Fill', selected: _wiredToolId == 'fill', onTap: () => _openWiredTool('fill')),
         ];
       case 3:
         return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
           (icon: Icons.text_fields, label: 'Add Text', selected: false, onTap: _photoAddTextLayer),
           (icon: Icons.edit, label: 'Edit Text', selected: _photoPanel == 'text', onTap: selected?.type == 'text' ? () => _togglePhotoPanel('text') : null),
+          (icon: Icons.text_rotation_none, label: 'Cylinder Text', selected: _wiredToolId == 'cylinder_text', onTap: () => _openWiredTool('cylinder_text')),
+          (icon: Icons.architecture_outlined, label: 'Vanishing Point Text', selected: _wiredToolId == 'vanishing_text', onTap: () => _openWiredTool('vanishing_text')),
+          (icon: Icons.highlight_outlined, label: 'Highlight + Magnifier', selected: _wiredToolId == 'highlight', onTap: () => _openWiredTool('highlight')),
+          (icon: Icons.post_add_outlined, label: 'Poster Maker', selected: _wiredToolId == 'poster', onTap: () => _openWiredTool('poster')),
+          (icon: Icons.design_services_outlined, label: 'Design Space', selected: _wiredToolId == 'design_space', onTap: () => _openWiredTool('design_space')),
         ];
       case 4:
         return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
@@ -13943,6 +14070,9 @@ class _EditorScreenState extends State<EditorScreen> {
   /// this is the structural backstop that makes stacking
   /// impossible even if a future toggle forgets.
   ({String id, Widget panel})? _activePanel() {
+    if (_wiredToolId != null && wiredToolById(_wiredToolId) != null) {
+      return (id: 'wired-$_wiredToolId', panel: _buildWiredPanel());
+    }
     // A panel id the builders don't know must resolve to NO
     // panel, never to an empty sheet: _buildPhotoPanel /
     // _buildColorPanel / _buildFxPanel fall through to
@@ -13998,6 +14128,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// of [_activePanel] (builds no widgets), for layout
   /// budgeting in [_buildCenterSection].
   bool get _panelOpenCheap {
+    if (_wiredToolId != null) return true;
     if (_photoMode) return _photoPanel != null;
     if (_tab == 0 && _canTrim) {
       return _trimOpen ||
@@ -14990,6 +15121,13 @@ class _EditorScreenState extends State<EditorScreen> {
   PhotoHistogram? _photoHistogram;
   String? _photoHistogramPath;
   bool _photoHistogramBusy = false;
+
+  /// Phase 1 photo roadmap: grading wheel band, copied
+  /// settings, custom presets (own file, photo-isolated).
+  int _photoWheelBand = 0;
+  GradeSettings? _photoCopiedGrade;
+  List<PhotoPreset> _photoPresets = const <PhotoPreset>[];
+  bool _photoPresetsLoaded = false;
 
   /// Photo stage view zoom (+81, Lightroom parity): a pure
   /// VIEW transform over the photo canvas — pinch (two
@@ -24801,6 +24939,24 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ]),
           section('Color', Icons.color_lens_outlined, 'color', <Widget>[
+            Row(children: <Widget>[
+              const Text('B&W', style: TextStyle(fontSize: 13, color: VydraColors.textPrimary)),
+              const Spacer(),
+              Switch(value: _grade.saturation <= -100,
+                onChanged: (bool on) { _setGrade(_grade.copyWith(saturation: on ? -100 : 0)); _persistGrade(); }),
+            ]),
+            Wrap(spacing: 6, runSpacing: 6, children: <Widget>[
+              for (final (String label, int temp, int tint) wb in const <(String,int,int)>[
+                ('Custom',0,0),('Daylight',-12,0),('Cloudy',18,4),('Shade',32,8),('Tungsten',-45,-6),('Fluorescent',-20,22)])
+                GestureDetector(
+                  onTap: () { _setGrade(_grade.copyWith(temperature: wb.$2, tint: wb.$3)); _persistGrade(); },
+                  child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: VydraColors.border)),
+                    child: Text(wb.$1, style: const TextStyle(fontSize: 12, color: VydraColors.textSecondary))),
+                ),
+            ]),
+            const SizedBox(height: 4),
             slider(
               'Saturation',
               _grade.saturation,
@@ -24937,65 +25093,52 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ]),
           section('Effects', Icons.auto_fix_high_outlined, 'effects', <Widget>[
-            slider(
-              'Vignette',
-              _grade.vignette,
-              (GradeSettings g, int v) => g.copyWith(vignette: v),
-              min: 0,
-              gradient: kGradVignette,
-            ),
-                  slider(
-                    'Grain',
-                    _grade.grain,
-                    (GradeSettings g, int v) => g.copyWith(grain: v),
-                    min: 0,
+            // Reference-panel tabs (Sheroz screenshots 2026-12-22):
+            // Effects | Vignette | Grain | Glow, underline selected.
+            Row(children: <Widget>[
+              for (final (String id, String label) t in const <(String,String)>[
+                ('effects','Effects'),('vignette','Vignette'),('grain','Grain'),('glow','Glow')])
+                Expanded(child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _effectsTab = t.$1),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    decoration: BoxDecoration(border: Border(bottom: BorderSide(
+                      color: _effectsTab == t.$1 ? VydraColors.inkWhite : VydraColors.hairline,
+                      width: _effectsTab == t.$1 ? 2 : 0.5))),
+                    child: Text(t.$2, textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13,
+                        fontWeight: _effectsTab == t.$1 ? FontWeight.w700 : FontWeight.w500,
+                        color: _effectsTab == t.$1 ? VydraColors.inkWhite : VydraColors.textSecondary)),
                   ),
-                  slider(
-                    'Clarity',
-                    _grade.clarity,
-                    (GradeSettings g, int v) => g.copyWith(clarity: v),
-                    min: 0,
-                  ),
-                  slider(
-                    'Noise Reduction',
-                    _grade.effNrLuminance,
-                    (GradeSettings g, int v) => g.copyWith(
-                      nrLuminance: v,
-                      noiseReduction: v,
-                      nrColor: g.effNrColor,
-                      nrDetail: g.effNrDetail,
-                    ),
-                    min: 0,
-                  ),
-                  slider(
-                    'Noise Color',
-                    _grade.effNrColor,
-                    (GradeSettings g, int v) => g.copyWith(
-                      nrLuminance: g.effNrLuminance,
-                      noiseReduction: g.effNrLuminance,
-                      nrColor: v,
-                      nrDetail: g.effNrDetail,
-                    ),
-                    min: 0,
-                  ),
-                  slider(
-                    'Noise Detail',
-                    _grade.effNrDetail,
-                    (GradeSettings g, int v) => g.copyWith(
-                      nrLuminance: g.effNrLuminance,
-                      noiseReduction: g.effNrLuminance,
-                      nrColor: g.effNrColor,
-                      nrDetail: v,
-                    ),
-                    min: 0,
-                    resetValue: 50,
-                  ),
-                  slider(
-                    'Sharpen',
-                    _grade.sharpen,
-                    (GradeSettings g, int v) => g.copyWith(sharpen: v),
-                    min: 0,
-                  ),
+                )),
+            ]),
+            const SizedBox(height: 6),
+            if (_effectsTab == 'effects') ...<Widget>[
+              slider('Texture', _grade.texture, (GradeSettings g,int v)=>g.copyWith(texture:v)),
+              slider('Clarity', _grade.clarity, (GradeSettings g,int v)=>g.copyWith(clarity:v)),
+              slider('Dehaze', _grade.dehaze, (GradeSettings g,int v)=>g.copyWith(dehaze:v)),
+            ] else if (_effectsTab == 'vignette') ...<Widget>[
+              slider('Amount', _grade.vignette, (GradeSettings g,int v)=>g.copyWith(vignette:v)),
+              slider('Midpoint', _grade.vignetteMidpoint, (GradeSettings g,int v)=>g.copyWith(vignetteMidpoint:v), min: 0, resetValue: 50),
+              slider('Roundness', _grade.vignetteRoundness, (GradeSettings g,int v)=>g.copyWith(vignetteRoundness:v)),
+              slider('Feather', _grade.vignetteFeather, (GradeSettings g,int v)=>g.copyWith(vignetteFeather:v), min: 0, resetValue: 50),
+            ] else if (_effectsTab == 'grain') ...<Widget>[
+              slider('Amount', _grade.grain, (GradeSettings g,int v)=>g.copyWith(grain:v), min: 0),
+              slider('Size', _grade.grainSize, (GradeSettings g,int v)=>g.copyWith(grainSize:v), min: 0, resetValue: 25),
+              slider('Roughness', _grade.grainRoughness, (GradeSettings g,int v)=>g.copyWith(grainRoughness:v), min: 0, resetValue: 50),
+            ] else ...<Widget>[
+              slider('Amount', _grade.glow, (GradeSettings g,int v)=>g.copyWith(glow:v), min: 0),
+            ],
+          ]),
+          section('Detail', Icons.deblur_outlined, null, <Widget>[
+            slider('Sharpen', _grade.sharpen, (GradeSettings g,int v)=>g.copyWith(sharpen:v), min: 0),
+            slider('Noise Reduction', _grade.effNrLuminance,
+              (GradeSettings g,int v)=>g.copyWith(nrLuminance:v, noiseReduction:v, nrColor:g.effNrColor, nrDetail:g.effNrDetail), min: 0),
+            slider('Noise Color', _grade.effNrColor,
+              (GradeSettings g,int v)=>g.copyWith(nrLuminance:g.effNrLuminance, noiseReduction:g.effNrLuminance, nrColor:v, nrDetail:g.effNrDetail), min: 0),
+            slider('Noise Detail', _grade.effNrDetail,
+              (GradeSettings g,int v)=>g.copyWith(nrLuminance:g.effNrLuminance, noiseReduction:g.effNrLuminance, nrColor:g.effNrColor, nrDetail:v), min: 0, resetValue: 50),
           ]),
           section(
             'Geometry',
@@ -25110,6 +25253,239 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  // ---- Wired tools (2026-12-22) ------------------------------
+  void _openWiredTool(String id) {
+    setState(() {
+      _wiredToolId = _wiredToolId == id ? null : id;
+      _wiredGroup = kWiredGroupOf[id];
+      _gradeOpen = false;
+      _colorPanel = null;
+      _fxPanel = null;
+    });
+    if (_wiredToolId != null) _scheduleGradedStill();
+  }
+
+  void _applyWiredGrade(String name, GradeSettings grade) {
+    if (_photoMode) {
+      _insertPhotoLayer(PhotoLayer(
+        id: _newPhotoLayerId(), name: name, type: 'adjustment',
+        grade: grade,
+        skinRetouch: (name == 'Portrait Retouch' || name == 'Face Fix' ||
+                name == 'Dark Circles')
+            ? const SkinRetouchSettings() : null,
+        enhancer: name == 'Portrait Retouch'
+            ? const EnhancerSettings() : null,
+      ));
+      setState(() { _tab = 1; _photoPanel = 'adjust'; _wiredToolId = null; });
+    } else {
+      setState(() {
+        _gradeLayers = <GradeLayer>[..._gradeLayers,
+          GradeLayer(settings: grade, name: name)];
+        _activeGradeLayer = _gradeLayers.length - 1;
+      });
+      _persistGrade();
+      _scheduleGradedStill();
+    }
+    _showSnack(context, '$name applied as a layer — undo/reset removes it');
+  }
+
+  Future<void> _applyWiredAnalysis(WiredTool tool) async {
+    final String? still = await _currentStillSourcePath();
+    if (!mounted) return;
+    if (still == null) { _showSnack(context, 'Import media first'); return; }
+    try {
+      final FrameAnalysis? a = await MobileVideoGrade.analyzeImage(still);
+      if (!mounted || a == null) {
+        if (mounted) _showSnack(context, '${tool.name} could not read this frame');
+        return;
+      }
+      if (tool.id == 'wb_fix') {
+        final GradeSettings g = autoGradeFromAnalysis(a);
+        _applyWiredGrade(tool.name, scaleGrade(
+          GradeSettings(temperature: g.temperature, tint: g.tint),
+          _wiredStrength));
+        return;
+      }
+      // Copy Edit: reference picture -> continuity correction grade.
+      final FilePickerResult? r =
+          await FilePicker.platform.pickFiles(type: FileType.image);
+      final String? refPath = r?.files.single.path;
+      if (!mounted || refPath == null) return;
+      final FrameAnalysis? ref =
+          await MobileVideoGrade.analyzeImage(refPath);
+      if (!mounted || ref == null) {
+        if (mounted) _showSnack(context, 'Copy Edit could not read that picture');
+        return;
+      }
+      _applyWiredGrade(tool.name,
+          scaleGrade(continuityCorrectionGrade(ref, a), _wiredStrength));
+    } on PlatformException {
+      if (mounted) _showSnack(context, '${tool.name} is not available on this build');
+    }
+  }
+
+  Future<void> _applyWiredTool(WiredTool tool) async {
+    switch (tool.kind) {
+      case WiredKind.grade:
+      case WiredKind.photoGrade:
+        _applyWiredGrade(tool.name,
+            scaleGrade(tool.recipe ?? const GradeSettings(), _wiredStrength));
+      case WiredKind.analysis:
+        await _applyWiredAnalysis(tool);
+      case WiredKind.liveFilter:
+        break; // chips in panel apply
+      case WiredKind.text:
+        setState(() => _wiredToolId = null);
+        if (_photoMode) { await _photoAddTextLayer(); }
+        else { await _addText(); }
+      case WiredKind.shape:
+        setState(() => _wiredToolId = null);
+        if (_photoMode) { await _photoAddShapeLayer(); }
+        else { _addShape('rrect'); _toggleFxPanel('shapes'); }
+      case WiredKind.timeline:
+        setState(() => _wiredToolId = null);
+        if (tool.id == 'clean_cut') {
+          if (_clips.isEmpty) { _showSnack(context, 'Import a clip first'); }
+          else { _splitAtPlayhead(); _showSnack(context, 'Clean Cut: split at playhead'); }
+        } else {
+          if (_clips.isEmpty) { _showSnack(context, 'Import a clip first'); }
+          else {
+            _nxDuplicateSelection();
+            _showSnack(context, tool.id == 'multicam'
+                ? 'Multicam: angle stacked — sync on the timeline'
+                : 'Nested Sequences: group copy made on the timeline');
+          }
+        }
+      case WiredKind.existing:
+        setState(() => _wiredToolId = null);
+        if (tool.id == 'eraser') {
+          if (_photoMode) { _photoOpenBgErase(); }
+          else { setState(() => _tab = 2); _toggleFxPanel('cutout'); }
+        } else if (tool.id == 'enhancer') {
+          if (_photoMode) { _photoOpenEnhancer(); }
+          else {
+            _applyWiredGrade('Enhancer', scaleGrade(
+              const GradeSettings(clarity: 28, texture: 20, sharpen: 45,
+                  nrLuminance: 18), _wiredStrength));
+          }
+        } else if (tool.id == 'fill') {
+          if (_photoMode) { setState(() { _tab = 2; _photoPanel = 'mask'; }); }
+          else { setState(() => _tab = 1); _toggleColorPanel('mask'); }
+        } else if (tool.id == 'design_space') {
+          _showSnack(context, 'Design Space is on the home screen');
+          Navigator.of(context).pop();
+        }
+    }
+  }
+
+  Widget _buildWiredPanel() {
+    final WiredTool tool = wiredToolById(_wiredToolId)!;
+    return _colorPanelCard(
+      icon: Icons.auto_fix_high,
+      title: '${tool.name} · ${tool.family} · ${kWiredGroupOf[tool.id]}',
+      children: <Widget>[
+        // Lightroom-style group tabs: related tools grouped,
+        // one tap to any of them (Sheroz 2026-12-22).
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: <Widget>[
+            for (final String g in kWiredGroups)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _wiredGroup = g),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    border: Border(bottom: BorderSide(
+                      color: (_wiredGroup ?? kWiredGroupOf[tool.id]) == g
+                          ? VydraColors.inkWhite : Colors.transparent,
+                      width: 2,
+                    )),
+                  ),
+                  child: Text(g, style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: (_wiredGroup ?? kWiredGroupOf[tool.id]) == g
+                        ? FontWeight.w700 : FontWeight.w500,
+                    color: (_wiredGroup ?? kWiredGroupOf[tool.id]) == g
+                        ? VydraColors.textPrimary
+                        : VydraColors.textTertiary,
+                  )),
+                ),
+              ),
+          ]),
+        ),
+        const SizedBox(height: 8),
+        Wrap(spacing: 6, runSpacing: 6, children: <Widget>[
+          for (final WiredTool t in wiredToolsInGroup(
+              _wiredGroup ?? kWiredGroupOf[tool.id] ?? 'Light'))
+            ChoiceChip(
+              label: Text(t.name),
+              selected: t.id == tool.id,
+              onSelected: (_) => _openWiredTool(t.id),
+            ),
+        ]),
+        const SizedBox(height: 10),
+        Text(tool.blurb, style: const TextStyle(
+            fontSize: 12.5, color: VydraColors.textPrimary)),
+        const SizedBox(height: 4),
+        Text(tool.limit, style: const TextStyle(
+            fontSize: 11, color: VydraColors.textTertiary)),
+        const SizedBox(height: 10),
+        if (tool.kind == WiredKind.liveFilter) ...<Widget>[
+          Wrap(spacing: 6, runSpacing: 6, children: <Widget>[
+            for (final LiveFilter f in liveFilters)
+              ActionChip(
+                label: Text(f.name),
+                onPressed: () {
+                  final GradeSettings? g = liveFilterGrade(f.name);
+                  if (g != null) {
+                    _applyWiredGrade('Live: ${f.name}',
+                        scaleGrade(g, _wiredStrength));
+                  } else if (f.kind == LiveEffectKind.bgBlur ||
+                      f.kind == LiveEffectKind.bgReplace) {
+                    setState(() => _wiredToolId = null);
+                    if (_photoMode) { _photoOpenBgErase(); }
+                    else { setState(() => _tab = 2); _toggleFxPanel('cutout'); }
+                  } else if (f.kind == LiveEffectKind.sticker) {
+                    setState(() => _wiredToolId = null);
+                    setState(() => _tab = 2); _toggleFxPanel('shapes');
+                  } else {
+                    setState(() => _wiredToolId = null);
+                    if (_photoMode) { _photoOpenLiquify(); }
+                    else { _showSnack(context, '${f.name}: use Warp in Photo Mask'); }
+                  }
+                },
+              ),
+          ]),
+          const SizedBox(height: 10),
+        ],
+        Row(children: <Widget>[
+          const Text('Strength', style: TextStyle(fontSize: 12)),
+          Expanded(child: Slider(
+            value: _wiredStrength.toDouble(), min: 0, max: 100,
+            onChanged: (double v) =>
+                setState(() => _wiredStrength = v.round()),
+          )),
+          Text('$_wiredStrength', style: const TextStyle(fontSize: 12)),
+        ]),
+        Row(children: <Widget>[
+          FilledButton(
+            onPressed: tool.kind == WiredKind.liveFilter
+                ? null : () => _applyWiredTool(tool),
+            child: Text(tool.kind == WiredKind.liveFilter
+                ? 'Tap a filter above' : 'Apply ${tool.name}'),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: () => setState(() => _wiredToolId = null),
+            child: const Text('Close'),
+          ),
+        ]),
+      ],
     );
   }
 
@@ -34790,6 +35166,7 @@ class _EditorScreenState extends State<EditorScreen> {
             // Clarity (+95) rides the same pass as a plain
             // amount; 0 omits the key (bit-exact off).
             clarity: grade.clarity / 100.0,
+            spatial: grade.spatialParams(null),
             blendIf: layer.blendIf?.toNativeMap(),
             maskPath: maskPath,
             maskInverted: layer.maskInverted,
@@ -34905,6 +35282,7 @@ class _EditorScreenState extends State<EditorScreen> {
       liquify: spec.liquify,
       warp: spec.warp,
       clarity: spec.clarity,
+      spatial: spec.spatial,
       bgErase: spec.bgErase,
       enhancer: spec.enhancer,
     );
@@ -37365,6 +37743,17 @@ class _EditorScreenState extends State<EditorScreen> {
             selected: _photoPanel == 'passport',
             onTap: () => _togglePhotoPanel('passport'),
           ),
+          _wiredTile('dark_circles', Icons.visibility_outlined, 'Dark Circles'),
+          _wiredTile('face_fix', Icons.face_outlined, 'Face Fix'),
+          _wiredTile('hair_masking', Icons.content_cut, 'Hair Masking'),
+          _wiredTile('lip_color', Icons.favorite_outline, 'Lip Color'),
+          _wiredTile('portrait_retouch', Icons.portrait_outlined, 'Portrait Retouch'),
+          _wiredTile('wb_fix', Icons.wb_sunny_outlined, 'White Balance Fix'),
+          _wiredTile('studio_preset', Icons.photo_camera_front_outlined, 'Studio Preset'),
+          _wiredTile('halftone', Icons.grain, 'Halftone'),
+          _wiredTile('flare', Icons.flare, 'Flare'),
+          _wiredTile('live_filters', Icons.emoji_emotions_outlined, 'Live Filters'),
+          _wiredTile('copy_edit', Icons.copy_all_outlined, 'Copy Edit'),
         ];
       case 2:
         return <Widget>[
@@ -37405,6 +37794,10 @@ class _EditorScreenState extends State<EditorScreen> {
             selected: _photoPanel == 'bgerase',
             onTap: _photoOpenBgErase,
           ),
+          _wiredTile('hair_masking', Icons.content_cut, 'Hair Masking'),
+          _wiredTile('mask_edge', Icons.crop_free, 'Mask Edge Refine'),
+          _wiredTile('white_edge', Icons.border_clear, 'White Edge Remover'),
+          _wiredTile('fill', Icons.format_color_fill, 'Fill'),
         ];
       case 3:
         return <Widget>[
@@ -37753,9 +38146,136 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
+  // Phase 1 photo roadmap: auto tone + custom presets.
+  // Photo-isolated: presets live in their own JSON file in
+  // app documents; applying one writes a normal adjustment
+  // layer (undoable, non-destructive, original untouched).
+  Future<File> _photoPresetFile() async {
+    final Directory docs = await getApplicationDocumentsDirectory();
+    return File('${docs.path}/vydra_photo_presets.json');
+  }
+
+  Future<void> _loadPhotoPresets() async {
+    if (_photoPresetsLoaded) return;
+    _photoPresetsLoaded = true;
+    try {
+      final File f = await _photoPresetFile();
+      if (await f.exists()) {
+        final List<PhotoPreset> loaded =
+            decodePhotoPresets(await f.readAsString());
+        if (mounted) setState(() => _photoPresets = loaded);
+      }
+    } catch (_) {
+      // A corrupt preset file shows as no presets, never a crash.
+    }
+  }
+
+  Future<void> _savePhotoPresets() async {
+    try {
+      final File f = await _photoPresetFile();
+      await f.writeAsString(encodePhotoPresets(_photoPresets));
+    } catch (_) {
+      if (mounted) _showSnack(context, 'Could not save preset');
+    }
+  }
+
+  GradeSettings? get _topPhotoGrade {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return null;
+    for (final PhotoLayer l in doc.layers.reversed) {
+      if (l.type == 'adjustment' && l.grade != null) return l.grade;
+    }
+    return null;
+  }
+
+  void _applyPhotoGradeAsLayer(String name, GradeSettings grade) {
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    final List<PhotoLayer> layers = List<PhotoLayer>.of(doc.layers);
+    final int i =
+        layers.indexWhere((PhotoLayer l) => l.name == name);
+    if (i >= 0) {
+      layers[i] = layers[i].copyWith(grade: grade);
+    } else {
+      layers.add(PhotoLayer(
+        id: _newPhotoLayerId(),
+        name: name,
+        type: 'adjustment',
+        grade: grade,
+      ));
+    }
+    _photoDoc = doc.copyWith(layers: layers);
+    _commitPhotoDoc();
+  }
+
+  Future<void> _photoAutoTone() async {
+    final String? bottom = _photoBottomImagePath;
+    if (bottom == null) {
+      _showSnack(context, 'Add a photo first');
+      return;
+    }
+    try {
+      final Uint8List bytes = await File(bottom).readAsBytes();
+      final ui.Codec codec =
+          await ui.instantiateImageCodec(bytes, targetWidth: 320);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      final ByteData? rgba = await frame.image
+          .toByteData(format: ui.ImageByteFormat.rawRgba);
+      final int w = frame.image.width;
+      final int h = frame.image.height;
+      frame.image.dispose();
+      codec.dispose();
+      if (rgba == null || !mounted) return;
+      final GradeSettings grade =
+          photoAutoTone(rgba.buffer.asUint8List(), w, h);
+      _applyPhotoGradeAsLayer('Auto tone', grade);
+      _showSnack(context, 'Auto tone applied — undo or Reset removes it');
+    } catch (_) {
+      if (mounted) _showSnack(context, 'Auto tone could not read this photo');
+    }
+  }
+
+  Future<void> _photoPresetNameDialog({
+    required String title,
+    required String initial,
+    required void Function(String name) onDone,
+  }) async {
+    final TextEditingController controller =
+        TextEditingController(text: initial);
+    final String? name = await showDialog<String>(
+      context: context,
+      builder: (BuildContext c) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Preset name'),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(c).pop(),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.of(c).pop(controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (name != null && name.isNotEmpty) onDone(name);
+  }
+
   Widget _buildPhotoDevelopPanel() {
     final PhotoDoc? doc = _photoDoc;
     if (doc == null) return const SizedBox.shrink();
+    if (!_photoPresetsLoaded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadPhotoPresets();
+      });
+    }
     if (_photoPreviewPath != _photoHistogramPath) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _refreshPhotoHistogram();
@@ -37916,6 +38436,107 @@ class _EditorScreenState extends State<EditorScreen> {
             color: VydraColors.textTertiary,
           ),
         ),
+        const SizedBox(height: 14),
+        const Text('AUTO + FILM',
+            style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+                color: VydraColors.textTertiary)),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            _developChip('Auto tone', false, _photoAutoTone),
+            for (final DevelopProfile profile in kFilmProfiles)
+              _developChip(profile.name, doc.profile == profile.name,
+                  () => _applyDevelopProfile(profile)),
+          ],
+        ),
+        const SizedBox(height: 14),
+        const Text('MY PRESETS',
+            style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+                color: VydraColors.textTertiary)),
+        const SizedBox(height: 6),
+        if (_photoPresets.isEmpty)
+          const Text(
+            'No custom presets yet. Adjust a photo, then save '
+            'the top adjustment as a preset.',
+            style: TextStyle(
+                fontSize: 11.5, color: VydraColors.textTertiary),
+          ),
+        for (int i = 0; i < _photoPresets.length; i++)
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _developChip(_photoPresets[i].name, false, () {
+                  _applyPhotoGradeAsLayer(
+                      'Preset: ${_photoPresets[i].name}',
+                      _photoPresets[i].grade);
+                }),
+              ),
+              IconButton(
+                icon: const Icon(Icons.edit_outlined, size: 17),
+                tooltip: 'Rename preset',
+                onPressed: () => _photoPresetNameDialog(
+                  title: 'Rename preset',
+                  initial: _photoPresets[i].name,
+                  onDone: (String name) {
+                    setState(() {
+                      _photoPresets = <PhotoPreset>[
+                        for (int j = 0; j < _photoPresets.length; j++)
+                          j == i
+                              ? PhotoPreset(name, _photoPresets[j].grade)
+                              : _photoPresets[j],
+                      ];
+                    });
+                    _savePhotoPresets();
+                  },
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline, size: 17),
+                tooltip: 'Delete preset',
+                onPressed: () {
+                  setState(() {
+                    _photoPresets = <PhotoPreset>[
+                      for (int j = 0; j < _photoPresets.length; j++)
+                        if (j != i) _photoPresets[j],
+                    ];
+                  });
+                  _savePhotoPresets();
+                },
+              ),
+            ],
+          ),
+        const SizedBox(height: 6),
+        _developChip('Save current as preset', false, () {
+          final GradeSettings? grade = _topPhotoGrade;
+          if (grade == null) {
+            _showSnack(context,
+                'Add an adjustment first, then save it as a preset');
+            return;
+          }
+          _photoPresetNameDialog(
+            title: 'Save preset',
+            initial: 'My preset ${_photoPresets.length + 1}',
+            onDone: (String name) {
+              setState(() {
+                _photoPresets = <PhotoPreset>[
+                  ..._photoPresets.where(
+                      (PhotoPreset e) => e.name != name),
+                  PhotoPreset(name, grade),
+                ];
+              });
+              _savePhotoPresets();
+              _showSnack(context, 'Preset saved');
+            },
+          );
+        }),
       ],
     );
   }
@@ -40899,8 +41520,10 @@ class _EditorScreenState extends State<EditorScreen> {
     String valueText,
     ValueChanged<double> onChanged, {
     ValueChanged<double>? onChangeEnd,
+    VoidCallback? onLabelLongPress,
   }) {
     return _ValueRail(
+      onLabelLongPress: onLabelLongPress,
       label: label,
       valueText: valueText,
       fraction:
@@ -42094,6 +42717,14 @@ class _EditorScreenState extends State<EditorScreen> {
           _schedulePhotoPreview();
         },
         onChangeEnd: (_) => _commitPhotoDoc(),
+        onLabelLongPress: () {
+          setState(() {
+            _setPhotoLayer(
+              layer.copyWith(grade: apply(grade, 0)),
+            );
+          });
+          _commitPhotoDoc();
+        },
       );
     }
 
@@ -42169,8 +42800,9 @@ class _EditorScreenState extends State<EditorScreen> {
     Widget amountSlider(
       String label,
       int value,
-      GradeSettings Function(GradeSettings g, int v) apply,
-    ) {
+      GradeSettings Function(GradeSettings g, int v) apply, {
+      int resetValue = 0,
+    }) {
       return _photoSliderRow(
         label,
         value.toDouble(),
@@ -42186,6 +42818,14 @@ class _EditorScreenState extends State<EditorScreen> {
           _schedulePhotoPreview();
         },
         onChangeEnd: (_) => _commitPhotoDoc(),
+        onLabelLongPress: () {
+          setState(() {
+            _setPhotoLayer(
+              layer.copyWith(grade: apply(grade, resetValue)),
+            );
+          });
+          _commitPhotoDoc();
+        },
       );
     }
     Widget curveDot(int channel, Color color, String label) {
@@ -42227,8 +42867,18 @@ class _EditorScreenState extends State<EditorScreen> {
           (GradeSettings g, int v) => g.copyWith(highlights: v)),
       slider('Shadow fill', grade.shadows,
           (GradeSettings g, int v) => g.copyWith(shadows: v)),
-      amountSlider('Clarity', grade.clarity,
+      slider('Texture', grade.texture,
+          (GradeSettings g, int v) => g.copyWith(texture: v)),
+      slider('Clarity', grade.clarity,
           (GradeSettings g, int v) => g.copyWith(clarity: v)),
+      slider('Dehaze', grade.dehaze,
+          (GradeSettings g, int v) => g.copyWith(dehaze: v)),
+      slider('Vignette', grade.vignette,
+          (GradeSettings g, int v) => g.copyWith(vignette: v)),
+      amountSlider('Grain', grade.grain,
+          (GradeSettings g, int v) => g.copyWith(grain: v)),
+      amountSlider('Glow', grade.glow,
+          (GradeSettings g, int v) => g.copyWith(glow: v)),
       slider('Saturation', grade.saturation,
           (GradeSettings g, int v) => g.copyWith(saturation: v)),
       slider('Vibrance', grade.vibrance,
@@ -42243,6 +42893,143 @@ class _EditorScreenState extends State<EditorScreen> {
           (GradeSettings g, int v) => g.copyWith(blacks: v)),
       slider('Fade', grade.fade,
           (GradeSettings g, int v) => g.copyWith(fade: v)),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 6,
+        children: <Widget>[
+          _developChip('Copy settings', false, () {
+            setState(() => _photoCopiedGrade = grade);
+            _showSnack(context, 'Photo settings copied');
+          }),
+          _developChip('Paste settings', _photoCopiedGrade != null,
+              () {
+            final GradeSettings? copied = _photoCopiedGrade;
+            if (copied == null) {
+              _showSnack(context, 'Copy settings first');
+              return;
+            }
+            setState(() {
+              _setPhotoLayer(layer.copyWith(grade: copied));
+            });
+            _commitPhotoDoc();
+          }),
+          _developChip('Reset all', false, () {
+            setState(() {
+              _setPhotoLayer(
+                  layer.copyWith(grade: const GradeSettings()));
+            });
+            _commitPhotoDoc();
+          }),
+        ],
+      ),
+      const Text(
+        'Long-press a slider label to reset just that slider.',
+        style: TextStyle(fontSize: 11, color: VydraColors.textTertiary),
+      ),
+      const SizedBox(height: 10),
+      const Text('Detail',
+          style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textSecondary)),
+      amountSlider('Sharpen', grade.sharpen,
+          (GradeSettings g, int v) => g.copyWith(sharpen: v)),
+      amountSlider('Noise reduction', grade.effNrLuminance,
+          (GradeSettings g, int v) => g.copyWith(
+              nrLuminance: v,
+              noiseReduction: v,
+              nrColor: g.effNrColor,
+              nrDetail: g.effNrDetail)),
+      amountSlider('Colour noise reduction', grade.effNrColor,
+          (GradeSettings g, int v) => g.copyWith(
+              nrLuminance: g.effNrLuminance,
+              noiseReduction: g.effNrLuminance,
+              nrColor: v,
+              nrDetail: g.effNrDetail)),
+      amountSlider('NR detail', grade.effNrDetail,
+          (GradeSettings g, int v) => g.copyWith(
+              nrLuminance: g.effNrLuminance,
+              noiseReduction: g.effNrLuminance,
+              nrColor: g.effNrColor,
+              nrDetail: v),
+          resetValue: 50),
+      const SizedBox(height: 10),
+      const Text('Geometry',
+          style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textSecondary)),
+      slider('Perspective horizontal', grade.perspectiveH,
+          (GradeSettings g, int v) => g.copyWith(perspectiveH: v)),
+      slider('Perspective vertical', grade.perspectiveV,
+          (GradeSettings g, int v) => g.copyWith(perspectiveV: v)),
+      const SizedBox(height: 10),
+      const Text('Colour grading',
+          style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: VydraColors.textSecondary)),
+      const Text(
+        'Tint shadows, midtones or highlights — shadows + '
+        'highlights together is split toning.',
+        style: TextStyle(fontSize: 12, color: VydraColors.textTertiary),
+      ),
+      const SizedBox(height: 6),
+      Wrap(
+        spacing: 6,
+        children: <Widget>[
+          for (int band = 0; band < 3; band++)
+            _developChip(
+              const <String>['Shadows', 'Midtones', 'Highlights'][band],
+              _photoWheelBand == band,
+              () => setState(() => _photoWheelBand = band),
+            ),
+        ],
+      ),
+      _photoSliderRow(
+        'Grading hue',
+        photoWheelHueAmount(grade, _photoWheelBand).hue,
+        0,
+        360,
+        '${photoWheelHueAmount(grade, _photoWheelBand).hue.round()}°',
+        (double v) {
+          final double amount =
+              photoWheelHueAmount(grade, _photoWheelBand).amount;
+          setState(() {
+            _setPhotoLayer(layer.copyWith(
+                grade: photoGradeWithWheel(
+                    grade, _photoWheelBand, v, amount == 0 ? 40 : amount)));
+          });
+          _schedulePhotoPreview();
+        },
+        onChangeEnd: (_) => _commitPhotoDoc(),
+      ),
+      _photoSliderRow(
+        'Grading amount',
+        photoWheelHueAmount(grade, _photoWheelBand).amount,
+        0,
+        100,
+        '${photoWheelHueAmount(grade, _photoWheelBand).amount.round()}',
+        (double v) {
+          final double hue =
+              photoWheelHueAmount(grade, _photoWheelBand).hue;
+          setState(() {
+            _setPhotoLayer(layer.copyWith(
+                grade:
+                    photoGradeWithWheel(grade, _photoWheelBand, hue, v)));
+          });
+          _schedulePhotoPreview();
+        },
+        onChangeEnd: (_) => _commitPhotoDoc(),
+        onLabelLongPress: () {
+          setState(() {
+            _setPhotoLayer(layer.copyWith(
+                grade: photoGradeWithWheel(
+                    grade, _photoWheelBand, 210, 0)));
+          });
+          _commitPhotoDoc();
+        },
+      ),
       const SizedBox(height: 10),
       const Text(
         'Curves',
@@ -46885,6 +47672,7 @@ class _MaskRegionPainter extends CustomPainter {
 /// capitalised suffix, so a future panel still gets a sane
 /// header without touching this map.
 String _sheetTitleForPanel(String id) {
+  if (id.startsWith('wired-')) return 'Tool';
   const Map<String, String> titles = <String, String>{
     'trim': 'Trim',
     'speed': 'Speed & Reverse',
@@ -47207,6 +47995,30 @@ class _ValueRail extends StatelessWidget {
   }
 }
 
+/// Hollow white-ring slider thumb (Sheroz reference panel,
+/// 2026-12-22): thin track, ring thumb, signed value.
+class _HollowRingThumb extends SliderComponentShape {
+  const _HollowRingThumb();
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) => const Size(18, 18);
+  @override
+  void paint(PaintingContext context, Offset center,
+      {required Animation<double> activationAnimation,
+      required Animation<double> enableAnimation,
+      required bool isDiscrete,
+      required TextPainter labelPainter,
+      required RenderBox parentBox,
+      required SliderThemeData sliderTheme,
+      required TextDirection textDirection,
+      required double value,
+      required double textScaleFactor,
+      required Size sizeWithOverflow}) {
+    final Canvas c = context.canvas;
+    c.drawCircle(center, 8, Paint()..color = const Color(0x66000000));
+    c.drawCircle(center, 8, Paint()..color = Colors.white..style = PaintingStyle.stroke..strokeWidth = 2);
+  }
+}
+
 class _GradeSliderRow extends StatelessWidget {
   const _GradeSliderRow({
     required this.label,
@@ -47243,11 +48055,9 @@ class _GradeSliderRow extends StatelessWidget {
         ? SliderTheme.of(context).copyWith(
             activeTrackColor: VydraColors.accent,
             inactiveTrackColor: const Color(0x3DFFFFFF),
-            thumbColor: VydraColors.accent,
-            trackHeight: 3,
-            thumbShape: const RoundSliderThumbShape(
-              enabledThumbRadius: 7,
-            ),
+            thumbColor: VydraColors.inkWhite,
+            trackHeight: 2,
+            thumbShape: const _HollowRingThumb(),
             overlayShape: const RoundSliderOverlayShape(
               overlayRadius: 14,
             ),
@@ -47256,10 +48066,8 @@ class _GradeSliderRow extends StatelessWidget {
             activeTrackColor: Colors.transparent,
             inactiveTrackColor: Colors.transparent,
             thumbColor: VydraColors.inkWhite,
-            trackHeight: 4,
-            thumbShape: const RoundSliderThumbShape(
-              enabledThumbRadius: 8,
-            ),
+            trackHeight: 3,
+            thumbShape: const _HollowRingThumb(),
             overlayShape: const RoundSliderOverlayShape(
               overlayRadius: 14,
             ),

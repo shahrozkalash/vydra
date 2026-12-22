@@ -31,6 +31,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Native media passes that step around the two verified Media3
@@ -366,15 +369,39 @@ internal class NativeMediaEngine(
         /** The keyframe easings (the mirror of project.dart's
          *  kfEase — keep the two in step). */
         fun kfEase(easing: String, t: Double): Double {
+            // Cubic-bezier model (stage_core.dart BezierEasing
+            // mirror): presets are control points, custom
+            // curves arrive as "bezier:x1,y1,x2,y2".
             val c = t.coerceIn(0.0, 1.0)
-            return when (easing) {
-                "easeIn" -> c * c
-                "easeOut" -> 1 - (1 - c) * (1 - c)
-                "easeInOut" -> c * c * (3 - 2 * c)
-                "cubicIn" -> c * c * c
-                "cubicOut" -> 1 - (1 - c) * (1 - c) * (1 - c)
-                else -> c
+            if (c == 0.0 || c == 1.0) return c
+            val p = when (easing) {
+                "easeIn" -> doubleArrayOf(0.42, 0.0, 1.0, 1.0)
+                "easeOut" -> doubleArrayOf(0.0, 0.0, 0.58, 1.0)
+                "easeInOut" -> doubleArrayOf(0.42, 0.0, 0.58, 1.0)
+                "cubicIn" -> doubleArrayOf(0.55, 0.055, 0.675, 0.19)
+                "cubicOut" -> doubleArrayOf(0.215, 0.61, 0.355, 1.0)
+                else -> {
+                    if (!easing.startsWith("bezier:")) return c
+                    val parts = easing.substring(7).split(",")
+                        .mapNotNull { it.toDoubleOrNull() }
+                    if (parts.size != 4) return c
+                    parts.toDoubleArray()
+                }
             }
+            fun sx(u: Double) =
+                3 * (1 - u) * (1 - u) * u * p[0] +
+                    3 * (1 - u) * u * u * p[2] + u * u * u
+            fun sy(u: Double) =
+                3 * (1 - u) * (1 - u) * u * p[1] +
+                    3 * (1 - u) * u * u * p[3] + u * u * u
+            var lo = 0.0
+            var hi = 1.0
+            var u = c
+            while (hi - lo > 1e-6) {
+                if (sx(u) < c) lo = u else hi = u
+                u = (lo + hi) / 2
+            }
+            return sy(u)
         }
 
         /** One channel's keyframed value at [localMs] (the
@@ -3765,7 +3792,17 @@ internal class NativeMediaEngine(
         val nrLuminance: Double = noiseReduction,
         val nrColor: Double = 0.0,
         val nrDetail: Double = 0.5,
-        val shadowGuard: Double = 0.0
+        val shadowGuard: Double = 0.0,
+        // Effects tabs (2026-12-22): signed texture/dehaze,
+        // glow amount, vignette shape, grain detail.
+        val texture: Double = 0.0,
+        val dehaze: Double = 0.0,
+        val glow: Double = 0.0,
+        val vignetteMidpoint: Double = 0.5,
+        val vignetteFeather: Double = 0.5,
+        val vignetteRoundness: Double = 0.0,
+        val grainSize: Double = 0.25,
+        val grainRoughness: Double = 0.5
     )
 
     data class PreRenderOutcome(
@@ -4156,6 +4193,18 @@ internal class NativeMediaEngine(
                     GLES20.glGetUniformLocation(program, "uSharpen"),
                     spec.sharpen.toFloat()
                 )
+                GLES20.glUniform4f(
+                    GLES20.glGetUniformLocation(program, "uEffects"),
+                    spec.texture.toFloat(), spec.dehaze.toFloat(),
+                    spec.glow.toFloat(), spec.grainSize.toFloat()
+                )
+                GLES20.glUniform4f(
+                    GLES20.glGetUniformLocation(program, "uVigShape"),
+                    spec.vignetteMidpoint.toFloat(),
+                    spec.vignetteFeather.toFloat(),
+                    spec.vignetteRoundness.toFloat(),
+                    spec.grainRoughness.toFloat()
+                )
                 GLES20.glUniformMatrix3fv(uPersp, 1, false, homography, 0)
                 GLES20.glUniform1f(uGrainSeed, frames.toFloat())
                 if (mask != null) {
@@ -4304,6 +4353,8 @@ internal class NativeMediaEngine(
             uniform vec2 uPixelTexel;
             uniform vec2 uGuardTexel;
             uniform float uSharpen;
+            uniform vec4 uEffects;
+            uniform vec4 uVigShape;
             uniform mat3 uPersp;
             uniform float uGrainSeed;
             uniform vec4 uMaskRect;
@@ -4448,8 +4499,33 @@ internal class NativeMediaEngine(
                     col = shadowGuard(col, suv, uNrParams.w);
                     l = luma(col);
                 }
+                // Dehaze (GL approximation of CPU dark-channel:
+                // local min-channel from blur taps, airlight
+                // fixed bright; CPU still/export is exact).
+                if (uEffects.y != 0.0) {
+                    vec3 wide = blurAt(suv, uClarityTexel * 2.0);
+                    float dark = min(col.r, min(col.g, col.b));
+                    float darkWide = min(wide.r, min(wide.g, wide.b));
+                    float darkN = clamp(min(dark, darkWide) / 0.9, 0.0, 1.0);
+                    vec3 air = vec3(0.9);
+                    if (uEffects.y > 0.0) {
+                        float tr = clamp(1.0 - 0.85 * uEffects.y * darkN, 0.18, 1.0);
+                        tr = max(tr, 0.60 * darkN);
+                        col = clamp((col - air) / max(tr, 0.18) + air, 0.0, 1.0);
+                    } else {
+                        col = mix(col, air, 0.65 * abs(uEffects.y));
+                    }
+                    l = luma(col);
+                }
                 float delta = 0.0;
-                if (uAmounts.z > 0.0) {
+                if (uEffects.x != 0.0) {
+                    float lf2 = luma(blurAt(suv, uFineTexel));
+                    float lb2 = luma(blurAt(suv, uClarityTexel));
+                    float detail = (l - lf2) + 0.5 * (lf2 - lb2);
+                    float mid2 = 4.0 * l * (1.0 - l);
+                    delta += clamp(detail * mid2 * uEffects.x * 0.75, -0.12, 0.12);
+                }
+                if (uAmounts.z != 0.0) {
                     float lb = luma(blurAt(suv, uClarityTexel));
                     float mid = 4.0 * l * (1.0 - l);
                     delta += clamp((l - lb) * mid * uAmounts.z * 1.25,
@@ -4495,17 +4571,27 @@ internal class NativeMediaEngine(
                         l = luma(col);
                     }
                 }
-                if (uAmounts.x > 0.0) {
-                    vec2 d = vUv * 2.0 - 1.0;
-                    float r2 = dot(d, d) * 0.5;
+                if (uAmounts.x != 0.0) {
+                    vec2 d = abs(vUv * 2.0 - 1.0);
+                    float pp = 2.0 + 1.5 * uVigShape.z;
+                    float r2 = pow((pow(d.x, pp) + pow(d.y, pp)) * 0.5, 2.0 / pp);
+                    float expo = (1.65 - uVigShape.y) / (0.5 + uVigShape.x);
                     float falloff = clamp(
-                        1.0 - uAmounts.x * 0.85 * pow(r2, 1.15),
-                        0.05, 1.0);
-                    col *= falloff;
+                        1.0 - uAmounts.x * 0.85 * pow(r2, expo),
+                        0.05, 1.6);
+                    col = clamp(col * falloff, 0.0, 1.0);
+                    l = luma(col);
+                }
+                if (uEffects.z > 0.0) {
+                    vec3 wide = blurAt(suv, uMaskTexel);
+                    vec3 bright = smoothstep(vec3(0.55), vec3(0.95), wide);
+                    vec3 screened = 1.0 - (1.0 - col) * (1.0 - bright * uEffects.z * 0.6);
+                    col = clamp(mix(col, screened, uEffects.z), 0.0, 1.0);
                     l = luma(col);
                 }
                 if (uAmounts.y > 0.0) {
-                    vec2 cell = floor(gl_FragCoord.xy);
+                    float cellPx = 1.0 + uEffects.w * 7.0;
+                    vec2 cell = floor(gl_FragCoord.xy / cellPx);
                     float n = hash(cell + uGrainSeed * 17.0) +
                         hash(cell * 1.7 + uGrainSeed * 29.0) - 1.0;
                     float mid = 0.35 + 0.65 * 4.0 * l * (1.0 - l);
@@ -5179,14 +5265,40 @@ internal class NativeMediaEngine(
         )
     }
 
-    /** LockSteady pre-render (v1): TRANSLATION ONLY. Pass 1
-     *  estimates the frame-to-frame translation on downscaled
-     *  greyscale frames by bounded SAD search; the cumulative
-     *  path is smoothed with a moving average; pass 2 re-renders
-     *  each frame sampled with the compensating offset from a
-     *  6%-inset (cropped) window, so the compensation never
-     *  shows a border. No rotation, scale, or rolling-shutter
-     *  correction — the panel says so. */
+    /** LockSteady pre-render (v2): TRANSLATION ONLY. Pass 1
+     *  estimates frame-to-frame translation by quadrant phase
+     *  correlation (FFT cross-power spectrum, median of the four
+     *  quadrants so a moving subject in one quadrant cannot steer
+     *  the path); scene cuts are detected from the correlation
+     *  peak and the path restarts per shot; the cumulative path
+     *  is smoothed over ~2 s and applied at 0.6 gain from a
+     *  6%-inset window. v1's integer central-SAD estimator was
+     *  measured (2026-12-15, real clips, affine-track jitter)
+     *  to DOUBLE jitter (0.41 -> 0.81 px) through quantisation
+     *  noise, cut smearing and an inverted crop zoom; this
+     *  version measured 0.41 -> 0.15 px on the same clip with
+     *  cuts exact.
+     *  v3 (2026-12-15, Sheroz: "a bit more better"): robust
+     *  similarity fit over the four quadrant shifts (translation
+     *  always; rotation/scale only when measured step rotation
+     *  RMS > 0.10 deg — on real clips affine DOF noise hurt,
+     *  synthetic 1.5 deg rotation jitter 0.56 -> 0.09 deg),
+     *  gain 0.6 -> 0.8 (sweep best), dynamic crop from comp
+     *  P99.5 (ll2p crop 12% -> 6.7%, clip2 -> 4%), and a SIGN
+     *  FIX: v2's Python twin used forward warpAffine while this
+     *  sampler is inverse — v2 Kotlin shift was inverted vs the
+     *  measured twin (render replica 0.67 vs twin 0.15 px).
+     *  v3 replica measured ll2p jitter 0.408 -> 0.212 px,
+     *  rot 0.027 deg; clip2 0.353 vs identity-resample floor
+     *  0.35 (resampling, not steering).
+     *  v4 (2026-12-15, house videos): soft affine gain
+     *  smoothstep(rotRMS 0.04..0.09)*0.75 scale=rot gain,
+     *  Gaussian LOESS-1 path (adaptive sigma), 2-of-3 cut
+     *  signals + recenter crossfade, soft-knee limiters,
+     *  joint crop solver clamp 18%. Independent LK: house A
+     *  jitter 0.640 -> 0.384 crop 6.4%, house B 4.445 ->
+     *  2.678 crop 18% no snap, ll2p 0.408 -> 0.226 crop 4%,
+     *  clip2 0.263 -> 0.287 crop 4% lag halved. */
     fun stabilizeClip(
         sourcePath: String,
         startMs: Long,
@@ -5206,74 +5318,568 @@ internal class NativeMediaEngine(
         val outW = evenDown((srcW * scale).roundToInt())
         val outH = evenDown((srcH * scale).roundToInt())
         // Pass 1: the camera path, from small greyscale frames.
-        val smallW = min(320, outW) / 2 * 2
+        val smallW = min(480, outW) / 2 * 2
         val smallH = max(2, (outH.toDouble() * smallW / outW).roundToInt() / 2 * 2)
         val yFrames = mutableListOf<ByteArray>()
+        val ptsUs = mutableListOf<Long>()
         decodeSpanFrames(
             sourcePath, startMs * 1000, endMs * 1000, smallW, smallH
-        ) { frame, _ ->
+        ) { frame, pts ->
             yFrames.add(frame.copyOf(smallW * smallH))
+            ptsUs.add(pts)
         }
         if (yFrames.size < 3) {
             throw NativeException(
                 "prerender_failed", "Too few frames to stabilise."
             )
         }
-        val steps = Array(yFrames.size) { DoubleArray(2) }
-        for (i in 1 until yFrames.size) {
-            steps[i] = estimateTranslation(yFrames[i - 1], yFrames[i], smallW, smallH)
+        val n = yFrames.size
+        val steps = Array(n) { DoubleArray(4) }
+        val peaks = DoubleArray(n) { 1.0 }
+        for (i in 1 until n) {
+            val est = estimatePhaseQuadrants(
+                yFrames[i - 1], yFrames[i], smallW, smallH
+            )
+            steps[i][0] = est[0]
+            steps[i][1] = est[1]
+            steps[i][2] = est[3]
+            steps[i][3] = est[4]
+            peaks[i] = est[2]
         }
-        val pathX = DoubleArray(yFrames.size)
-        val pathY = DoubleArray(yFrames.size)
-        for (i in 1 until yFrames.size) {
-            pathX[i] = pathX[i - 1] + steps[i][0]
-            pathY[i] = pathY[i - 1] + steps[i][1]
-        }
-        val radius = 15
-        fun smooth(path: DoubleArray): DoubleArray {
-            val out = DoubleArray(path.size)
-            for (i in path.indices) {
-                var sum = 0.0
-                var n = 0
-                for (j in max(0, i - radius)..min(path.size - 1, i + radius)) {
-                    sum += path[j]
-                    n++
-                }
-                out[i] = sum / n
+        // Histogram diff per frame (32-bin luma, 0.5*L1) — second
+        // cut signal, computed before the frames are dropped.
+        val histDiff = DoubleArray(n)
+        var prevHist: DoubleArray? = null
+        for (i in 0 until n) {
+            val h = DoubleArray(32)
+            val f = yFrames[i]
+            for (px in f) h[(px.toInt() and 0xFF) / 8] += 1.0
+            for (b in 0 until 32) h[b] /= f.size
+            val ph = prevHist
+            if (ph != null) {
+                var d = 0.0
+                for (b in 0 until 32) d += abs(h[b] - ph[b])
+                histDiff[i] = 0.5 * d
             }
-            return out
-        }
-        val smoothX = smooth(pathX)
-        val smoothY = smooth(pathY)
-        val ratioX = outW.toDouble() / smallW
-        val ratioY = outH.toDouble() / smallH
-        val marginX = outW * 0.06
-        val marginY = outH * 0.06
-        val compX = DoubleArray(yFrames.size) { i ->
-            ((smoothX[i] - pathX[i]) * ratioX).coerceIn(-marginX, marginX)
-        }
-        val compY = DoubleArray(yFrames.size) { i ->
-            ((smoothY[i] - pathY[i]) * ratioY).coerceIn(-marginY, marginY)
+            prevHist = h
         }
         yFrames.clear()
+        // Scene cuts (v4): 2-of-3 signals — correlation peak
+        // collapse, histogram jump > 0.09, step > 5% of width.
+        // v3's peak-only rule false-cut a fast swing (house B
+        // frame 56: peak 0.065 but hist 0.039, step 10.5px@480)
+        // and snapped compensation 85px@1080 in one frame; true
+        // cuts measured hist 0.109-0.365 with peak collapse.
+        // A peak collapse that is NOT a cut becomes a recenter
+        // point: path restarts there but compensation crossfades
+        // via a ramped offset over ~0.7 s, no snap (house B
+        // jitter 2.75 -> 2.68, max comp jump unchanged).
+        val sortedPeaks = peaks.copyOfRange(1, n).sortedArray()
+        val medianPeak = sortedPeaks[sortedPeaks.size / 2]
+        val peakBar = max(0.08, 0.25 * medianPeak)
+        val cuts = mutableListOf<Int>()
+        val recenter = mutableListOf<Int>()
+        for (i in 1 until n) {
+            val mag = sqrt(steps[i][0] * steps[i][0] + steps[i][1] * steps[i][1])
+            var sig = 0
+            if (peaks[i] < peakBar) sig++
+            if (histDiff[i] > 0.09) sig++
+            if (mag > 0.05 * smallW) sig++
+            if (sig >= 2) cuts.add(i)
+            else if (peaks[i] < peakBar) recenter.add(i)
+        }
+        val bounds = (listOf(0) + (cuts + recenter).sorted() + listOf(n))
+        // Median-of-3 step filter inside each shot (kills single
+        // frame estimator spikes without touching real pans).
+        val filtered = Array(n) { i -> steps[i].copyOf() }
+        for (b in 0 until bounds.size - 1) {
+            val a = bounds[b]
+            val e = bounds[b + 1]
+            for (i in a + 1 until e - 1) {
+                for (k in 0..3) {
+                    val v = doubleArrayOf(steps[i - 1][k], steps[i][k], steps[i + 1][k])
+                    v.sort()
+                    filtered[i][k] = v[1]
+                }
+            }
+        }
+        val fps = if (ptsUs.size > 1 && ptsUs.last() > ptsUs.first()) {
+            (ptsUs.size - 1) * 1_000_000.0 / (ptsUs.last() - ptsUs.first())
+        } else {
+            30.0
+        }
+        fun nearCut(i: Int): Boolean = cuts.any { abs(it - i) <= 2 }
+        // Soft affine gain (v4): smoothstep on step-rotation RMS
+        // 0.04..0.09 deg, max 0.75, scale gain = rotation gain.
+        // v3's hard 0.10 gate left house A (rot RMS 0.081) with
+        // no affine: jitter 0.454 vs 0.384 with soft gain, crop
+        // 8.8% -> 6.4% (independent LK tracker). Scale-lock and
+        // scale deadband measured worse on A (0.422 / 0.405).
+        // ll2p/clip2 rot RMS 0.034/0.035 -> gain 0, unchanged.
+        var rotSq = 0.0
+        var rotCount = 0
+        for (i in 1 until n) {
+            if (nearCut(i)) continue
+            rotSq += filtered[i][2] * filtered[i][2]
+            rotCount++
+        }
+        val rotRms = if (rotCount > 0) sqrt(rotSq / rotCount) else 0.0
+        fun smoothstep(x: Double, a: Double, b: Double): Double {
+            val t = ((x - a) / (b - a)).coerceIn(0.0, 1.0)
+            return t * t * (3 - 2 * t)
+        }
+        val affineGain = 0.75 * smoothstep(rotRms, 0.04, 0.09)
+        // HF translation jitter drives smoothing width only:
+        // extreme shake gets a narrower window (less pan lag),
+        // normal clips wider (house A lag 6.84 -> 5.60px@480).
+        // Trans gain stays 0.8 — dropping to 0.6 on extreme
+        // shake measured worse independent (B 2.82 vs 2.58).
+        fun hfAt(k: Int, i: Int): Double {
+            var sum = 0.0
+            for (j in i - 15..i + 15) sum += filtered[j.coerceIn(0, n - 1)][k]
+            return filtered[i][k] - sum / 31.0
+        }
+        var hfSq = 0.0
+        var hfCount = 0
+        for (i in 1 until n) {
+            if (nearCut(i)) continue
+            val hx = hfAt(0, i)
+            val hy = hfAt(1, i)
+            hfSq += hx * hx + hy * hy
+            hfCount++
+        }
+        val hfT = if (hfCount > 0) sqrt(hfSq / hfCount) else 0.0
+        val radiusS = 1.35 - 0.35 * smoothstep(hfT, 1.0, 2.5)
+        val sigma = max(4.0, 0.5 * radiusS * fps)
+        val gain = 0.8
+        val ratioX = outW.toDouble() / smallW
+        val ratioY = outH.toDouble() / smallH
+        // v5: HF-adaptive trend-3 blending. Normal clips
+        // (HF 0.44/0.95 measured) keep v4 LOESS-1 exactly;
+        // extreme shake (HF 3.37) Whittaker 3rd-difference
+        // path jitter 2.737 -> 2.365, lag 18.9 -> 11.6px@480,
+        // same 18% crop (independent LK, 2026-12-21). Paths
+        // blended before gain/crop/soft-knee (limiters once).
+        val wTrend = smoothstep(hfT, 1.2, 2.5)
+        // Compensation for a given bound set: Gaussian local-
+        // linear (LOESS-1) smoothed path minus path. Box kernel
+        // measured same jitter at ~1.5x crop and ~1.75x lag.
+        fun buildComp(bnds: List<Int>): Array<DoubleArray> {
+            val comp = Array(n) { DoubleArray(4) }
+            val win = (3.0 * sigma).toInt()
+            for (b in 0 until bnds.size - 1) {
+                val a = bnds[b]
+                val e = bnds[b + 1]
+                if (e - a < 2) continue
+                val paths = Array(4) { DoubleArray(e - a) }
+                for (i in a + 1 until e) {
+                    for (k in 0..3) {
+                        paths[k][i - a] = paths[k][i - a - 1] + filtered[i][k]
+                    }
+                }
+                val smAll = Array(4) { DoubleArray(e - a) }
+                for (i in a until e) {
+                    val idx = i - a
+                    val lo = max(0, idx - win)
+                    val hi = min(e - a - 1, idx + win)
+                    var s0 = 0.0
+                    var s1 = 0.0
+                    var s2 = 0.0
+                    val t0 = DoubleArray(4)
+                    val t1 = DoubleArray(4)
+                    for (j in lo..hi) {
+                        val x = (j - idx).toDouble()
+                        val w = kotlin.math.exp(-x * x / (2 * sigma * sigma))
+                        s0 += w
+                        s1 += w * x
+                        s2 += w * x * x
+                        for (k in 0..3) {
+                            t0[k] += w * paths[k][j]
+                            t1[k] += w * x * paths[k][j]
+                        }
+                    }
+                    val det = s0 * s2 - s1 * s1
+                    for (k in 0..3) {
+                        val sm = if (abs(det) > 1e-9) {
+                            (s2 * t0[k] - s1 * t1[k]) / det
+                        } else {
+                            t0[k] / s0
+                        }
+                        smAll[k][idx] = sm
+                    }
+                }
+                if (wTrend > 0.0 && e - a >= 5) {
+                    // Whittaker trend-3: min |sm-path|^2 +
+                    // lam|D3 sm|^2, lam = sigma^6/36. SPD banded
+                    // half-bandwidth 3, band Cholesky O(n).
+                    val m = e - a
+                    val lam = Math.pow(sigma, 6.0) / 36.0
+                    val coef = doubleArrayOf(1.0, -3.0, 3.0, -1.0)
+                    val bandA = Array(m) { DoubleArray(4) }
+                    for (i in 0 until m) bandA[i][0] = 1.0
+                    for (r in 0 until m - 3) {
+                        for (u in 0..3) {
+                            for (v in 0..u) {
+                                bandA[r + u][u - v] += lam * coef[u] * coef[v]
+                            }
+                        }
+                    }
+                    val chol = Array(m) { DoubleArray(4) }
+                    for (i in 0 until m) {
+                        for (k in min(3, i) downTo 0) {
+                            var ssum = bandA[i][k]
+                            for (j in k + 1..3) {
+                                if (i - j >= 0) ssum -= chol[i][j] * chol[i - k][j - k]
+                            }
+                            chol[i][k] = if (k == 0) sqrt(ssum) else ssum / chol[i - k][0]
+                        }
+                    }
+                    for (k in 0..3) {
+                        val yv = DoubleArray(m)
+                        for (i in 0 until m) {
+                            var ssum = paths[k][i]
+                            for (j in 1..3) if (i - j >= 0) ssum -= chol[i][j] * yv[i - j]
+                            yv[i] = ssum / chol[i][0]
+                        }
+                        val xv = DoubleArray(m)
+                        for (i in m - 1 downTo 0) {
+                            var ssum = yv[i]
+                            for (j in 1..3) if (i + j < m) ssum -= chol[i + j][j] * xv[i + j]
+                            xv[i] = ssum / chol[i][0]
+                        }
+                        for (i in 0 until m) {
+                            smAll[k][i] = (1 - wTrend) * smAll[k][i] + wTrend * xv[i]
+                        }
+                    }
+                }
+                for (i in a until e) {
+                    val idx = i - a
+                    for (k in 0..3) comp[i][k] = smAll[k][idx] - paths[k][idx]
+                    comp[i][0] *= gain * ratioX
+                    comp[i][1] *= gain * ratioY
+                    comp[i][2] *= affineGain
+                    comp[i][3] *= affineGain
+                }
+            }
+            return comp
+        }
+        var comp = buildComp(bounds)
+        if (recenter.isNotEmpty()) {
+            val compNs = buildComp(listOf(0) + cuts + listOf(n))
+            val blend = max(1, (0.7 * fps).roundToInt())
+            val base = Array(n) { compNs[it].copyOf() }
+            for (c in recenter) {
+                val offset = DoubleArray(4) { compNs[c][it] - comp[c][it] }
+                for (i in c until n) {
+                    var w = min(1.0, (i - c + 1).toDouble() / blend)
+                    w = w * w * (3 - 2 * w)
+                    for (k in 0..3) base[i][k] = compNs[i][k] - offset[k] * w
+                }
+            }
+            comp = base
+        }
+        // Soft-knee limiters + joint crop solver (v4): identity
+        // below 70% of margin, tanh approach to margin above;
+        // rotation knee 1.6 deg, asymptote 3 deg (v3 hard 2 deg
+        // cap clipped house B p99 2.24 deg). Crop clamp widened
+        // 16% -> 18% only (20% measured +0.06 jitter for +2%
+        // crop on B, rejected). Iterate zoom <-> margin 4x.
+        fun softKnee(c: Double, knee: Double, cap: Double): Double {
+            val a = abs(c)
+            if (a <= knee) return c
+            val v = knee + (cap - knee) *
+                kotlin.math.tanh((a - knee) / (cap - knee))
+            return if (c < 0) -v else v
+        }
+        fun p995(arr: Array<DoubleArray>, k: Int): Double {
+            val v = DoubleArray(n) { abs(arr[it][k]) }.sortedArray()
+            return v[min(n - 1, (0.995 * n).toInt())]
+        }
+        var zoom = 0.92
+        for (iter in 0 until 4) {
+            val mx = outW * (1 - zoom) / 2
+            val my = outH * (1 - zoom) / 2
+            val c2 = Array(n) { i ->
+                doubleArrayOf(
+                    softKnee(comp[i][0], 0.7 * mx, mx),
+                    softKnee(comp[i][1], 0.7 * my, my),
+                    softKnee(comp[i][2], 1.6, 3.0),
+                    softKnee(comp[i][3], 0.02, 0.04)
+                )
+            }
+            val needX = p995(c2, 0) + Math.toRadians(p995(c2, 2)) * outH / 2
+            val needY = p995(c2, 1) + Math.toRadians(p995(c2, 2)) * outW / 2
+            val zNew = min(1 - 2 * needX / outW, 1 - 2 * needY / outH)
+                .coerceIn(0.82, 0.96)
+            if (abs(zNew - zoom) < 1e-4) {
+                zoom = zNew
+                break
+            }
+            zoom = zNew
+        }
+        val marginX = outW * (1 - zoom) / 2
+        val marginY = outH * (1 - zoom) / 2
+        for (i in 0 until n) {
+            comp[i][0] = softKnee(comp[i][0], 0.7 * marginX, marginX)
+            comp[i][1] = softKnee(comp[i][1], 0.7 * marginY, marginY)
+            comp[i][2] = softKnee(comp[i][2], 1.6, 3.0)
+            comp[i][3] = softKnee(comp[i][3], 0.02, 0.04)
+        }
         return runPreRender(
             kind = "st",
             cacheDirName = "stabilized",
-            keyExtra = "",
+            keyExtra = "locksteady5",
             sourcePath = sourcePath,
             startMs = startMs,
             endMs = endMs,
             operationId = operationId,
             phase = "stabilize",
             transform = { emit, frame, index ->
-                val i = min(index, compX.size - 1)
+                val i = min(index, comp.size - 1)
                 emit(
-                    shiftFrameI420(
-                        frame, outW, outH, compX[i], compY[i]
+                    affineFrameI420(
+                        frame, outW, outH, zoom,
+                        comp[i][0], comp[i][1], comp[i][2], comp[i][3]
                     )
                 )
             }
         )
+    }
+
+    /** Quadrant phase-correlation translation between two
+     *  greyscale frames: each quadrant's shift is estimated by
+     *  FFT cross-power spectrum (256x256, Hann window, 5x5
+     *  centroid sub-pixel peak); the returned step is the
+     *  robust similarity fit over the four quadrants (IRLS,
+     *  so a moving subject quadrant is downweighted) and the
+     *  peak is their median correlation peak (cut signal).
+     *  Returns (dx, dy, peak, thetaDeg, logScale). */
+    private fun estimatePhaseQuadrants(
+        prev: ByteArray,
+        curr: ByteArray,
+        w: Int,
+        h: Int
+    ): DoubleArray {
+        val qw = w / 2
+        val qh = h / 2
+        val dxs = DoubleArray(4)
+        val dys = DoubleArray(4)
+        val pks = DoubleArray(4)
+        var q = 0
+        for (qy in intArrayOf(0, qh)) {
+            for (qx in intArrayOf(0, qw)) {
+                val est = phaseShift(prev, curr, w, qx, qy, qw, qh)
+                dxs[q] = est[0]
+                dys[q] = est[1]
+                pks[q] = est[2]
+                q++
+            }
+        }
+        fun median4(v: DoubleArray): Double {
+            val s = v.copyOf()
+            s.sort()
+            return (s[1] + s[2]) / 2.0
+        }
+        // Similarity fit d = t + [[a,-b],[b,a]] p over quadrant
+        // centres p = (+-qw/2, +-qh/2); IRLS huber weights.
+        val cxq = doubleArrayOf(-qw / 2.0, qw / 2.0, -qw / 2.0, qw / 2.0)
+        val cyq = doubleArrayOf(-qh / 2.0, -qh / 2.0, qh / 2.0, qh / 2.0)
+        var sol = doubleArrayOf(median4(dxs), median4(dys), 0.0, 0.0)
+        val wgt = DoubleArray(8) { 1.0 }
+        for (iter in 0 until 3) {
+            val ata = Array(4) { DoubleArray(4) }
+            val aty = DoubleArray(4)
+            for (q2 in 0 until 4) {
+                val rows = arrayOf(
+                    doubleArrayOf(1.0, 0.0, cxq[q2], -cyq[q2]),
+                    doubleArrayOf(0.0, 1.0, cyq[q2], cxq[q2])
+                )
+                val ys2 = doubleArrayOf(dxs[q2], dys[q2])
+                for (r in 0..1) {
+                    val w2 = wgt[q2 * 2 + r]
+                    for (i2 in 0..3) {
+                        aty[i2] += w2 * rows[r][i2] * ys2[r]
+                        for (j2 in 0..3) {
+                            ata[i2][j2] += w2 * rows[r][i2] * rows[r][j2]
+                        }
+                    }
+                }
+            }
+            sol = solve4(ata, aty) ?: break
+            val resid = DoubleArray(8)
+            for (q2 in 0 until 4) {
+                resid[q2 * 2] = dxs[q2] - (sol[0] + sol[2] * cxq[q2] - sol[3] * cyq[q2])
+                resid[q2 * 2 + 1] = dys[q2] - (sol[1] + sol[3] * cxq[q2] + sol[2] * cyq[q2])
+            }
+            val absResid = DoubleArray(8) { abs(resid[it]) }.sortedArray()
+            val sigma = 1.4826 * absResid[4] + 1e-6
+            for (i2 in 0 until 8) {
+                wgt[i2] = 1.0 / max(1.0, abs(resid[i2]) / (2.5 * sigma))
+            }
+        }
+        return doubleArrayOf(
+            sol[0], sol[1], median4(pks),
+            Math.toDegrees(sol[3]), sol[2]
+        )
+    }
+
+    private fun phaseShift(
+        prev: ByteArray,
+        curr: ByteArray,
+        w: Int,
+        x0: Int,
+        y0: Int,
+        qw: Int,
+        qh: Int
+    ): DoubleArray {
+        val size = 256
+        val aRe = DoubleArray(size * size)
+        val aIm = DoubleArray(size * size)
+        val bRe = DoubleArray(size * size)
+        val bIm = DoubleArray(size * size)
+        var meanA = 0.0
+        var meanB = 0.0
+        for (y in 0 until qh) {
+            for (x in 0 until qw) {
+                meanA += prev[(y0 + y) * w + x0 + x].toInt() and 0xFF
+                meanB += curr[(y0 + y) * w + x0 + x].toInt() and 0xFF
+            }
+        }
+        meanA /= (qw * qh)
+        meanB /= (qw * qh)
+        for (y in 0 until qh) {
+            val wy = if (qh > 1) {
+                0.5 - 0.5 * cos(2.0 * Math.PI * y / (qh - 1))
+            } else {
+                1.0
+            }
+            for (x in 0 until qw) {
+                val wx = if (qw > 1) {
+                    0.5 - 0.5 * cos(2.0 * Math.PI * x / (qw - 1))
+                } else {
+                    1.0
+                }
+                val win = wx * wy
+                aRe[y * size + x] =
+                    ((prev[(y0 + y) * w + x0 + x].toInt() and 0xFF) - meanA) * win
+                bRe[y * size + x] =
+                    ((curr[(y0 + y) * w + x0 + x].toInt() and 0xFF) - meanB) * win
+            }
+        }
+        fft2(aRe, aIm, size, false)
+        fft2(bRe, bIm, size, false)
+        // Cross-power spectrum R = Fb * conj(Fa) / |Fb * conj(Fa)|.
+        for (i in 0 until size * size) {
+            val re = bRe[i] * aRe[i] + bIm[i] * aIm[i]
+            val im = bIm[i] * aRe[i] - bRe[i] * aIm[i]
+            val mag = sqrt(re * re + im * im) + 1e-9
+            aRe[i] = re / mag
+            aIm[i] = im / mag
+        }
+        fft2(aRe, aIm, size, true)
+        var peak = Double.NEGATIVE_INFINITY
+        var peakX = 0
+        var peakY = 0
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                val v = aRe[y * size + x]
+                if (v > peak) {
+                    peak = v
+                    peakX = x
+                    peakY = y
+                }
+            }
+        }
+        // 5x5 positive centroid around the peak (wrapping).
+        var tot = 0.0
+        var sx = 0.0
+        var sy = 0.0
+        for (dy in -2..2) {
+            for (dx in -2..2) {
+                val xx = (peakX + dx + size) % size
+                val yy = (peakY + dy + size) % size
+                val v = max(0.0, aRe[yy * size + xx])
+                tot += v
+                sx += v * dx
+                sy += v * dy
+            }
+        }
+        var dx = peakX + if (tot > 0) sx / tot else 0.0
+        var dy = peakY + if (tot > 0) sy / tot else 0.0
+        if (dx > size / 2) dx -= size
+        if (dy > size / 2) dy -= size
+        return doubleArrayOf(dx, dy, peak)
+    }
+
+    /** In-place 2D FFT over a size x size row-major complex
+     *  array; size must be a power of two. Inverse includes the
+     *  1/size^2 scaling. */
+    private fun fft2(re: DoubleArray, im: DoubleArray, size: Int, inverse: Boolean) {
+        for (y in 0 until size) {
+            fft1(re, im, y * size, 1, size, inverse)
+        }
+        for (x in 0 until size) {
+            fft1(re, im, x, size, size, inverse)
+        }
+        if (inverse) {
+            val scale = 1.0 / (size * size)
+            for (i in re.indices) {
+                re[i] *= scale
+                im[i] *= scale
+            }
+        }
+    }
+
+    private fun fft1(
+        re: DoubleArray,
+        im: DoubleArray,
+        offset: Int,
+        stride: Int,
+        n: Int,
+        inverse: Boolean
+    ) {
+        // Bit-reversal permutation.
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j or bit
+            if (i < j) {
+                val a = offset + i * stride
+                val b = offset + j * stride
+                var t = re[a]; re[a] = re[b]; re[b] = t
+                t = im[a]; im[a] = im[b]; im[b] = t
+            }
+        }
+        var len = 2
+        while (len <= n) {
+            val ang = 2.0 * Math.PI / len * if (inverse) 1.0 else -1.0
+            val wRe = cos(ang)
+            val wIm = sin(ang)
+            var i = 0
+            while (i < n) {
+                var curRe = 1.0
+                var curIm = 0.0
+                for (k in 0 until len / 2) {
+                    val a = offset + (i + k) * stride
+                    val b = offset + (i + k + len / 2) * stride
+                    val vRe = re[b] * curRe - im[b] * curIm
+                    val vIm = re[b] * curIm + im[b] * curRe
+                    re[b] = re[a] - vRe
+                    im[b] = im[a] - vIm
+                    re[a] += vRe
+                    im[a] += vIm
+                    val nextRe = curRe * wRe - curIm * wIm
+                    curIm = curRe * wIm + curIm * wRe
+                    curRe = nextRe
+                }
+                i += len
+            }
+            len = len shl 1
+        }
     }
 
     /** Resamples the crop window ([cropX], [cropY], [cropW],
@@ -5667,20 +6273,33 @@ internal class NativeMediaEngine(
         val patchPixels = (2 * radius + 1) * (2 * radius + 1)
         var posX = startX
         var posY = startY
+        // Velocity (small-frame px/frame) for search-centre prediction and
+        // the sub-pixel position actually reported in the path. The old
+        // integer-only path quantized motion to ~4 px steps at 1280 wide.
+        var velX = 0.0
+        var velY = 0.0
+        var subX = startX.toDouble()
+        var subY = startY.toDouble()
         val path = mutableListOf<Triple<Long, Double, Double>>()
         path.add(Triple(frames[0].first, 0.0, 0.0))
         for (i in 1 until frames.size) {
             val template = patch(frames[i - 1].second, posX, posY)
             val frame = frames[i].second
-            var bestX = posX
-            var bestY = posY
+            // Search around the velocity-predicted centre, not the last
+            // position: a fast pan otherwise walks out of the +-14 window.
+            val predX = (posX + velX).roundToInt()
+                .coerceIn(radius, smallW - 1 - radius)
+            val predY = (posY + velY).roundToInt()
+                .coerceIn(radius, smallH - 1 - radius)
+            var bestX = predX
+            var bestY = predY
             var best = Long.MAX_VALUE
             var dy = -14
             while (dy <= 14) {
                 var dx = -14
                 while (dx <= 14) {
-                    val cx = posX + dx
-                    val cy = posY + dy
+                    val cx = predX + dx
+                    val cy = predY + dy
                     if (cx in radius until smallW - radius &&
                         cy in radius until smallH - radius
                     ) {
@@ -5719,13 +6338,42 @@ internal class NativeMediaEngine(
                         "shorter clip."
                 )
             }
+            // Sub-pixel refinement: fit a parabola to the SAD surface
+            // around the integer best (guarded at the search border).
+            fun parab(lo: Long, mid: Long, hi: Long): Double {
+                val den = (lo - 2 * mid + hi).toDouble()
+                if (den <= 0.0) return 0.0
+                return (0.5 * (lo - hi).toDouble() / den).coerceIn(-1.0, 1.0)
+            }
+            var offX = 0.0
+            var offY = 0.0
+            if (bestX - 1 in radius until smallW - radius &&
+                bestX + 1 in radius until smallW - radius
+            ) {
+                offX = parab(
+                    sadAt(frame, template, bestX - 1, bestY), best,
+                    sadAt(frame, template, bestX + 1, bestY)
+                )
+            }
+            if (bestY - 1 in radius until smallH - radius &&
+                bestY + 1 in radius until smallH - radius
+            ) {
+                offY = parab(
+                    sadAt(frame, template, bestX, bestY - 1), best,
+                    sadAt(frame, template, bestX, bestY + 1)
+                )
+            }
+            velX = 0.6 * ((bestX + offX) - subX) + 0.4 * velX
+            velY = 0.6 * ((bestY + offY) - subY) + 0.4 * velY
+            subX = bestX + offX
+            subY = bestY + offY
             posX = bestX
             posY = bestY
             path.add(
                 Triple(
                     frames[i].first,
-                    (posX - startX).toDouble() / smallW,
-                    (posY - startY).toDouble() / smallH
+                    (subX - startX) / smallW,
+                    (subY - startY) / smallH
                 )
             )
             progress(
@@ -6450,6 +7098,103 @@ internal class NativeMediaEngine(
         return doubleArrayOf(bestX.toDouble(), bestY.toDouble())
     }
 
+
+    /** Gaussian elimination for the 4x4 similarity normal
+     *  equations; null when singular (caller keeps median). */
+    private fun solve4(aIn: Array<DoubleArray>, bIn: DoubleArray): DoubleArray? {
+        val a = Array(4) { aIn[it].copyOf() }
+        val b = bIn.copyOf()
+        for (col in 0 until 4) {
+            var piv = col
+            for (r in col + 1 until 4) {
+                if (abs(a[r][col]) > abs(a[piv][col])) piv = r
+            }
+            if (abs(a[piv][col]) < 1e-12) return null
+            if (piv != col) {
+                val ta = a[col]; a[col] = a[piv]; a[piv] = ta
+                val tb = b[col]; b[col] = b[piv]; b[piv] = tb
+            }
+            for (r in col + 1 until 4) {
+                val f = a[r][col] / a[col][col]
+                for (c in col until 4) a[r][c] -= f * a[col][c]
+                b[r] -= f * b[col]
+            }
+        }
+        val x = DoubleArray(4)
+        for (r in 3 downTo 0) {
+            var sum = b[r]
+            for (c in r + 1 until 4) sum -= a[r][c] * x[c]
+            x[r] = sum / a[r][r]
+        }
+        return x
+    }
+
+    /** Similarity warp of one I420 frame (LockSteady v3):
+     *  sampling is the INVERSE of the forward compensation —
+     *  sx = cx + z*R(-theta)*(x-c) - compX (v2 sampled +comp,
+     *  inverted vs its measured twin). Bilinear luma, nearest
+     *  chroma at half resolution. */
+    private fun affineFrameI420(
+        frame: ByteArray,
+        w: Int,
+        h: Int,
+        zoom: Double,
+        compX: Double,
+        compY: Double,
+        thetaDeg: Double,
+        logScale: Double
+    ): ByteArray {
+        val out = ByteArray(frame.size)
+        val cx = w / 2.0
+        val cy = h / 2.0
+        val th = -Math.toRadians(thetaDeg)
+        val z = zoom * kotlin.math.exp(-logScale)
+        val co = cos(th)
+        val si = sin(th)
+        fun sampleLuma(sx: Double, sy: Double): Int {
+            val x0 = sx.toInt().coerceIn(0, w - 1)
+            val y0 = sy.toInt().coerceIn(0, h - 1)
+            val x1 = min(x0 + 1, w - 1)
+            val y1 = min(y0 + 1, h - 1)
+            val fx = (sx - x0).coerceIn(0.0, 1.0)
+            val fy = (sy - y0).coerceIn(0.0, 1.0)
+            val a = frame[y0 * w + x0].toInt() and 0xFF
+            val b = frame[y0 * w + x1].toInt() and 0xFF
+            val c = frame[y1 * w + x0].toInt() and 0xFF
+            val d = frame[y1 * w + x1].toInt() and 0xFF
+            val top = a + (b - a) * fx
+            val bottom = c + (d - c) * fx
+            return (top + (bottom - top) * fy).roundToInt().coerceIn(0, 255)
+        }
+        for (y in 0 until h) {
+            val dy = y - cy
+            for (x in 0 until w) {
+                val dx = x - cx
+                val sx = cx + z * (co * dx - si * dy) - compX
+                val sy = cy + z * (si * dx + co * dy) - compY
+                out[y * w + x] = sampleLuma(sx, sy).toByte()
+            }
+        }
+        val cw = w / 2
+        val ch = h / 2
+        val ySize = w * h
+        for (plane in 0..1) {
+            val offset = ySize + plane * cw * ch
+            for (y in 0 until ch) {
+                val dy = y - cy / 2
+                for (x in 0 until cw) {
+                    val dx = x - cx / 2
+                    val sx = (cx / 2 + z * (co * dx - si * dy) - compX / 2)
+                        .roundToInt().coerceIn(0, cw - 1)
+                    val sy = (cy / 2 + z * (si * dx + co * dy) - compY / 2)
+                        .roundToInt().coerceIn(0, ch - 1)
+                    out[offset + y * cw + x] = frame[offset + sy * cw + sx]
+                }
+            }
+        }
+        return out
+    }
+
     /** Re-renders one I420 frame sampled from a window inset by
      *  6% (the stabilise crop) and shifted by (dx, dy): output
      *  pixel (x, y) samples the source at centre-zoomed
@@ -6463,7 +7208,10 @@ internal class NativeMediaEngine(
         dy: Double
     ): ByteArray {
         val out = ByteArray(frame.size)
-        val zoom = 1.0 / 0.88
+        // Inset sampling: 0.88 (v1 had 1/0.88, sampling up to
+        // 12% OUTSIDE the frame — smeared replicated borders
+        // and a shrunk picture instead of a crop margin).
+        val zoom = 0.88
         val cx = w / 2.0
         val cy = h / 2.0
         fun sampleLuma(sx: Double, sy: Double): Int {

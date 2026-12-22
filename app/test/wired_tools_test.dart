@@ -1,0 +1,36 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vydra/wired_tools.dart';
+
+void main() {
+  test('all 22 local + live/copy/eraser/enhancer registered', () {
+    expect(kWiredTools.length, 26);
+    final ids = kWiredTools.map((t) => t.id).toSet();
+    expect(ids.length, 26);
+    for (final id in [
+      'blend_key','cylinder_text','dark_circles','face_fix','hair_masking',
+      'halftone','highlight','light_strip','lip_color','mask_edge',
+      'portrait_retouch','poster','studio_preset','vanishing_text','wb_fix',
+      'white_edge','design_space','fill','flare','clean_cut','multicam',
+      'nested','live_filters','copy_edit','eraser','enhancer',
+    ]) {
+      expect(ids, contains(id), reason: id);
+    }
+  });
+  test('grade recipes non-neutral and scale', () {
+    for (final t in kWiredTools.where((t) => t.recipe != null)) {
+      expect(scaleGrade(t.recipe!, 70).isNeutral, isFalse, reason: t.id);
+      expect(scaleGrade(t.recipe!, 0).isNeutral, isTrue, reason: t.id);
+    }
+  });
+  test('every tool in exactly one Lightroom group', () {
+    for (final t in kWiredTools) {
+      expect(kWiredGroups, contains(kWiredGroupOf[t.id]), reason: t.id);
+    }
+  });
+  test('live colour filters map to grades, spatial defer', () {
+    expect(liveFilterGrade('Black & White')!.saturation, -100);
+    expect(liveFilterGrade('BG Blur'), isNull);
+    expect(liveFilterGrade('Sunglasses'), isNull);
+  });
+}
+// group coverage checked in registry test above via kWiredGroupOf

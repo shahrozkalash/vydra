@@ -3362,6 +3362,14 @@ GradeSettings spatialMergeOf(List<GradeLayer> layers) {
     vignette: pick((GradeSettings g) => g.vignette),
     grain: pick((GradeSettings g) => g.grain),
     clarity: pick((GradeSettings g) => g.clarity),
+    texture: pick((GradeSettings g) => g.texture),
+    dehaze: pick((GradeSettings g) => g.dehaze),
+    glow: pick((GradeSettings g) => g.glow),
+    vignetteMidpoint: pickDetail(layers,(GradeSettings g)=>g.vignette!=0,(GradeSettings g)=>g.vignetteMidpoint,50),
+    vignetteFeather: pickDetail(layers,(GradeSettings g)=>g.vignette!=0,(GradeSettings g)=>g.vignetteFeather,50),
+    vignetteRoundness: pickDetail(layers,(GradeSettings g)=>g.vignette!=0,(GradeSettings g)=>g.vignetteRoundness,0),
+    grainSize: pickDetail(layers,(GradeSettings g)=>g.grain!=0,(GradeSettings g)=>g.grainSize,25),
+    grainRoughness: pickDetail(layers,(GradeSettings g)=>g.grain!=0,(GradeSettings g)=>g.grainRoughness,50),
     polish: pick((GradeSettings g) => g.polish),
     noiseReduction: pick((GradeSettings g) => g.effNrLuminance),
     nrLuminance: pick((GradeSettings g) => g.effNrLuminance),
@@ -3376,6 +3384,11 @@ GradeSettings spatialMergeOf(List<GradeLayer> layers) {
 /// The merged NR detail for a stack: the LAST enabled layer
 /// whose NR is active (split or legacy) contributes its
 /// effective detail; the toolbox default 50 when none is.
+int pickDetail(List<GradeLayer> layers, bool Function(GradeSettings) active, int Function(GradeSettings) read, int fallback) {
+  int v = fallback;
+  for (final GradeLayer l in layers) { if (l.enabled && active(l.settings)) v = read(l.settings); }
+  return v;
+}
 int pickNrDetail(List<GradeLayer> layers) {
   int v = 50;
   for (final GradeLayer l in layers) {
@@ -3576,6 +3589,14 @@ class GradeSettings {
     this.vignette = 0,
     this.grain = 0,
     this.clarity = 0,
+    this.texture = 0,
+    this.dehaze = 0,
+    this.glow = 0,
+    this.vignetteMidpoint = 50,
+    this.vignetteFeather = 50,
+    this.vignetteRoundness = 0,
+    this.grainSize = 25,
+    this.grainRoughness = 50,
     this.polish = 0,
     this.noiseReduction = 0,
     this.nrLuminance = 0,
@@ -3632,9 +3653,17 @@ class GradeSettings {
       vibrance: read('vibrance'),
       temperature: read('temperature'),
       tint: read('tint'),
-      vignette: readAmount('vignette'),
+      vignette: read('vignette'),
       grain: readAmount('grain'),
-      clarity: readAmount('clarity'),
+      clarity: read('clarity'),
+      texture: read('texture'),
+      dehaze: read('dehaze'),
+      glow: readAmount('glow'),
+      vignetteMidpoint: ((json['vignetteMidpoint'] as num?)?.toInt() ?? 50).clamp(0,100),
+      vignetteFeather: ((json['vignetteFeather'] as num?)?.toInt() ?? 50).clamp(0,100),
+      vignetteRoundness: read('vignetteRoundness'),
+      grainSize: ((json['grainSize'] as num?)?.toInt() ?? 25).clamp(0,100),
+      grainRoughness: ((json['grainRoughness'] as num?)?.toInt() ?? 50).clamp(0,100),
       polish: readAmount('polish'),
       noiseReduction: readAmount('noiseReduction'),
       nrLuminance: readAmount('nrLuminance'),
@@ -3670,10 +3699,23 @@ class GradeSettings {
   final int temperature;
   final int tint;
 
-  // Effects group (spatial, 0..100, GL/CPU grade pass only).
+  // Effects group (spatial, GL/CPU grade pass only). Texture/
+  // Clarity/Dehaze and Vignette amount are signed -100..100
+  // like the reference panel (negative clarity softens,
+  // negative dehaze adds haze, negative vignette lightens
+  // corners); grain/glow are amounts 0..100. Detail fields
+  // shape vignette/grain and are neutral on their own.
   final int vignette;
   final int grain;
   final int clarity;
+  final int texture;
+  final int dehaze;
+  final int glow;
+  final int vignetteMidpoint;
+  final int vignetteFeather;
+  final int vignetteRoundness;
+  final int grainSize;
+  final int grainRoughness;
 
   /// Frequency-separation polish 0..100 (Sheroz 2026-12-11:
   /// upgrade everything). Spatial stage — tone evening +
@@ -3847,6 +3889,9 @@ class GradeSettings {
       vignette == 0 &&
       grain == 0 &&
       clarity == 0 &&
+      texture == 0 &&
+      dehaze == 0 &&
+      glow == 0 &&
       polish == 0 &&
       noiseReduction == 0 &&
       nrLuminance == 0 &&
@@ -3883,9 +3928,12 @@ class GradeSettings {
   /// clarity / noise reduction / sharpen) — these need the
   /// native grade pass, never the LUT.
   bool get hasSpatial =>
-      vignette > 0 ||
+      vignette != 0 ||
       grain > 0 ||
-      clarity > 0 ||
+      clarity != 0 ||
+      texture != 0 ||
+      dehaze != 0 ||
+      glow > 0 ||
       polish > 0 ||
       effNrLuminance > 0 ||
       effNrColor > 0 ||
@@ -3900,7 +3948,8 @@ class GradeSettings {
     final StringBuffer b = StringBuffer()
       ..write('$exposure,$contrast,$highlights,$shadows,'
           '$whites,$blacks,$brilliance,$fade,$saturation,$vibrance,'
-          '$temperature,$tint|$vignette,$grain,$clarity,$polish,'
+          '$temperature,$tint|$vignette,$grain,$clarity,$texture,$dehaze,$glow,'
+          '$vignetteMidpoint,$vignetteFeather,$vignetteRoundness,$grainSize,$grainRoughness,$polish,'
           '$effNrLuminance,$effNrColor,$effNrDetail,$sharpen|'
           '$perspectiveH,$perspectiveV|');
     for (int i = 0; i < 8; i++) {
@@ -3945,6 +3994,14 @@ class GradeSettings {
       'vignette': vignette / 100.0,
       'grain': grain / 100.0,
       'clarity': clarity / 100.0,
+      'texture': texture / 100.0,
+      'dehaze': dehaze / 100.0,
+      'glow': glow / 100.0,
+      'vignetteMidpoint': vignetteMidpoint / 100.0,
+      'vignetteFeather': vignetteFeather / 100.0,
+      'vignetteRoundness': vignetteRoundness / 100.0,
+      'grainSize': grainSize / 100.0,
+      'grainRoughness': grainRoughness / 100.0,
       'polish': polish / 100.0,
       'noiseReduction': effNrLuminance / 100.0,
       'nrLuminance': effNrLuminance / 100.0,
@@ -3974,6 +4031,14 @@ class GradeSettings {
     int? vignette,
     int? grain,
     int? clarity,
+    int? texture,
+    int? dehaze,
+    int? glow,
+    int? vignetteMidpoint,
+    int? vignetteFeather,
+    int? vignetteRoundness,
+    int? grainSize,
+    int? grainRoughness,
     int? polish,
     int? noiseReduction,
     int? nrLuminance,
@@ -4004,6 +4069,14 @@ class GradeSettings {
       vignette: vignette ?? this.vignette,
       grain: grain ?? this.grain,
       clarity: clarity ?? this.clarity,
+      texture: texture ?? this.texture,
+      dehaze: dehaze ?? this.dehaze,
+      glow: glow ?? this.glow,
+      vignetteMidpoint: vignetteMidpoint ?? this.vignetteMidpoint,
+      vignetteFeather: vignetteFeather ?? this.vignetteFeather,
+      vignetteRoundness: vignetteRoundness ?? this.vignetteRoundness,
+      grainSize: grainSize ?? this.grainSize,
+      grainRoughness: grainRoughness ?? this.grainRoughness,
       polish: polish ?? this.polish,
       noiseReduction: noiseReduction ?? this.noiseReduction,
       nrLuminance: nrLuminance ?? this.nrLuminance,
@@ -4038,6 +4111,14 @@ class GradeSettings {
       if (vignette != 0) 'vignette': vignette,
       if (grain != 0) 'grain': grain,
       if (clarity != 0) 'clarity': clarity,
+      if (texture != 0) 'texture': texture,
+      if (dehaze != 0) 'dehaze': dehaze,
+      if (glow != 0) 'glow': glow,
+      if (vignetteMidpoint != 50) 'vignetteMidpoint': vignetteMidpoint,
+      if (vignetteFeather != 50) 'vignetteFeather': vignetteFeather,
+      if (vignetteRoundness != 0) 'vignetteRoundness': vignetteRoundness,
+      if (grainSize != 25) 'grainSize': grainSize,
+      if (grainRoughness != 50) 'grainRoughness': grainRoughness,
       if (polish != 0) 'polish': polish,
       if (noiseReduction != 0) 'noiseReduction': noiseReduction,
       if (nrLuminance != 0) 'nrLuminance': nrLuminance,
