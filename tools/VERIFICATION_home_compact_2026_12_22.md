@@ -66,3 +66,25 @@ icon crops, smaller (chip 52->44, logo 48->42, gear 54->46, nav
 30->24), Trial pill/gear no overlap, one Recent card fits. Still a
 mock, not a device render; compile owed CI + Sheroz eye. Not pushed
 by this fix (push round running separately).
+
+Deep verify 2026-12-22 (Sheroz: "No verify again, deep"): v2 proof
+mock measured WRONG vs original 662x877 screenshot -- card title
+white h14->19px w48->66, headline w455->491, Recent h21->26, nav
+label h9->13, gear centre x595->608, black right strip. Mock text
+grew while code shrinks it. Code also had real faults: headline
+24->20 (-17%, uneven) and ListTile dense+visualDensity-2 could
+collapse cards ~25% cramping text. Fixed code: uniform ~8-10%
+compact (logo29, wordmark18.5, headline22, button15/pad11,
+chip36 in original 40 slot, title14, subtitle11, chevron19,
+Recent16.5, gear31 in original 34 slot, nav icon19/label10),
+card minHeight50 via ConstrainedBox, contentPadding vertical6,
+all x slots/centres unchanged. Proof v3
+(tools/home_compact_proof_deep_2026_12_22.py) built only from
+exact original crops scaled by code ratios at measured original
+x (content30..610, chip centre76, title117, chevron564, gear
+centre595, nav centres76/173/271/369/467/565). Measured AFTER
+white bands shrink: headline h28->26 w455->417 x32 same, title
+h14->13 w48->44 x117 same, Recent h21->20, nav icon h17->16
+label h9->8, gear right596->595. One Recent card fits. Still a
+mock, not device render; compile owed CI + Sheroz eye. Push
+round was running separately -- ensure this fix is included.

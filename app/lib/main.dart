@@ -901,12 +901,12 @@ class PrimaryFilledButton extends StatelessWidget {
         borderRadius: VydraRadii.cardRadius,
       ),
       textStyle: TextStyle(
-        fontSize: compact ? 14.5 : 16,
+        fontSize: compact ? 15 : 16,
         fontWeight: FontWeight.w600,
       ),
       padding: EdgeInsets.symmetric(
         horizontal: compact ? 18 : 24,
-        vertical: compact ? 10 : 14,
+        vertical: compact ? 11 : 14,
       ),
     );
     final Widget button = icon == null
@@ -1712,20 +1712,20 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         const SizedBox(
           width: 32,
           height: 32,
-          child: Center(child: VydraIconArt(size: 28)),
+          child: Center(child: VydraIconArt(size: 29)),
         ),
         const SizedBox(width: 8),
         const Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              VydraWordmark(fontSize: 18),
+              VydraWordmark(fontSize: 18.5),
               Text(
                 'STUDIO',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 8,
+                  fontSize: 8.5,
                   letterSpacing: 2.6,
                   color: VydraColors.textSecondary,
                 ),
@@ -1759,8 +1759,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         const Text(
           'Create something worth watching',
           style: TextStyle(
-            fontSize: 20,
-            height: 1.1,
+            fontSize: 22,
+            height: 1.12,
             fontWeight: FontWeight.w800,
             color: VydraColors.textPrimary,
           ),
@@ -1771,7 +1771,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           child: PrimaryFilledButton.icon(
             compact: true,
             onPressed: () => _createProject('video'),
-            icon: const Icon(Icons.add, size: 16),
+            icon: const Icon(Icons.add, size: 17),
             label: const Text('New Project'),
           ),
         ),
@@ -1783,24 +1783,28 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         margin: const EdgeInsets.only(bottom: 7),
         decoration:
             vydraCardDecoration(radius: 12, reverse: tealFirst),
-        child: ListTile(
-          dense: true,
-          visualDensity: const VisualDensity(vertical: -2),
+        child: ConstrainedBox(
+          // Deep verify 2026-12-22: dense + visualDensity -2
+          // could collapse the card ~25% and cramp title/
+          // subtitle against the edges. Fixed compact height
+          // instead: same design, ~10% shorter, text centred.
+          constraints: const BoxConstraints(minHeight: 50),
+          child: ListTile(
           // Alignment: keep the ORIGINAL leading slot (40),
           // content padding (16) and title gap, with the
-          // smaller 34 chip centered in that slot -- icon
+          // smaller 36 chip centered in that slot -- icon
           // center, title x and chevron x stay exactly where
           // they were; only vertical density compacts.
           minLeadingWidth: 40,
           contentPadding:
-              const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           leading: SizedBox(
             width: 40,
-            height: 34,
+            height: 36,
             child: Center(
               child: Container(
-            width: 34,
-            height: 34,
+            width: 36,
+            height: 36,
             decoration: BoxDecoration(
               gradient: tealFirst
                   ? VydraColors.selectionGradientReverse
@@ -1840,10 +1844,11 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           ),
           trailing: const Icon(
             Icons.chevron_right,
-            size: 20,
+            size: 19,
             color: VydraColors.textTertiary,
           ),
           onTap: () => _selectShellTab(tab),
+          ),
         ),
       );
     }
@@ -1877,7 +1882,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         const Text(
           'Recent Projects',
           style: TextStyle(
-            fontSize: 16,
+            fontSize: 16.5,
             fontWeight: FontWeight.w700,
             color: VydraColors.textPrimary,
           ),
@@ -2155,8 +2160,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         height: 34,
         child: Center(
           child: Container(
-        width: 30,
-        height: 30,
+        width: 31,
+        height: 31,
         decoration: BoxDecoration(
           gradient: VydraColors.panelFlat,
           color: VydraColors.panelOverlay,
