@@ -1706,7 +1706,14 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     // each; hero text flexes beside the 64px emblem.
     final Widget topBar = Row(
       children: <Widget>[
-        const VydraIconArt(size: 28),
+        // Alignment (Sheroz 2026-12-22): smaller icon centered
+        // in its ORIGINAL 32 slot, so wordmark/trial/gear do
+        // not move from their places.
+        const SizedBox(
+          width: 32,
+          height: 32,
+          child: Center(child: VydraIconArt(size: 28)),
+        ),
         const SizedBox(width: 8),
         const Expanded(
           child: Column(
@@ -1779,11 +1786,19 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         child: ListTile(
           dense: true,
           visualDensity: const VisualDensity(vertical: -2),
-          minLeadingWidth: 34,
-          horizontalTitleGap: 10,
+          // Alignment: keep the ORIGINAL leading slot (40),
+          // content padding (16) and title gap, with the
+          // smaller 34 chip centered in that slot -- icon
+          // center, title x and chevron x stay exactly where
+          // they were; only vertical density compacts.
+          minLeadingWidth: 40,
           contentPadding:
-              const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-          leading: Container(
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+          leading: SizedBox(
+            width: 40,
+            height: 34,
+            child: Center(
+              child: Container(
             width: 34,
             height: 34,
             decoration: BoxDecoration(
@@ -1804,6 +1819,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
               color: tealFirst
                   ? VydraColors.accent2
                   : VydraColors.accent,
+            ),
+              ),
             ),
           ),
           title: Text(
@@ -1845,10 +1862,16 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     );
     final Widget projectsHead = Row(
       children: <Widget>[
-        const Icon(
-          Icons.folder_outlined,
-          size: 17,
-          color: VydraColors.inkWhite,
+        const SizedBox(
+          width: 19,
+          height: 19,
+          child: Center(
+            child: Icon(
+              Icons.folder_outlined,
+              size: 17,
+              color: VydraColors.inkWhite,
+            ),
+          ),
         ),
         const SizedBox(width: 8),
         const Text(
@@ -1917,8 +1940,10 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
     }
     return ListView(
       // Compact Home (Sheroz 2026-12-22): same design, tighter
-      // padding/gaps so Recent Projects is visible sooner.
-      padding: const EdgeInsets.fromLTRB(10, 10, 10, 12),
+      // vertical gaps so Recent Projects is visible sooner.
+      // Horizontal padding stays the original 8: left/right
+      // edges do not move.
+      padding: const EdgeInsets.fromLTRB(8, 10, 8, 12),
       children: <Widget>[
         topBar,
         const SizedBox(height: 10),
@@ -2123,7 +2148,13 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
   Widget _panelCircleButton(IconData icon, VoidCallback onTap) {
     return GestureDetector(
       onTap: onTap,
-      child: Container(
+      // Smaller circle centered in the original 34 slot:
+      // gear center and the Trial pill beside it stay put.
+      child: SizedBox(
+        width: 34,
+        height: 34,
+        child: Center(
+          child: Container(
         width: 30,
         height: 30,
         decoration: BoxDecoration(
@@ -2133,6 +2164,8 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
           border: Border.all(color: VydraColors.border),
         ),
         child: Icon(icon, size: 16, color: VydraColors.textPrimary),
+          ),
+        ),
       ),
     );
   }

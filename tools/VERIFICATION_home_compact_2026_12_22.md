@@ -27,10 +27,42 @@ size deltas; ListTile exact height is device/font dependent.
 
 ## Proof
 `photo_proofs/home_compact_2026_12_22/proof_grid.png` — Sheroz's screenshot
-beside a mock rendered at the new proportions (mock, not a device render;
-icons are approximations). One full recent card fits above the nav in the
-mock where before only the heading showed.
+beside a mock rendered at the new proportions (mock, not a device render).
+One full recent card fits above the nav in the mock where before only the
+heading showed.
+
+Correction 2026-12-22 (Sheroz: "It effected the icons keep them same but
+small"): the first mock drew approximated icons (square/grid/blocks/single
+star), changing the design. App code never changed icons — cards stay
+movie_outlined / image_outlined / dashboard_customize_outlined /
+music_note_outlined / auto_awesome, nav stays home_outlined /
+movie_outlined / image_outlined / dashboard_customize_outlined /
+audiotrack / auto_awesome, only sizes shrank (chip 40→34, icon 19, nav
+21→19). Proof rebuilt by
+`tools/home_compact_proof_fix_2026_12_22.py`: exact icon crops from
+Sheroz's screenshot pasted smaller into the compact mock.
 
 ## Verification
 Brace/paren/bracket balance OK. No Dart/Flutter compiler on this VM —
 compile owed CI + Sheroz Oppo/browser eye. Not pushed.
+
+Alignment correction 2026-12-22 (Sheroz: "Now it looks like they are
+moved from their place, watch the design too"): the compact pass had
+shifted columns (page horizontal padding 8->10, tile contentPadding
+16->12 + minLeadingWidth 40->34 + titleGap 16->10, logo/gear/folder
+shrinking in place). Fixed in code so nothing moves horizontally:
+page horizontal padding back to original 8; studio tile keeps
+original leading slot 40 / contentPadding 16 / default title gap
+with the smaller 34 chip centered in that slot (icon center, title
+x, chevron x unchanged); logo 28 centered in original 32 slot;
+gear 30 centered in original 34 slot; Recent folder 17 centered in
+original 19 slot; nav icons already centered over labels in equal
+Expanded slots. Only vertical gaps/density and icon sizes compact.
+Proof rebuilt by tools/home_compact_proof_align_2026_12_22.py from
+measured original geometry (edges x30..610, chip centers x76,
+titles x115, chevrons x558, nav centers 75/173/271/369/467/565)
+with dashed alignment guides at identical x in both panels; exact
+icon crops, smaller (chip 52->44, logo 48->42, gear 54->46, nav
+30->24), Trial pill/gear no overlap, one Recent card fits. Still a
+mock, not a device render; compile owed CI + Sheroz eye. Not pushed
+by this fix (push round running separately).
