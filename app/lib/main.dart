@@ -11084,8 +11084,10 @@ class _EditorScreenState extends State<EditorScreen> {
               onTap: () => _openGradePanelAt('light')),
           _wiredTile('live_filters', Icons.emoji_emotions_outlined, 'Live Filters'),
           _wiredTile('copy_edit', Icons.copy_all_outlined, 'Copy Edit'),
+          _stripFamilyChip('Colour'),
           _wiredTile('wb_fix', Icons.wb_sunny_outlined, 'White Balance Fix'),
           _wiredTile('studio_preset', Icons.photo_camera_front_outlined, 'Studio Preset'),
+          _stripFamilyChip('Effects'),
           _wiredTile('halftone', Icons.grain, 'Halftone'),
           _wiredTile('flare', Icons.flare, 'Flare'),
           _wiredTile('enhancer', Icons.auto_awesome, 'Enhancer'),
@@ -34568,7 +34570,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 // offset 0, every time. Nothing outside the strip
                 // animates on a tab change (see the body builder).
                 child: SizedBox(
-                  height: 56,
+                  height: _photoMode ? 96 : 56,
                   child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 180),
                     switchInCurve: Curves.easeOut,
@@ -34598,18 +34600,18 @@ class _EditorScreenState extends State<EditorScreen> {
                     // packing left with dead space — a 1-tool
                     // tab no longer looks empty. 360dp: Canvas
                     // 5 tiles = 72dp each; Layers 7 = ~51dp.
+                    // Photo strip SCROLLS sideways at full
+                    // tile width (Sheroz 2026-12-22: 18 Adjust
+                    // tiles squeezed into one row truncated
+                    // every label). Family chips divide the
+                    // groups; full names, never ellipsis.
                     child: _photoMode
-                        ? Padding(
+                        ? ListView(
                             key: ValueKey<int>(_tab),
+                            scrollDirection: Axis.horizontal,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 7, vertical: 4),
-                            child: Row(
-                              children: <Widget>[
-                                for (final Widget tile
-                                    in _stripTiles())
-                                  Expanded(child: tile),
-                              ],
-                            ),
+                            children: _stripTiles(),
                           )
                         : ListView(
                             key: ValueKey<int>(_tab),
@@ -37923,6 +37925,22 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
+  /// Family divider chip in the photo strip: big readable
+  /// group name, tools scroll under their family.
+  Widget _stripFamilyChip(String label) => Container(
+        margin: const EdgeInsets.fromLTRB(6, 26, 2, 26),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          gradient: VydraColors.primaryGradient,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(label,
+            style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: Colors.white)),
+      );
+
   List<Widget> _photoStripTiles() {
     final PhotoLayer? selected = _selectedPhotoLayer;
     switch (_tab) {
@@ -37976,6 +37994,7 @@ class _EditorScreenState extends State<EditorScreen> {
         ];
       case 1:
         return <Widget>[
+          _stripFamilyChip('Adjust'),
           _DockTile(
             alwaysLabel: true,
             icon: Icons.tune,
@@ -38023,6 +38042,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   }
                 : null,
           ),
+          _stripFamilyChip('Face'),
           _DockTile(
             alwaysLabel: true,
             icon: Icons.auto_awesome,
@@ -38049,8 +38069,10 @@ class _EditorScreenState extends State<EditorScreen> {
           _wiredTile('hair_masking', Icons.content_cut, 'Hair Masking'),
           _wiredTile('lip_color', Icons.favorite_outline, 'Lip Color'),
           _wiredTile('portrait_retouch', Icons.portrait_outlined, 'Portrait Retouch'),
+          _stripFamilyChip('Colour'),
           _wiredTile('wb_fix', Icons.wb_sunny_outlined, 'White Balance Fix'),
           _wiredTile('studio_preset', Icons.photo_camera_front_outlined, 'Studio Preset'),
+          _stripFamilyChip('Effects'),
           _wiredTile('halftone', Icons.grain, 'Halftone'),
           _wiredTile('flare', Icons.flare, 'Flare'),
           _wiredTile('live_filters', Icons.emoji_emotions_outlined, 'Live Filters'),
@@ -49927,8 +49949,8 @@ class _DockTileState extends State<_DockTile> {
         duration: const Duration(milliseconds: 110),
         curve: Curves.easeOut,
         child: Container(
-          width: 52,
-          padding: const EdgeInsets.symmetric(vertical: 2),
+          width: widget.alwaysLabel ? 78 : 52,
+          padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -49970,15 +49992,15 @@ class _DockTileState extends State<_DockTile> {
               // only while the tile is selected or flashing
               // after a tap — icons only at rest.
               SizedBox(
-                height: 26,
+                height: widget.alwaysLabel ? 32 : 26,
                 child: (selected || _flashLabel || widget.alwaysLabel)
                     ? Text(
                         widget.label,
                         maxLines: 2,
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                          fontSize: 10,
-                          height: 1.1,
+                          fontSize: widget.alwaysLabel ? 11.5 : 10,
+                          height: 1.15,
                           fontWeight:
                               selected ? FontWeight.w600 : FontWeight.w500,
                           color: selected
