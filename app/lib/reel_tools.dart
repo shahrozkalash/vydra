@@ -166,3 +166,290 @@ Uint8List auraSunsetRgba(Uint8List rgba, int w, int h,
 const int kKaraokeGlowArgb = 0xFFC6F542; // chartreuse, reel
 const double kKaraokeAnchorX = 0.08;
 const double kKaraokeAnchorY = 0.42;
+
+/// Passport Head Straighten (reel exact): Select Subject cutout,
+/// forehead-pin Puppet Warp (rigid head rotation about the neck
+/// pivot, torso/chest anchors held = zero field below chest),
+/// Solid Color violet #5F44D6 below subject. Dart twin of
+/// tools/passport_straighten_tools.py. Subject matte here is a
+/// head/shoulders ellipse stand-in until Finder alpha is passed
+/// (panel states this); Python engine uses the real cutout.
+class PassportParams {
+  const PassportParams({
+    this.tiltDeg = 9.0, // correction drag, + straightens left lean
+    this.strength = 1.0,
+    this.pivotX = 0.5,
+    this.pivotY = 0.62, // neck pivot
+    this.jawY = 0.56, // v2: 100% rigid at/above jaw
+    this.collarY = 0.68, // v4: shoulder line, shoulders held
+    this.chinShadow = 0.16, // v2 subtle contact shadow
+    this.plateExpand = 0.012, // v2 violet plate under edge
+  });
+  final double tiltDeg, strength, pivotX, pivotY;
+  final double jawY, collarY, chinShadow, plateExpand;
+  static const PassportParams reel = PassportParams();
+}
+
+const int kPassportVioletArgb = 0xFF5F44D6; // reel exact
+
+double _subjectAlpha(double x, double y, int w, int h, double expand) {
+  final double ex = (x - 0.5 * w) / ((0.46 + expand) * w);
+  final double ey = (y - 0.54 * h) / ((0.56 + expand) * h);
+  final double r = math.sqrt(ex * ex + ey * ey);
+  // v2 hair soft (wide feather top) vs collar crisp (~1px)
+  final double feather = y < 0.56 * h ? 0.035 : 0.012;
+  double a = 1 - _smooth(1 - feather, 1.0, r);
+  // v3 neck corridor + v4 shoulder trapezoid: neck and both
+  // shoulders fully kept to the frame edge (were cut by the
+  // ellipse matte); generous, soft 2px edge
+  if (y >= 0.52 * h) {
+    final double t = _clamp01((y - 0.52 * h) / (0.30 * h));
+    final double half = (0.20 + 0.34 * t + expand) * w;
+    final double d = (x - 0.5 * w).abs();
+    a = math.max(a, 1 - _smooth(half - 2, half + 2, d));
+  }
+  return a;
+}
+
+Uint8List passportStraightenRgba(Uint8List rgba, int w, int h,
+    [PassportParams p = PassportParams.reel]) {
+  final Uint8List out = Uint8List(rgba.length);
+  const List<int> violet = <int>[0x5F, 0x44, 0xD6];
+  final double px = p.pivotX * w, py = p.pivotY * h;
+  // v2 decontamination bg estimate: corner average
+  final List<double> bg = <double>[0, 0, 0];
+  for (final int j in <int>[0, (w - 1) * 4, ((h - 1) * w) * 4,
+      ((h - 1) * w + w - 1) * 4]) {
+    for (int ch = 0; ch < 3; ch++) { bg[ch] += rgba[j + ch] / 4; }
+  }
+  for (int y = 0; y < h; y++) {
+    // v2 rigid head: weight 1 at/above jaw, 0 at/below collar
+    final double headW =
+        1 - _smooth(p.jawY * h, p.collarY * h, y.toDouble());
+    final double ang = -p.tiltDeg * p.strength * headW * math.pi / 180;
+    final double c = math.cos(ang), s = math.sin(ang);
+    for (int x = 0; x < w; x++) {
+      final int i = (y * w + x) * 4;
+      // inverse rigid rotation about neck pivot (no stretch)
+      final double dx = x - px, dy = y - py;
+      final double sx = px + c * dx - s * dy;
+      final double sy = py + s * dx + c * dy;
+      // v2 ONE premultiplied bilinear resample (fg+alpha)
+      final int x0 = sx.floor().clamp(0, w - 1).toInt();
+      final int y0 = sy.floor().clamp(0, h - 1).toInt();
+      final int x1 = math.min(x0 + 1, w - 1);
+      final int y1 = math.min(y0 + 1, h - 1);
+      final double fx = _clamp01(sx - x0), fy = _clamp01(sy - y0);
+      double aSum = 0;
+      final List<double> premult = <double>[0, 0, 0];
+      for (final List<dynamic> t in <List<dynamic>>[
+        <dynamic>[x0, y0, (1 - fx) * (1 - fy)],
+        <dynamic>[x1, y0, fx * (1 - fy)],
+        <dynamic>[x0, y1, (1 - fx) * fy],
+        <dynamic>[x1, y1, fx * fy],
+      ]) {
+        final int tx = t[0] as int, ty = t[1] as int;
+        final double tw = t[2] as double;
+        final double a = _subjectAlpha(tx.toDouble(), ty.toDouble(), w, h, 0);
+        final int j = (ty * w + tx) * 4;
+        aSum += a * tw;
+        for (int ch = 0; ch < 3; ch++) {
+          // decontaminate edge: unmix corner-bg spill
+          double fg = rgba[j + ch].toDouble();
+          if (a > 0.02 && a < 0.98) {
+            fg = ((fg - (1 - a) * bg[ch]) / math.max(a, 0.08))
+                .clamp(0.0, 255.0).toDouble();
+          }
+          premult[ch] += fg * a * tw;
+        }
+      }
+      // v2 violet plate expanded under edge: expanded footprint
+      // is solid violet before subject composites over it
+      final double plate =
+          _subjectAlpha(x.toDouble(), y.toDouble(), w, h, p.plateExpand);
+      // v2 chin contact shadow (subject below chin only)
+      final double chinY = p.jawY * h;
+      final double g = math.exp(-(math.pow((x - px) / (0.17 * w), 2) +
+          math.pow((y - chinY - 0.05 * h) / (0.07 * h), 2)));
+      final double shade = (p.tiltDeg * p.strength == 0 || y < chinY)
+          ? 0
+          : p.chinShadow * g * _clamp01(aSum);
+      for (int ch = 0; ch < 3; ch++) {
+        final double base = violet[ch] * plate + violet[ch] * (1 - plate);
+        out[i + ch] =
+            ((premult[ch] * (1 - shade) + base * (1 - aSum)))
+                .round().clamp(0, 255).toInt();
+      }
+      out[i + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/// Dual Lighting (reel exact): B&W portrait, Gradient Fill 1
+/// red #ff0000 Linear Angle 0 Scale 100 color-to-transparent
+/// from the left, Gradient Fill 2 blue #0903fc Angle 180 from
+/// the right, both Lighter Color 100%, grouped (pass-through,
+/// applied in order). Dart twin of dual_lighting_tools.py.
+class DualLightingParams {
+  const DualLightingParams({
+    this.opacity = 1.0, // both fills 100%
+    this.scale = 100.0, // Gradient Fill Scale %
+  });
+  final double opacity, scale;
+  static const DualLightingParams reel = DualLightingParams();
+}
+
+const int kDualRedArgb = 0xFFFF0000; // #ff0000 reel exact
+const int kDualBlueArgb = 0xFF0903FC; // #0903fc reel exact
+
+Uint8List dualLightingRgba(Uint8List rgba, int w, int h,
+    [DualLightingParams p = DualLightingParams.reel]) {
+  final Uint8List out = Uint8List.fromList(rgba);
+  const List<List<int>> fills = <List<int>>[
+    <int>[255, 0, 0], // Fill 1 red, angle 0, strong left
+    <int>[9, 3, 252], // Fill 2 blue, angle 180, strong right
+  ];
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      final int i = (y * w + x) * 4;
+      // B&W base (Rec.601 luma)
+      final double lum =
+          0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+      final List<double> v = <double>[lum, lum, lum];
+      final double t = w <= 1 ? 0 : x / (w - 1);
+      for (int f = 0; f < 2; f++) {
+        // color-to-transparent gradient alpha, scale 100 = full span
+        final double along = f == 0 ? t : 1 - t;
+        final double a =
+            _clamp01(1 - along * 100 / math.max(p.scale, 1e-6)) *
+                _clamp01(p.opacity);
+        if (a <= 0) continue;
+        // Lighter Color: whole colour with higher channel total
+        final int blendTotal = fills[f][0] + fills[f][1] + fills[f][2];
+        final double baseTotal = v[0] + v[1] + v[2];
+        if (blendTotal > baseTotal) {
+          for (int c = 0; c < 3; c++) {
+            v[c] = v[c] * (1 - a) + fills[f][c] * a;
+          }
+        }
+      }
+      for (int c = 0; c < 3; c++) {
+        out[i + c] = v[c].round().clamp(0, 255).toInt();
+      }
+      out[i + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/// Faded Photo Brighten (reel exact): duplicate layer, RGB
+/// Curves lifted steep above diagonal with endpoints fixed
+/// (0->0, 64->98, 128->170, 192->226, 255->255, monotone
+/// cubic), then Hue/Saturation Master H0 S+33 L0. Dart twin
+/// of tools/faded_photo_tools.py; Apply bakes a new layer,
+/// original untouched (the duplicate).
+class FadedParams {
+  const FadedParams({
+    this.hue = 0.0, // Master Hue, reel exact
+    this.saturation = 33.0, // Master Saturation, reel exact
+    this.lightness = 0.0, // Master Lightness, reel exact
+  });
+  final double hue, saturation, lightness;
+  static const FadedParams reel = FadedParams();
+}
+
+const List<List<double>> kFadedCurvePoints = <List<double>>[
+  <double>[0, 0], <double>[64, 98], <double>[128, 170],
+  <double>[192, 226], <double>[255, 255],
+];
+
+/// Monotone-cubic (PCHIP) Curves LUT, endpoints pinned.
+List<double> fadedCurveLut() {
+  final List<double> xs = <double>[for (final p in kFadedCurvePoints) p[0]];
+  final List<double> ys = <double>[for (final p in kFadedCurvePoints) p[1]];
+  final int n = xs.length;
+  final List<double> h = <double>[], d = <double>[], m =
+      List<double>.filled(n, 0);
+  for (int i = 0; i < n - 1; i++) {
+    h.add(xs[i + 1] - xs[i]);
+    d.add((ys[i + 1] - ys[i]) / h[i]);
+  }
+  m[0] = d[0];
+  m[n - 1] = d[n - 2];
+  for (int i = 1; i < n - 1; i++) {
+    if (d[i - 1] * d[i] <= 0) {
+      m[i] = 0;
+    } else {
+      final double w1 = 2 * h[i] + h[i - 1], w2 = h[i] + 2 * h[i - 1];
+      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+    }
+  }
+  return List<double>.generate(256, (int x) {
+    if (x == 0) return ys[0];
+    if (x == 255) return ys[n - 1];
+    int i = 0;
+    while (i < n - 2 && x > xs[i + 1]) { i++; }
+    final double t = (x - xs[i]) / h[i], t2 = t * t, t3 = t2 * t;
+    final double v = (2 * t3 - 3 * t2 + 1) * ys[i] +
+        (t3 - 2 * t2 + t) * h[i] * m[i] +
+        (-2 * t3 + 3 * t2) * ys[i + 1] +
+        (t3 - t2) * h[i] * m[i + 1];
+    return v.clamp(0.0, 255.0).toDouble();
+  });
+}
+
+Uint8List fadedPhotoBrightenRgba(Uint8List rgba, int w, int h,
+    [FadedParams p = FadedParams.reel]) {
+  final Uint8List out = Uint8List.fromList(rgba); // duplicate
+  final List<double> lut = fadedCurveLut();
+  for (int i = 0; i < w * h; i++) {
+    // 1) RGB Curves
+    final List<double> v = <double>[
+      lut[rgba[i * 4]] / 255, lut[rgba[i * 4 + 1]] / 255,
+      lut[rgba[i * 4 + 2]] / 255,
+    ];
+    // 2) Hue/Saturation Master (HSL)
+    final double mx = v.reduce(math.max), mn = v.reduce(math.min);
+    double lum = (mx + mn) / 2;
+    final double diff = mx - mn;
+    double sat = diff == 0
+        ? 0
+        : (lum < 0.5 ? diff / math.max(mx + mn, 1e-9)
+            : diff / math.max(2 - mx - mn, 1e-9));
+    double hue = 0;
+    if (diff > 1e-9) {
+      if (mx == v[0]) {
+        hue = (60 * ((v[1] - v[2]) / diff)) % 360;
+      } else if (mx == v[1]) {
+        hue = 60 * ((v[2] - v[0]) / diff) + 120;
+      } else {
+        hue = 60 * ((v[0] - v[1]) / diff) + 240;
+      }
+    }
+    hue = (hue + p.hue) % 360;
+    sat = _clamp01(sat * (1 + p.saturation / 100));
+    lum = _clamp01(lum + p.lightness / 100);
+    final double c = (1 - (2 * lum - 1).abs()) * sat;
+    final double hp = hue / 60;
+    final double xx = c * (1 - (hp % 2 - 1).abs());
+    final double mm = lum - c / 2;
+    final List<double> rgb = hp < 1
+        ? <double>[c, xx, 0]
+        : hp < 2
+            ? <double>[xx, c, 0]
+            : hp < 3
+                ? <double>[0, c, xx]
+                : hp < 4
+                    ? <double>[0, xx, c]
+                    : hp < 5
+                        ? <double>[xx, 0, c]
+                        : <double>[c, 0, xx];
+    for (int ch = 0; ch < 3; ch++) {
+      out[i * 4 + ch] =
+          (_clamp01(rgb[ch] + mm) * 255).round().clamp(0, 255).toInt();
+    }
+    out[i * 4 + 3] = rgba[i * 4 + 3];
+  }
+  return out;
+}

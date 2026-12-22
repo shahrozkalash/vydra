@@ -3854,6 +3854,9 @@ class _EditorScreenState extends State<EditorScreen> {
   String? _wiredGroup; // Lightroom-style group tab
   bool _reelImproved = true; // slit v2 vs reel-exact preset
   double _reelAmount = 55; // opacity/fill/glow %
+  double _passportTilt = 9; // Head Straighten correction degrees
+  double _dualOpacity = 100; // Dual Lighting fills, reel 100%
+  double _fadedSat = 33; // Faded Brighten Master Saturation, reel +33
   String _karaokePhrase = 'hello my love';
 
   /// The project's mask-blur region, mirrored from the project
@@ -11096,6 +11099,7 @@ class _EditorScreenState extends State<EditorScreen> {
           _wiredTile('light_strip', Icons.light_mode_outlined, 'Light Strip'),
           _wiredTile('slit_golden', Icons.wb_twilight_outlined, 'Slit Golden Light'),
           _wiredTile('aura_sunset', Icons.wb_sunny_outlined, 'Aura Sunset'),
+          _wiredTile('dual_lighting', Icons.contrast, 'Dual Lighting'),
           _wiredTile('fill', Icons.format_color_fill, 'Fill'),
           _wiredTile('mask_edge', Icons.crop_free, 'Mask Edge Refine'),
           _wiredTile('white_edge', Icons.border_clear, 'White Edge Remover'),
@@ -13763,6 +13767,7 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.auto_awesome, label: 'Enhancer', selected: _photoPanel == 'enhancer', onTap: _photoOpenEnhancer),
           (icon: Icons.face_retouching_natural, label: 'Skin Retouch', selected: _photoPanel == 'skinretouch', onTap: _photoOpenSkinRetouch),
           (icon: Icons.badge_outlined, label: 'Passport', selected: _photoPanel == 'passport', onTap: () => _togglePhotoPanel('passport')),
+          (icon: Icons.face_outlined, label: 'Head Straighten', selected: _wiredToolId == 'passport_straighten', onTap: () => _openWiredTool('passport_straighten')),
           (icon: Icons.visibility_outlined, label: 'Dark Circles', selected: _wiredToolId == 'dark_circles', onTap: () => _openWiredTool('dark_circles')),
           (icon: Icons.face_outlined, label: 'Face Fix', selected: _wiredToolId == 'face_fix', onTap: () => _openWiredTool('face_fix')),
           (icon: Icons.content_cut, label: 'Hair Masking', selected: _wiredToolId == 'hair_masking', onTap: () => _openWiredTool('hair_masking')),
@@ -13773,6 +13778,8 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.emoji_emotions_outlined, label: 'Live Filters', selected: _wiredToolId == 'live_filters', onTap: () => _openWiredTool('live_filters')),
           (icon: Icons.wb_twilight_outlined, label: 'Slit Golden Light', selected: _wiredToolId == 'slit_golden', onTap: () => _openWiredTool('slit_golden')),
           (icon: Icons.wb_sunny_outlined, label: 'Aura Sunset', selected: _wiredToolId == 'aura_sunset', onTap: () => _openWiredTool('aura_sunset')),
+          (icon: Icons.contrast, label: 'Dual Lighting', selected: _wiredToolId == 'dual_lighting', onTap: () => _openWiredTool('dual_lighting')),
+          (icon: Icons.wb_sunny_outlined, label: 'Faded Photo Brighten', selected: _wiredToolId == 'faded_brighten', onTap: () => _openWiredTool('faded_brighten')),
         ];
       case 2:
         return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
@@ -25516,8 +25523,17 @@ class _EditorScreenState extends State<EditorScreen> {
                   ? SlitParams(exposure: -3.4, opacity: amt * 0.7,
                       widthFrac: 0.20, improved: true)
                   : SlitParams(opacity: amt))
-          : auraSunsetRgba(rgba, img.width, img.height,
-              AuraParams(fill: amt));
+          : tool.id == 'passport_straighten'
+              ? passportStraightenRgba(rgba, img.width, img.height,
+                  PassportParams(tiltDeg: _passportTilt))
+              : tool.id == 'dual_lighting'
+                  ? dualLightingRgba(rgba, img.width, img.height,
+                      DualLightingParams(opacity: _dualOpacity / 100))
+                  : tool.id == 'faded_brighten'
+                      ? fadedPhotoBrightenRgba(rgba, img.width, img.height,
+                          FadedParams(saturation: _fadedSat))
+                  : auraSunsetRgba(rgba, img.width, img.height,
+                      AuraParams(fill: amt));
       final ui.ImmutableBuffer buf =
           await ui.ImmutableBuffer.fromUint8List(out);
       final ui.ImageDescriptor desc = ui.ImageDescriptor.raw(buf,
@@ -25665,16 +25681,50 @@ class _EditorScreenState extends State<EditorScreen> {
                   labelText: 'Lyric words', isDense: true),
               onChanged: (String v) => _karaokePhrase = v,
             ),
-          Row(children: <Widget>[
-            Text(tool.id == 'aura_sunset' ? 'Fill' : 'Glow',
-                style: const TextStyle(fontSize: 12)),
-            Expanded(child: Slider(
-              value: _reelAmount, min: 0, max: 100,
-              onChanged: (double v) => setState(() => _reelAmount = v),
-            )),
-            Text('${_reelAmount.round()}',
-                style: const TextStyle(fontSize: 12)),
-          ]),
+          if (tool.id == 'faded_brighten')
+            Row(children: <Widget>[
+              const Text('Saturation', style: TextStyle(fontSize: 12)),
+              Expanded(child: Slider(
+                value: _fadedSat, min: -100, max: 100,
+                onChanged: (double v) =>
+                    setState(() => _fadedSat = v),
+              )),
+              Text('${_fadedSat >= 0 ? '+' : ''}${_fadedSat.round()}',
+                  style: const TextStyle(fontSize: 12)),
+            ])
+          else if (tool.id == 'dual_lighting')
+            Row(children: <Widget>[
+              const Text('Opacity', style: TextStyle(fontSize: 12)),
+              Expanded(child: Slider(
+                value: _dualOpacity, min: 0, max: 100,
+                onChanged: (double v) =>
+                    setState(() => _dualOpacity = v),
+              )),
+              Text('${_dualOpacity.round()}',
+                  style: const TextStyle(fontSize: 12)),
+            ])
+          else if (tool.id == 'passport_straighten')
+            Row(children: <Widget>[
+              const Text('Tilt', style: TextStyle(fontSize: 12)),
+              Expanded(child: Slider(
+                value: _passportTilt, min: -20, max: 20,
+                onChanged: (double v) =>
+                    setState(() => _passportTilt = v),
+              )),
+              Text('${_passportTilt.round()}°',
+                  style: const TextStyle(fontSize: 12)),
+            ])
+          else
+            Row(children: <Widget>[
+              Text(tool.id == 'aura_sunset' ? 'Fill' : 'Glow',
+                  style: const TextStyle(fontSize: 12)),
+              Expanded(child: Slider(
+                value: _reelAmount, min: 0, max: 100,
+                onChanged: (double v) => setState(() => _reelAmount = v),
+              )),
+              Text('${_reelAmount.round()}',
+                  style: const TextStyle(fontSize: 12)),
+            ]),
         ],
         Row(children: <Widget>[
           const Text('Strength', style: TextStyle(fontSize: 12)),
