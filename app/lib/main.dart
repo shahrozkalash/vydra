@@ -27,6 +27,7 @@ import 'caption_math.dart';
 import 'quality_math.dart';
 import 'photo_layers.dart';
 import 'photo_develop.dart';
+import 'photo_premium_tools.dart';
 import 'passport_math.dart';
 import 'vanish_math.dart';
 import 'warp_math.dart';
@@ -37,6 +38,7 @@ import 'jobs.dart';
 import 'theme.dart';
 import 'web_media.dart';
 import 'wired_tools.dart';
+import 'reel_tools.dart';
 import 'live_filters.dart';
 
 /// PERF (2026-12-18): base64 model decode for [compute] —
@@ -3850,6 +3852,9 @@ class _EditorScreenState extends State<EditorScreen> {
   String? _wiredToolId; // wired-tools round 2026-12-22
   int _wiredStrength = 70;
   String? _wiredGroup; // Lightroom-style group tab
+  bool _reelImproved = true; // slit v2 vs reel-exact preset
+  double _reelAmount = 55; // opacity/fill/glow %
+  String _karaokePhrase = 'hello my love';
 
   /// The project's mask-blur region, mirrored from the project
   /// on load and persisted back on every change; null = none.
@@ -10964,6 +10969,7 @@ class _EditorScreenState extends State<EditorScreen> {
           _wiredTile('vanishing_text', Icons.architecture_outlined, 'Vanishing Point Text'),
           _wiredTile('highlight', Icons.highlight_outlined, 'Highlight + Magnifier'),
           _wiredTile('poster', Icons.post_add_outlined, 'Poster Maker'),
+          _wiredTile('karaoke_glow', Icons.lyrics_outlined, 'Karaoke Glow'),
           _wiredTile('design_space', Icons.design_services_outlined, 'Design Space'),
         ];
       case 'overlay':
@@ -10981,6 +10987,8 @@ class _EditorScreenState extends State<EditorScreen> {
           _wiredTile('eraser', Icons.auto_fix_off_outlined, 'Eraser'),
           _wiredTile('blend_key', Icons.gradient, 'Blend Key'),
           _wiredTile('light_strip', Icons.light_mode_outlined, 'Light Strip'),
+          _wiredTile('slit_golden', Icons.wb_twilight_outlined, 'Slit Golden Light'),
+          _wiredTile('aura_sunset', Icons.wb_sunny_outlined, 'Aura Sunset'),
           _wiredTile('fill', Icons.format_color_fill, 'Fill'),
           _wiredTile('mask_edge', Icons.crop_free, 'Mask Edge Refine'),
           _wiredTile('white_edge', Icons.border_clear, 'White Edge Remover'),
@@ -11086,6 +11094,8 @@ class _EditorScreenState extends State<EditorScreen> {
           _wiredTile('enhancer', Icons.auto_awesome, 'Enhancer'),
           _wiredTile('blend_key', Icons.gradient, 'Blend Key'),
           _wiredTile('light_strip', Icons.light_mode_outlined, 'Light Strip'),
+          _wiredTile('slit_golden', Icons.wb_twilight_outlined, 'Slit Golden Light'),
+          _wiredTile('aura_sunset', Icons.wb_sunny_outlined, 'Aura Sunset'),
           _wiredTile('fill', Icons.format_color_fill, 'Fill'),
           _wiredTile('mask_edge', Icons.crop_free, 'Mask Edge Refine'),
           _wiredTile('white_edge', Icons.border_clear, 'White Edge Remover'),
@@ -13744,6 +13754,8 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.flare, label: 'Flare', selected: _wiredToolId == 'flare', onTap: () => _openWiredTool('flare')),
           (icon: Icons.emoji_emotions_outlined, label: 'Live Filters', selected: _wiredToolId == 'live_filters', onTap: () => _openWiredTool('live_filters')),
           (icon: Icons.copy_all_outlined, label: 'Copy Edit', selected: _wiredToolId == 'copy_edit', onTap: () => _openWiredTool('copy_edit')),
+          (icon: Icons.wb_twilight_outlined, label: 'Slit Golden Light', selected: _wiredToolId == 'slit_golden', onTap: () => _openWiredTool('slit_golden')),
+          (icon: Icons.wb_sunny_outlined, label: 'Aura Sunset', selected: _wiredToolId == 'aura_sunset', onTap: () => _openWiredTool('aura_sunset')),
         ];
       case 2:
         return <({IconData icon, String label, bool selected, VoidCallback? onTap})>[
@@ -13766,6 +13778,7 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.architecture_outlined, label: 'Vanishing Point Text', selected: _wiredToolId == 'vanishing_text', onTap: () => _openWiredTool('vanishing_text')),
           (icon: Icons.highlight_outlined, label: 'Highlight + Magnifier', selected: _wiredToolId == 'highlight', onTap: () => _openWiredTool('highlight')),
           (icon: Icons.post_add_outlined, label: 'Poster Maker', selected: _wiredToolId == 'poster', onTap: () => _openWiredTool('poster')),
+          (icon: Icons.lyrics_outlined, label: 'Karaoke Glow', selected: _wiredToolId == 'karaoke_glow', onTap: () => _openWiredTool('karaoke_glow')),
           (icon: Icons.design_services_outlined, label: 'Design Space', selected: _wiredToolId == 'design_space', onTap: () => _openWiredTool('design_space')),
         ];
       case 4:
@@ -25375,6 +25388,8 @@ class _EditorScreenState extends State<EditorScreen> {
         await _applyWiredAnalysis(tool);
       case WiredKind.liveFilter:
         break; // chips in panel apply
+      case WiredKind.reel:
+        await _applyReelTool(tool);
       case WiredKind.text:
         setState(() => _wiredToolId = null);
         if (_photoMode) { await _photoAddTextLayer(); }
@@ -25416,6 +25431,121 @@ class _EditorScreenState extends State<EditorScreen> {
           _showSnack(context, 'Design Space is on the home screen');
           Navigator.of(context).pop();
         }
+    }
+  }
+
+  /// Reel tools apply (2026-12-22): pixel-bake the current
+  /// still through reel_tools.dart, insert as a real layer.
+  /// Photo: full-canvas image layer. Video: full-frame image
+  /// overlay at playhead (5s, trim in Overlays). Karaoke:
+  /// timed glow TextItems, words append, hard reset gap.
+  Future<void> _applyReelTool(WiredTool tool) async {
+    if (tool.id == 'karaoke_glow') {
+      final List<String> words = _karaokePhrase.trim().toLowerCase()
+          .split(RegExp(r'\s+'))..removeWhere((String e) => e.isEmpty);
+      if (words.isEmpty) { _showSnack(context, 'Type lyric words first'); return; }
+      if (_photoMode) {
+        _applyWiredGrade('Karaoke Glow grade', const GradeSettings(
+            exposure: -46, contrast: 22, vignette: 62, saturation: -18));
+        _insertPhotoLayer(PhotoLayer(
+          id: _newPhotoLayerId(), name: 'Karaoke Glow', type: 'text',
+          text: words.join(' '), colorArgb: 0xFFFFFFFF, bold: true,
+          cx: 0.5, cy: kKaraokeAnchorY, sizeA: 0.055));
+        return;
+      }
+      final int dur = _editDurationMs;
+      final int start = _controller == null ? 0
+          : _editPositionMs(_controller!.value.position.inMilliseconds)
+              .clamp(0, dur <= 0 ? 0 : dur).toInt();
+      final int step = 450;
+      setState(() {
+        for (int i = 0; i < words.length; i++) {
+          final ({String text, double glowRadius, double glowOpacity}) f =
+              karaokeFrame(_karaokePhrase, i);
+          _texts = <TextItem>[..._texts, TextItem(
+            id: 'karaoke${DateTime.now().microsecondsSinceEpoch}_$i',
+            text: f.text, startMs: start + i * step,
+            endMs: start + (i + 1) * step,
+            x: 0.5, y: kKaraokeAnchorY, size: 1.15,
+            colorArgb: 0xFFFFFFFF, bold: true,
+            glowColorArgb: kKaraokeGlowArgb,
+            glowStrength: f.glowOpacity)];
+        }
+        _wiredToolId = null;
+      });
+      await _persistTexts();
+      _applyWiredGrade('Karaoke Glow grade', const GradeSettings(
+          exposure: -46, contrast: 22, vignette: 62, saturation: -18));
+      _showSnack(context, 'Karaoke Glow: ${words.length} word steps added');
+      return;
+    }
+    final String? still = await _currentStillSourcePath();
+    if (!mounted) return;
+    if (still == null) { _showSnack(context, 'Import media first'); return; }
+    try {
+      final Uint8List bytes = await File(still).readAsBytes();
+      final ui.Codec codec = await ui.instantiateImageCodec(bytes,
+          targetWidth: 1080);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      final ui.Image img = frame.image;
+      final ByteData? px =
+          await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (px == null) { _showSnack(context, 'Could not read this frame'); return; }
+      final Uint8List rgba = px.buffer.asUint8List();
+      final double amt = (_reelAmount / 100).clamp(0.0, 1.0).toDouble();
+      final Uint8List out = tool.id == 'slit_golden'
+          ? slitGoldenLightRgba(rgba, img.width, img.height,
+              _reelImproved
+                  ? SlitParams(exposure: -3.4, opacity: amt * 0.7,
+                      widthFrac: 0.20, improved: true)
+                  : SlitParams(opacity: amt))
+          : auraSunsetRgba(rgba, img.width, img.height,
+              AuraParams(fill: amt));
+      final ui.ImmutableBuffer buf =
+          await ui.ImmutableBuffer.fromUint8List(out);
+      final ui.ImageDescriptor desc = ui.ImageDescriptor.raw(buf,
+          width: img.width, height: img.height,
+          pixelFormat: ui.PixelFormat.rgba8888);
+      final ui.Codec outCodec = await desc.instantiateCodec();
+      final ui.FrameInfo outFrame = await outCodec.getNextFrame();
+      final ByteData? png = await outFrame.image
+          .toByteData(format: ui.ImageByteFormat.png);
+      img.dispose(); codec.dispose();
+      outFrame.image.dispose(); outCodec.dispose();
+      if (png == null || !mounted) return;
+      final Directory docs = await getApplicationDocumentsDirectory();
+      final Directory dir = Directory('${docs.path}/vydra_reel');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final String path =
+          '${dir.path}/${tool.id}_${DateTime.now().microsecondsSinceEpoch}.png';
+      await File(path).writeAsBytes(png.buffer.asUint8List(), flush: true);
+      if (!mounted) return;
+      if (_photoMode) {
+        _insertPhotoLayer(PhotoLayer(
+          id: _newPhotoLayerId(), name: tool.name, type: 'image',
+          sourcePath: path, sizeA: 1.0));
+        setState(() => _wiredToolId = null);
+      } else {
+        final int dur = _editDurationMs;
+        final int start = _controller == null ? 0
+            : _editPositionMs(_controller!.value.position.inMilliseconds)
+                .clamp(0, dur <= 0 ? 0 : dur).toInt();
+        final ImageOverlay overlay = ImageOverlay(
+          id: '${DateTime.now().microsecondsSinceEpoch}',
+          sourcePath: path, startMs: start,
+          endMs: dur <= 0 ? start + 5000
+              : (start + 5000).clamp(start + 250, dur).toInt(),
+          scale: 1.0);
+        setState(() {
+          _imageOverlays = <ImageOverlay>[..._imageOverlays, overlay];
+          _selectedImageOverlayId = overlay.id;
+          _wiredToolId = null;
+        });
+        await _persistImageOverlays();
+      }
+      _showSnack(context, '${tool.name} applied as a layer');
+    } catch (_) {
+      if (mounted) _showSnack(context, '${tool.name} could not bake this frame');
     }
   }
 
@@ -25500,6 +25630,34 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
           ]),
           const SizedBox(height: 10),
+        ],
+        if (tool.kind == WiredKind.reel) ...<Widget>[
+          if (tool.id == 'slit_golden')
+            Wrap(spacing: 6, children: <Widget>[
+              ChoiceChip(label: const Text('Improved v2'),
+                  selected: _reelImproved,
+                  onSelected: (_) => setState(() => _reelImproved = true)),
+              ChoiceChip(label: const Text('Reel exact -5.68'),
+                  selected: !_reelImproved,
+                  onSelected: (_) => setState(() => _reelImproved = false)),
+            ]),
+          if (tool.id == 'karaoke_glow')
+            TextField(
+              controller: TextEditingController(text: _karaokePhrase),
+              decoration: const InputDecoration(
+                  labelText: 'Lyric words', isDense: true),
+              onChanged: (String v) => _karaokePhrase = v,
+            ),
+          Row(children: <Widget>[
+            Text(tool.id == 'aura_sunset' ? 'Fill' : 'Glow',
+                style: const TextStyle(fontSize: 12)),
+            Expanded(child: Slider(
+              value: _reelAmount, min: 0, max: 100,
+              onChanged: (double v) => setState(() => _reelAmount = v),
+            )),
+            Text('${_reelAmount.round()}',
+                style: const TextStyle(fontSize: 12)),
+          ]),
         ],
         Row(children: <Widget>[
           const Text('Strength', style: TextStyle(fontSize: 12)),
@@ -38273,6 +38431,165 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
+
+  // Lightroom Premium audit 2026-12-22 (photo-only): batch
+  // style, local content tags, guided upright. People View /
+  // community / RAW are NOT faked — see audit doc.
+  Future<void> _photoBatchStyle() async {
+    final GradeSettings style =
+        _topPhotoGrade ?? kDevelopProfiles.first.grade;
+    final FilePickerResult? r = await FilePicker.platform.pickFiles(
+      type: FileType.image,
+      allowMultiple: true,
+    );
+    if (!mounted || r == null) return;
+    final List<String> paths = <String>[
+      for (final PlatformFile f in r.files)
+        if (f.path != null) f.path!,
+    ];
+    if (paths.isEmpty) return;
+    final List<BatchStyleItem> items = planBatchStyle(paths, style);
+    int done = 0;
+    int skipped = 0;
+    try {
+      final Directory docs = await getApplicationDocumentsDirectory();
+      final Directory outDir = Directory('${docs.path}/exports/batch');
+      await outDir.create(recursive: true);
+      for (final BatchStyleItem item in items) {
+        if (item.skipped) {
+          skipped++;
+          continue;
+        }
+        final Size? size = await _probeImageSize(item.sourcePath);
+        if (size == null) {
+          skipped++;
+          continue;
+        }
+        final double scale =
+            math.min(1.0, 2048 / math.max(size.width, size.height));
+        final int w = math.max(2, (size.width * scale).round());
+        final int h = math.max(2, (size.height * scale).round());
+        final PhotoDoc batchDoc = PhotoDoc(
+          canvasWidth: w,
+          canvasHeight: h,
+          layers: <PhotoLayer>[
+            PhotoLayer(
+              id: 'batch-image',
+              name: 'Photo',
+              type: 'image',
+              sourcePath: item.sourcePath,
+              sizeA: 1.0,
+            ),
+            PhotoLayer(
+              id: 'batch-style',
+              name: 'Batch style',
+              type: 'adjustment',
+              grade: item.grade,
+            ),
+          ],
+        );
+        final String out = '${outDir.path}/${item.outputName}';
+        if (kIsWeb) {
+          final Uint8List png =
+              await _renderPhotoCompositePngWeb(batchDoc, w, h);
+          await downloadWebBytes(png, item.outputName, 'image/png');
+        } else {
+          final List<PhotoCompositeLayer> spec =
+              await _photoSpecLayers(batchDoc, w, h);
+          await compositePhotoNative(
+            canvasWidth: w,
+            canvasHeight: h,
+            backgroundArgb: null,
+            layers: spec,
+            outputPath: out,
+            format: 'jpg',
+            quality: 92,
+          );
+        }
+        done++;
+      }
+    } catch (e) {
+      if (mounted) _showSnack(context, 'Batch style stopped: $e');
+      return;
+    }
+    if (mounted) {
+      _showSnack(context,
+          'Batch style: $done exported${skipped > 0 ? ', $skipped skipped' : ''}');
+    }
+  }
+
+  Future<void> _photoContentTags() async {
+    final String? bottom = _photoBottomImagePath;
+    if (bottom == null) {
+      _showSnack(context, 'Add a photo first');
+      return;
+    }
+    if (isRawPhotoPath(bottom)) {
+      _showSnack(context, 'RAW photos are not supported yet');
+      return;
+    }
+    try {
+      final Uint8List bytes = await File(bottom).readAsBytes();
+      final ui.Codec codec =
+          await ui.instantiateImageCodec(bytes, targetWidth: 320);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      final ByteData? rgba = await frame.image
+          .toByteData(format: ui.ImageByteFormat.rawRgba);
+      final int w = frame.image.width;
+      final int h = frame.image.height;
+      frame.image.dispose();
+      codec.dispose();
+      if (rgba == null || !mounted) return;
+      final List<String> tags =
+          photoContentTags(rgba.buffer.asUint8List(), w, h);
+      _showSnack(
+          context,
+          tags.isEmpty
+              ? 'No content tags found (local colour check)'
+              : 'Tags: ${tags.join(', ')}');
+    } catch (_) {
+      if (mounted) _showSnack(context, 'Could not read this photo');
+    }
+  }
+
+  void _photoGuidedUpright(String kind) {
+    // Preset guide slopes. Parallel lean/horizon = straighten
+    // rotation; converging verticals = perspective trapezoid.
+    // Both stay editable (Canvas straighten / Adjust Geometry).
+    final PhotoDoc? doc = _photoDoc;
+    if (doc == null) return;
+    if (kind == 'converge') {
+      _applyPhotoGradeAsLayer(
+        'Guided upright',
+        guidedUprightGrade(const <GuideLine>[
+          GuideLine(0.30, 0.1, 0.24, 0.9),
+          GuideLine(0.70, 0.1, 0.76, 0.9),
+        ]),
+      );
+      _showSnack(context,
+          'Guided upright applied — fine-tune Perspective in Adjust');
+      return;
+    }
+    final List<GuideLine> guides = switch (kind) {
+      'lean-left' => const <GuideLine>[
+          GuideLine(0.24, 0.1, 0.30, 0.9),
+          GuideLine(0.64, 0.1, 0.70, 0.9),
+        ],
+      'lean-right' => const <GuideLine>[
+          GuideLine(0.30, 0.1, 0.24, 0.9),
+          GuideLine(0.70, 0.1, 0.64, 0.9),
+        ],
+      _ => const <GuideLine>[
+          GuideLine(0.1, 0.30, 0.9, 0.24),
+        ],
+    };
+    _photoDoc = doc.copyWith(
+        straightenDeg: guidedStraightenDeg(guides));
+    _commitPhotoDoc();
+    _showSnack(context,
+        'Upright straighten applied — fine-tune in Canvas');
+  }
+
   Future<void> _photoPresetNameDialog({
     required String title,
     required String initial,
@@ -38491,6 +38808,42 @@ class _EditorScreenState extends State<EditorScreen> {
               _developChip(profile.name, doc.profile == profile.name,
                   () => _applyDevelopProfile(profile)),
           ],
+        ),
+
+        const SizedBox(height: 14),
+        const Text('BATCH + SEARCH + UPRIGHT',
+            style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+                color: VydraColors.textTertiary)),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: <Widget>[
+            _developChip('Batch style…', false, _photoBatchStyle),
+            _developChip('Content tags', false, _photoContentTags),
+            _developChip('Upright lean left', false,
+                () => _photoGuidedUpright('lean-left')),
+            _developChip('Upright lean right', false,
+                () => _photoGuidedUpright('lean-right')),
+            _developChip('Upright horizon', false,
+                () => _photoGuidedUpright('horizon')),
+            _developChip('Upright building', false,
+                () => _photoGuidedUpright('converge')),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Batch applies the top adjustment (or Standard) to '
+          'many photos and exports each. Tags are a local '
+          'colour check, not AI object search. RAW, People '
+          'View and Community are not in Vydra yet.',
+          style: TextStyle(
+              fontSize: 11,
+              height: 1.35,
+              color: VydraColors.textTertiary),
         ),
         const SizedBox(height: 14),
         const Text('MY PRESETS',

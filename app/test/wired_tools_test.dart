@@ -3,15 +3,16 @@ import 'package:vydra/wired_tools.dart';
 
 void main() {
   test('all 22 local + live/copy/eraser/enhancer registered', () {
-    expect(kWiredTools.length, 26);
+    expect(kWiredTools.length, 29);
     final ids = kWiredTools.map((t) => t.id).toSet();
-    expect(ids.length, 26);
+    expect(ids.length, 29);
     for (final id in [
       'blend_key','cylinder_text','dark_circles','face_fix','hair_masking',
       'halftone','highlight','light_strip','lip_color','mask_edge',
       'portrait_retouch','poster','studio_preset','vanishing_text','wb_fix',
       'white_edge','design_space','fill','flare','clean_cut','multicam',
       'nested','live_filters','copy_edit','eraser','enhancer',
+      'slit_golden','aura_sunset','karaoke_glow',
     ]) {
       expect(ids, contains(id), reason: id);
     }

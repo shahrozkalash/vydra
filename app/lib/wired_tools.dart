@@ -21,6 +21,7 @@ enum WiredKind {
   existing, // opens the already-wired panel (Eraser/Enhancer/Design)
   analysis, // frame-analysis driven (WB Fix / Copy Edit)
   liveFilter, // Live Filters list -> grade layer per filter
+  reel, // reel pixel engine bake -> real layer (reel_tools.dart)
 }
 
 class WiredTool {
@@ -163,6 +164,16 @@ const List<WiredTool> kWiredTools = <WiredTool>[
       recipe: GradeSettings(exposure: 6, shadows: 24, highlights: -14,
           vibrance: 12, polish: 50, clarity: 12, sharpen: 28,
           vignette: 24)),
+  // Reel tools 2026-12-22 (exact reel defaults, pixel bake)
+  WiredTool('slit_golden', 'Slit Golden Light', 'Effects', WiredKind.reel,
+      'Jagged golden light slit, dark outside, orange glow.',
+      'Bakes current frame as a layer; strip auto-placed, sliders tune it.'),
+  WiredTool('aura_sunset', 'Aura Sunset', 'Effects', WiredKind.reel,
+      'Red sun disc + aura behind subject, sunset colour wash.',
+      'Subject zone protected; Finder cutout alpha is the upgrade.'),
+  WiredTool('karaoke_glow', 'Karaoke Glow', 'Text', WiredKind.reel,
+      'Words append one-by-one, chartreuse glow grows, reset.',
+      'Creates timed glow text items; edit words in Text panel.'),
   // Trim family
   WiredTool('clean_cut', 'Clean Cut', 'Trim', WiredKind.timeline,
       'Split at the playhead on a clean frame boundary.',
@@ -221,7 +232,8 @@ const Map<String, String> kWiredGroupOf = <String, String>{
   'eraser': 'Mask', 'fill': 'Mask', 'mask_edge': 'Mask',
   'white_edge': 'Mask',
   'cylinder_text': 'Text', 'vanishing_text': 'Text', 'poster': 'Text',
-  'design_space': 'Text',
+  'design_space': 'Text', 'karaoke_glow': 'Text',
+  'slit_golden': 'Light', 'aura_sunset': 'Effects',
   'clean_cut': 'Timeline', 'multicam': 'Timeline', 'nested': 'Timeline',
 };
 
