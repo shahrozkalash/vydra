@@ -31,6 +31,7 @@ class PhotoCompositeLayer {
     this.liquify,
     this.warp,
     this.clarity = 0.0,
+    this.spatial,
     this.bgErase,
     this.enhancer,
     this.skinRetouch,
@@ -157,6 +158,9 @@ class PhotoCompositeLayer {
   /// (1.2% of the short side), so preview and export agree.
   /// 0 = off, bit-exact; the key is omitted then.
   final double clarity;
+  /// Full spatial grade map (texture/dehaze/glow/vignette/
+  /// grain/detail, signed) — native CPU spatial pass.
+  final Map<String, Object?>? spatial;
 
   /// Adjustment layers: Background Eraser (+95) as the flat
   /// map BgEraseSettings.toNativeMap builds (tolerance,
@@ -218,7 +222,8 @@ class PhotoCompositeLayer {
       if (autoBlend != null) 'autoBlend': autoBlend,
       if (liquify != null) 'liquify': liquify,
       if (warp != null) 'warp': warp,
-      if (clarity > 0) 'clarity': clarity,
+      if (clarity != 0) 'clarity': clarity,
+      if (spatial != null) 'spatial': spatial,
       if (bgErase != null) 'bgErase': bgErase,
       if (enhancer != null) 'enhancer': enhancer,
       if (skinRetouch != null) 'skinRetouch': skinRetouch,
