@@ -182,7 +182,7 @@ class PassportParams {
     this.pivotY = 0.62, // neck pivot
     this.jawY = 0.56, // v2: 100% rigid at/above jaw
     this.collarY = 0.68, // v4: shoulder line, shoulders held
-    this.chinShadow = 0.16, // v2 subtle contact shadow
+    this.chinShadow = 0.11, // v5 softer contact shadow
     this.plateExpand = 0.012, // v2 violet plate under edge
   });
   final double tiltDeg, strength, pivotX, pivotY;
@@ -208,6 +208,9 @@ double _subjectAlpha(double x, double y, int w, int h, double expand) {
     final double d = (x - 0.5 * w).abs();
     a = math.max(a, 1 - _smooth(half - 2, half + 2, d));
   }
+  // v5 alpha contrast curve: narrower violet-fringe band
+  final double curved = _smooth(0.10, 0.90, a);
+  a = a * 0.45 + curved * 0.55;
   return a;
 }
 
@@ -269,8 +272,8 @@ Uint8List passportStraightenRgba(Uint8List rgba, int w, int h,
           _subjectAlpha(x.toDouble(), y.toDouble(), w, h, p.plateExpand);
       // v2 chin contact shadow (subject below chin only)
       final double chinY = p.jawY * h;
-      final double g = math.exp(-(math.pow((x - px) / (0.17 * w), 2) +
-          math.pow((y - chinY - 0.05 * h) / (0.07 * h), 2)));
+      final double g = math.exp(-(math.pow((x - px) / (0.21 * w), 2) +
+          math.pow((y - chinY - 0.05 * h) / (0.10 * h), 2)));
       final double shade = (p.tiltDeg * p.strength == 0 || y < chinY)
           ? 0
           : p.chinShadow * g * _clamp01(aSum);
@@ -364,10 +367,17 @@ const List<List<double>> kFadedCurvePoints = <List<double>>[
   <double>[192, 226], <double>[255, 255],
 ];
 
+/// v2 highlight-shoulder curve: roll-off to 250, no hard clip.
+const List<List<double>> kFadedV2CurvePoints = <List<double>>[
+  <double>[0, 0], <double>[32, 40], <double>[64, 92],
+  <double>[128, 162], <double>[192, 214], <double>[224, 234],
+  <double>[255, 250],
+];
+
 /// Monotone-cubic (PCHIP) Curves LUT, endpoints pinned.
-List<double> fadedCurveLut() {
-  final List<double> xs = <double>[for (final p in kFadedCurvePoints) p[0]];
-  final List<double> ys = <double>[for (final p in kFadedCurvePoints) p[1]];
+List<double> fadedCurveLut([List<List<double>> points = kFadedCurvePoints]) {
+  final List<double> xs = <double>[for (final p in points) p[0]];
+  final List<double> ys = <double>[for (final p in points) p[1]];
   final int n = xs.length;
   final List<double> h = <double>[], d = <double>[], m =
       List<double>.filled(n, 0);
@@ -402,9 +412,9 @@ List<double> fadedCurveLut() {
 Uint8List fadedPhotoBrightenRgba(Uint8List rgba, int w, int h,
     [FadedParams p = FadedParams.reel]) {
   final Uint8List out = Uint8List.fromList(rgba); // duplicate
-  final List<double> lut = fadedCurveLut();
+  final List<double> lut = fadedCurveLut(kFadedV2CurvePoints);
   for (int i = 0; i < w * h; i++) {
-    // 1) RGB Curves
+    // 1) RGB Curves (v2 highlight shoulder)
     final List<double> v = <double>[
       lut[rgba[i * 4]] / 255, lut[rgba[i * 4 + 1]] / 255,
       lut[rgba[i * 4 + 2]] / 255,
@@ -427,8 +437,23 @@ Uint8List fadedPhotoBrightenRgba(Uint8List rgba, int w, int h,
         hue = 60 * ((v[0] - v[1]) / diff) + 240;
       }
     }
+    // v2 natural saturation: vibrance (saturated colours boosted
+    // less) + skin-hue protection (~half boost on skin).
+    double skin = 0;
+    if (diff > 1e-9) {
+      final double hueW = _clamp01(1 - (hue - 24).abs() / 22);
+      final double satW = _clamp01((sat - 0.05) / 0.12) *
+          _clamp01((0.75 - sat) / 0.2);
+      final double lumW = _clamp01((lum - 0.18) / 0.15) *
+          _clamp01((0.92 - lum) / 0.15);
+      final double rbW =
+          _clamp01(((v[0] - v[2]) * 255 - 8) / 40);
+      skin = hueW * satW * lumW * rbW;
+    }
     hue = (hue + p.hue) % 360;
-    sat = _clamp01(sat * (1 + p.saturation / 100));
+    final double boost = (p.saturation / 100) *
+        (1 - 0.75 * sat) * (1 - 0.55 * skin);
+    sat = _clamp01(sat * (1 + boost));
     lum = _clamp01(lum + p.lightness / 100);
     final double c = (1 - (2 * lum - 1).abs()) * sat;
     final double hp = hue / 60;
@@ -445,9 +470,23 @@ Uint8List fadedPhotoBrightenRgba(Uint8List rgba, int w, int h,
                     : hp < 5
                         ? <double>[xx, 0, c]
                         : <double>[c, 0, xx];
+    // v2 warm-clean midtones + soft highlight shoulder.
+    final List<double> px = <double>[
+      for (int ch = 0; ch < 3; ch++) (rgb[ch] + mm) * 255,
+    ];
+    final double meanLum = (px[0] + px[1] + px[2]) / 3 / 255;
+    final double warmW =
+        math.pow(math.sin(math.pi * _clamp01(meanLum)), 1.5).toDouble();
+    px[0] *= 1 + 0.025 * warmW;
+    px[2] *= 1 - 0.035 * warmW;
     for (int ch = 0; ch < 3; ch++) {
-      out[i * 4 + ch] =
-          (_clamp01(rgb[ch] + mm) * 255).round().clamp(0, 255).toInt();
+      double val = px[ch];
+      if (val > 232) {
+        final double t = (val - 232) / 18;
+        final double e = math.exp(2 * t);
+        val = 232 + 23 * (e - 1) / (e + 1); // tanh shoulder
+      }
+      out[i * 4 + ch] = val.round().clamp(0, 253).toInt();
     }
     out[i * 4 + 3] = rgba[i * 4 + 3];
   }

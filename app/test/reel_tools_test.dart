@@ -88,6 +88,16 @@ void main() {
     expect(out[0] - out[2], greaterThan(50)); // saturation grew
     final Uint8List bw = fadedPhotoBrightenRgba(img(2, 1, 0, 0, 0), 2, 1);
     expect(bw[0], 0);
+    // v2: highlight shoulder, no hard clip, skin protected
+    final List<double> lut2 = fadedCurveLut(kFadedV2CurvePoints);
+    expect(lut2[255], 250); expect(lut2[128], 162);
+    final Uint8List white =
+        fadedPhotoBrightenRgba(img(2, 1, 255, 255, 255), 2, 1);
+    expect(white[0], lessThanOrEqualTo(253));
+    expect(white[0], greaterThanOrEqualTo(245));
+    final Uint8List skinPx =
+        fadedPhotoBrightenRgba(img(2, 1, 230, 200, 180), 2, 1);
+    expect(skinPx[0], lessThanOrEqualTo(245));
   });
   test('color burn channel', () {
     expect(colorBurnChannel(1, 0.5), 1);

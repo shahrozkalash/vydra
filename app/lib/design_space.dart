@@ -184,10 +184,10 @@ DesignDoc designTemplate(String name, {String? heroPath}) {
           id: _id(), type: 'image', x: x, y: y, w: w, h: h,
           path: heroPath);
   DesignLayer txt(String t, double x, double y, double w,
-          double fs, int color) =>
+          double fs, int color, [double h = 0.09]) =>
       DesignLayer(
           id: _id(), type: 'text', text: t, x: x, y: y,
-          w: w, h: 0.1, fontScale: fs, color: color);
+          w: w, h: h, fontScale: fs, color: color);
   switch (name) {
     case 'Car Poster (reel)':
       // Reel order: hero fills canvas -> rounded frame over
@@ -200,11 +200,17 @@ DesignDoc designTemplate(String name, {String? heroPath}) {
             id: _id(), type: 'shape', shape: 'frame',
             x: 0.5, y: 0.52, w: 0.78, h: 0.62,
             color: 0xFFFFFFFF),
-        txt('YOUR TITLE', 0.5, 0.09, 0.9, 2.2, 0xFFFFFFFF),
-        txt('signature', 0.22, 0.9, 0.4, 1.1, 0xFFFFFFFF),
-        txt('◉  0–100  3.4s', 0.25, 0.96, 0.44, 0.8,
-            0xFFF5F5F5),
-        txt('⚙  510 HP', 0.72, 0.96, 0.44, 0.8, 0xFFF5F5F5),
+        // Portrait-safe boxes: title owns the top band,
+        // signature and stats own separate bottom bands, so
+        // no text can clip or overlap at any canvas aspect.
+        txt('YOUR TITLE', 0.5, 0.1, 0.88, 2.0, 0xFFFFFFFF,
+            0.15),
+        txt('signature', 0.24, 0.865, 0.42, 1.0,
+            0xFFFFFFFF, 0.07),
+        txt('◉  0–100  3.4s', 0.25, 0.945, 0.44, 0.75,
+            0xFFF5F5F5, 0.06),
+        txt('⚙  510 HP', 0.75, 0.945, 0.44, 0.75,
+            0xFFF5F5F5, 0.06),
       ]);
     case 'GT3 Diagonal':
       // Own template (poster_tools gt3_diagonal, 2026-12-17):
@@ -280,6 +286,57 @@ DesignDoc designTemplate(String name, {String? heroPath}) {
   }
 }
 
+/// Repairs a saved Car Poster doc made before the portrait
+/// recompose (Sheroz screenshot 2026-12-22: title clipped,
+/// signature/stats overlapping, a blue shape covering text
+/// on a landscape canvas). Only fires when the template's
+/// own texts are all present, so free-form designs are
+/// never touched. Returns true when something changed.
+bool repairDesignTemplateLayout(DesignDoc doc) {
+  final Set<String> texts = <String>{
+    for (final DesignLayer l in doc.layers)
+      if (l.type == 'text') l.text,
+  };
+  if (!texts.contains('YOUR TITLE') ||
+      !texts.contains('signature') ||
+      !texts.any((String t) => t.contains('510 HP'))) {
+    return false;
+  }
+  bool changed = false;
+  if (doc.canvas == 'Landscape 16:9') {
+    doc.canvas = 'Post 4:5';
+    changed = true;
+  }
+  void place(String match, double x, double y, double w,
+      double h, double fs) {
+    for (final DesignLayer l in doc.layers) {
+      if (l.type == 'text' && l.text.contains(match)) {
+        l.x = x; l.y = y; l.w = w; l.h = h;
+        l.fontScale = fs;
+        changed = true;
+      }
+    }
+  }
+  place('YOUR TITLE', 0.5, 0.1, 0.88, 0.15, 2.0);
+  place('signature', 0.24, 0.865, 0.42, 0.07, 1.0);
+  place('0–100', 0.25, 0.945, 0.44, 0.06, 0.75);
+  place('510 HP', 0.75, 0.945, 0.44, 0.06, 0.75);
+  // Shapes sit behind text, never covering it.
+  final List<DesignLayer> shapes = <DesignLayer>[
+    for (final DesignLayer l in doc.layers)
+      if (l.type == 'shape' && l.shape != 'frame') l,
+  ];
+  if (shapes.isNotEmpty) {
+    doc.layers.removeWhere(shapes.contains);
+    final int firstText = doc.layers
+        .indexWhere((DesignLayer l) => l.type == 'text');
+    doc.layers.insertAll(
+        firstText < 0 ? doc.layers.length : firstText, shapes);
+    changed = true;
+  }
+  return changed;
+}
+
 const List<String> kDesignTemplates = <String>[
   'Car Poster (reel)',
   'GT3 Diagonal',
@@ -333,6 +390,12 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
     _doc = raw == null
         ? designTemplate('Car Poster (reel)')
         : DesignDoc.fromJson(raw);
+    if (repairDesignTemplateLayout(_doc)) {
+      // Persist the repaired layout so export matches.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _save();
+      });
+    }
   }
 
   void _pushUndo() {
@@ -607,14 +670,26 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
               textDirection: TextDirection.ltr,
               maxLines: 3,
             )..layout(maxWidth: bc.maxWidth);
+            // Fit BOTH dimensions: width-only fitting clipped
+            // the title vertically on short/landscape stages.
+            double scale = 1;
             if (tp.width > bc.maxWidth && tp.width > 0) {
-              fs *= bc.maxWidth / tp.width;
+              scale = math.min(scale, bc.maxWidth / tp.width);
             }
-            return Text(l.text,
-                textAlign: TextAlign.center,
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: base.copyWith(fontSize: fs));
+            if (bc.maxHeight.isFinite &&
+                tp.height > bc.maxHeight &&
+                tp.height > 0) {
+              scale =
+                  math.min(scale, bc.maxHeight / tp.height);
+            }
+            fs *= scale;
+            return Center(
+              child: Text(l.text,
+                  textAlign: TextAlign.center,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: base.copyWith(fontSize: fs)),
+            );
           },
         );
       case 'gradient':
@@ -634,10 +709,15 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
             borderRadius: BorderRadius.circular(999),
           ),
           alignment: Alignment.center,
-          child: Text(l.text,
-              style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w800)),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(l.text,
+                maxLines: 1,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800)),
+          ),
         );
       default: // shape
         if (l.shape == 'frame') {
@@ -806,7 +886,16 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
 
   void _addLayer(DesignLayer l) {
     _mutate(() {
-      _doc.layers.add(l);
+      if (l.type == 'shape' || l.type == 'gradient') {
+        // Background elements go behind text so a new shape
+        // never covers the words (Sheroz screenshot).
+        final int firstText = _doc.layers
+            .indexWhere((DesignLayer e) => e.type == 'text');
+        _doc.layers.insert(
+            firstText < 0 ? _doc.layers.length : firstText, l);
+      } else {
+        _doc.layers.add(l);
+      }
       _selectedId = l.id;
     });
     setState(() => _panel = 'edit');
