@@ -29,6 +29,26 @@ void main() {
       expect(kWiredGroups, contains(kWiredGroupOf[t.id]), reason: t.id);
     }
   });
+  test('photo/video strictly separated', () {
+    final photo = wiredToolsFor(photoMode: true).map((t) => t.id).toSet();
+    final video = wiredToolsFor(photoMode: false).map((t) => t.id).toSet();
+    for (final id in ['lip_color','dark_circles','face_fix','hair_masking',
+        'portrait_retouch','passport_straighten','dual_lighting',
+        'faded_brighten']) {
+      expect(photo, contains(id), reason: id);
+      expect(video, isNot(contains(id)), reason: '$id in video');
+    }
+    for (final id in ['karaoke_glow','clean_cut','multicam','nested']) {
+      expect(video, contains(id), reason: id);
+      expect(photo, isNot(contains(id)), reason: '$id in photo');
+    }
+    expect(wiredGroupsFor(photoMode: true), isNot(contains('Timeline')));
+    expect(wiredGroupsFor(photoMode: false), isNot(contains('Portrait')));
+    expect(wiredToolsInGroup('Color', photoMode: false)
+        .map((t) => t.id), isNot(contains('lip_color')));
+    expect(wiredToolsInGroup('Portrait', photoMode: true)
+        .map((t) => t.id), contains('lip_color'));
+  });
   test('live colour filters map to grades, spatial defer', () {
     expect(liveFilterGrade('Black & White')!.saturation, -100);
     expect(liveFilterGrade('BG Blur'), isNull);

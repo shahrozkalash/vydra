@@ -24,9 +24,14 @@ enum WiredKind {
   reel, // reel pixel engine bake -> real layer (reel_tools.dart)
 }
 
+/// Strict editor scope (Sheroz 2026-12-22: "separate the
+/// video tools, which doesn't work for video" — photo-only
+/// tools must never show in Video and vice versa).
+enum WiredScope { photo, video, both }
+
 class WiredTool {
   const WiredTool(this.id, this.name, this.family, this.kind, this.blurb,
-      this.limit, {this.recipe});
+      this.limit, {this.recipe, this.scope = WiredScope.both});
   final String id;
   final String name;
   final String family; // Trim/Text/Overlay/Effects/Colour/Photo…
@@ -34,6 +39,11 @@ class WiredTool {
   final String blurb;
   final String limit;
   final GradeSettings? recipe; // at strength 100, scaled on apply
+  final WiredScope scope;
+  bool inScope({required bool photoMode}) =>
+      scope == WiredScope.both ||
+      (photoMode && scope == WiredScope.photo) ||
+      (!photoMode && scope == WiredScope.video);
 }
 
 GradeSettings scaleGrade(GradeSettings g, int strength) {
@@ -140,28 +150,28 @@ const List<WiredTool> kWiredTools = <WiredTool>[
   WiredTool('dark_circles', 'Dark Circles', 'Photo Adjust', WiredKind.photoGrade,
       'Lift under-eye shadows, keep skin detail.',
       'Shadow-lift + polish layer; eye-located mask stays in the toolbox.',
-      recipe: GradeSettings(shadows: 38, brilliance: 18, polish: 40,
+      scope: WiredScope.photo, recipe: GradeSettings(shadows: 38, brilliance: 18, polish: 40,
           nrColor: 25)),
   WiredTool('face_fix', 'Face Fix', 'Photo Adjust', WiredKind.photoGrade,
       'Even face light and skin tone.',
       'Polish + skin layer; symmetry warp stays in the toolbox.',
-      recipe: GradeSettings(brilliance: 16, shadows: 20, polish: 55,
+      scope: WiredScope.photo, recipe: GradeSettings(brilliance: 16, shadows: 20, polish: 55,
           clarity: -8)),
   WiredTool('hair_masking', 'Hair Masking', 'Photo Adjust', WiredKind.photoGrade,
       'Hair detail and shine.',
       'Texture/sharpen layer; hair alpha mask stays in the toolbox.',
-      recipe: GradeSettings(texture: 42, clarity: 24, sharpen: 35,
+      scope: WiredScope.photo, recipe: GradeSettings(texture: 42, clarity: 24, sharpen: 35,
           vibrance: 10)),
   WiredTool('lip_color', 'Lip Color', 'Photo Adjust', WiredKind.photoGrade,
       'Richer lip colour.',
       'Red-band HSL layer; lip-located mask stays in the toolbox.',
-      recipe: GradeSettings(saturation: 10, vibrance: 18,
+      scope: WiredScope.photo, recipe: GradeSettings(saturation: 10, vibrance: 18,
           hsl: <int>[0, 55, -6, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
   WiredTool('portrait_retouch', 'Portrait Retouch', 'Photo Adjust',
       WiredKind.photoGrade,
       'Studio portrait: face light, clean background, detail finish.',
       'Grade + skin + enhancer layers; subject alpha stays in the toolbox.',
-      recipe: GradeSettings(exposure: 6, shadows: 24, highlights: -14,
+      scope: WiredScope.photo, recipe: GradeSettings(exposure: 6, shadows: 24, highlights: -14,
           vibrance: 12, polish: 50, clarity: 12, sharpen: 28,
           vignette: 24)),
   // Reel tools 2026-12-22 (exact reel defaults, pixel bake)
@@ -173,29 +183,29 @@ const List<WiredTool> kWiredTools = <WiredTool>[
       'Subject zone protected; Finder cutout alpha is the upgrade.'),
   WiredTool('karaoke_glow', 'Karaoke Glow', 'Text', WiredKind.reel,
       'Words append one-by-one, chartreuse glow grows, reset.',
-      'Creates timed glow text items; edit words in Text panel.'),
+      'Creates timed glow text items; edit words in Text panel.', scope: WiredScope.video),
   WiredTool('passport_straighten', 'Head Straighten', 'Photo Passport',
       WiredKind.reel,
       'Passport: cutout, forehead-pin straighten, violet #5F44D6.',
-      'Tilt slider bakes a layer; subject ellipse here, real cutout in toolbox.'),
+      'Tilt slider bakes a layer; subject ellipse here, real cutout in toolbox.', scope: WiredScope.photo),
   WiredTool('dual_lighting', 'Dual Lighting', 'Photo Effects',
       WiredKind.reel,
       'B&W portrait, red #ff0000 gradient left, blue #0903fc right, Lighter Color.',
-      'Reel exact: Linear 0/180, Scale 100, both fills 100% grouped; bakes a layer.'),
+      'Reel exact: Linear 0/180, Scale 100, both fills 100% grouped; bakes a layer.', scope: WiredScope.photo),
   WiredTool('faded_brighten', 'Faded Photo Brighten', 'Photo Colour',
       WiredKind.reel,
       'Duplicate, lifted RGB Curves, Hue/Sat Master S+33.',
-      'Reel exact: curve steep above diagonal, endpoints fixed; bakes a layer.'),
+      'Reel exact: curve steep above diagonal, endpoints fixed; bakes a layer.', scope: WiredScope.photo),
   // Trim family
   WiredTool('clean_cut', 'Clean Cut', 'Trim', WiredKind.timeline,
       'Split at the playhead on a clean frame boundary.',
-      'Splits the selected clip at the playhead.'),
+      'Splits the selected clip at the playhead.', scope: WiredScope.video),
   WiredTool('multicam', 'Multicam', 'Trim', WiredKind.timeline,
       'Stack angles: duplicate the clip to an overlay track.',
-      'Angle stack for manual sync; auto-sync stays in the toolbox.'),
+      'Angle stack for manual sync; auto-sync stays in the toolbox.', scope: WiredScope.video),
   WiredTool('nested', 'Nested Sequences', 'Trim', WiredKind.timeline,
       'Group the timeline into a nested sequence clip.',
-      'Duplicates timeline as overlay group; true nesting is roadmap.'),
+      'Duplicates timeline as overlay group; true nesting is roadmap.', scope: WiredScope.video),
 ];
 
 WiredTool? wiredToolById(String? id) {
@@ -236,7 +246,7 @@ const List<String> kWiredGroups = <String>[
 const Map<String, String> kWiredGroupOf = <String, String>{
   'wb_fix': 'Light', 'studio_preset': 'Light', 'light_strip': 'Light',
   'copy_edit': 'Color', 'live_filters': 'Color', 'halftone': 'Color',
-  'lip_color': 'Color',
+  'lip_color': 'Portrait',
   'flare': 'Effects', 'blend_key': 'Effects', 'highlight': 'Effects',
   'enhancer': 'Detail', 'hair_masking': 'Detail',
   'dark_circles': 'Portrait', 'face_fix': 'Portrait',
@@ -250,7 +260,23 @@ const Map<String, String> kWiredGroupOf = <String, String>{
   'clean_cut': 'Timeline', 'multicam': 'Timeline', 'nested': 'Timeline',
 };
 
-List<WiredTool> wiredToolsInGroup(String group) => <WiredTool>[
+List<WiredTool> wiredToolsFor({required bool photoMode}) => <WiredTool>[
       for (final WiredTool t in kWiredTools)
-        if (kWiredGroupOf[t.id] == group) t,
+        if (t.inScope(photoMode: photoMode)) t,
+    ];
+
+/// Groups that actually have tools in this editor — Photo
+/// never sees Timeline, Video never sees Portrait.
+List<String> wiredGroupsFor({required bool photoMode}) => <String>[
+      for (final String g in kWiredGroups)
+        if (wiredToolsInGroup(g, photoMode: photoMode).isNotEmpty) g,
+    ];
+
+List<WiredTool> wiredToolsInGroup(String group,
+        {required bool photoMode}) =>
+    <WiredTool>[
+      for (final WiredTool t in kWiredTools)
+        if (kWiredGroupOf[t.id] == group &&
+            t.inScope(photoMode: photoMode))
+          t,
     ];

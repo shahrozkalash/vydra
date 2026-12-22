@@ -11099,7 +11099,6 @@ class _EditorScreenState extends State<EditorScreen> {
           _wiredTile('light_strip', Icons.light_mode_outlined, 'Light Strip'),
           _wiredTile('slit_golden', Icons.wb_twilight_outlined, 'Slit Golden Light'),
           _wiredTile('aura_sunset', Icons.wb_sunny_outlined, 'Aura Sunset'),
-          _wiredTile('dual_lighting', Icons.contrast, 'Dual Lighting'),
           _wiredTile('fill', Icons.format_color_fill, 'Fill'),
           _wiredTile('mask_edge', Icons.crop_free, 'Mask Edge Refine'),
           _wiredTile('white_edge', Icons.border_clear, 'White Edge Remover'),
@@ -13802,7 +13801,6 @@ class _EditorScreenState extends State<EditorScreen> {
           (icon: Icons.architecture_outlined, label: 'Vanishing Point Text', selected: _wiredToolId == 'vanishing_text', onTap: () => _openWiredTool('vanishing_text')),
           (icon: Icons.highlight_outlined, label: 'Highlight + Magnifier', selected: _wiredToolId == 'highlight', onTap: () => _openWiredTool('highlight')),
           (icon: Icons.post_add_outlined, label: 'Poster Maker', selected: _wiredToolId == 'poster', onTap: () => _openWiredTool('poster')),
-          (icon: Icons.lyrics_outlined, label: 'Karaoke Glow', selected: _wiredToolId == 'karaoke_glow', onTap: () => _openWiredTool('karaoke_glow')),
           (icon: Icons.design_services_outlined, label: 'Design Space', selected: _wiredToolId == 'design_space', onTap: () => _openWiredTool('design_space')),
         ];
       case 4:
@@ -14862,6 +14860,7 @@ class _EditorScreenState extends State<EditorScreen> {
         _photoMode ? _photoPanel != null : _anyVideoPanelOpen;
     setState(() {
       _tab = index;
+      _wiredToolId = null; // tool panel never follows wrong tab
       _expandedPanelId = null;
       if (_photoMode) {
         if (_photoPanel != null) {
@@ -25333,6 +25332,14 @@ class _EditorScreenState extends State<EditorScreen> {
 
   // ---- Wired tools (2026-12-22) ------------------------------
   void _openWiredTool(String id) {
+    // Strict Photo/Video separation: a photo-only tool
+    // (Lip Color, Head Straighten…) never opens in Video,
+    // a video-only tool (Karaoke, Timeline…) never in Photo.
+    final WiredTool? tool = wiredToolById(id);
+    if (tool == null || !tool.inScope(photoMode: _photoMode)) {
+      setState(() => _wiredToolId = null);
+      return;
+    }
     setState(() {
       _wiredToolId = _wiredToolId == id ? null : id;
       _wiredGroup = kWiredGroupOf[id];
@@ -25586,14 +25593,14 @@ class _EditorScreenState extends State<EditorScreen> {
     final WiredTool tool = wiredToolById(_wiredToolId)!;
     return _colorPanelCard(
       icon: Icons.auto_fix_high,
-      title: '${tool.name} · ${tool.family} · ${kWiredGroupOf[tool.id]}',
+      title: '${tool.name} · ${_photoMode ? 'Photo' : 'Video'} · ${kWiredGroupOf[tool.id]}',
       children: <Widget>[
         // Lightroom-style group tabs: related tools grouped,
         // one tap to any of them (Sheroz 2026-12-22).
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(children: <Widget>[
-            for (final String g in kWiredGroups)
+            for (final String g in wiredGroupsFor(photoMode: _photoMode))
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () => setState(() => _wiredGroup = g),
@@ -25622,7 +25629,8 @@ class _EditorScreenState extends State<EditorScreen> {
         const SizedBox(height: 8),
         Wrap(spacing: 6, runSpacing: 6, children: <Widget>[
           for (final WiredTool t in wiredToolsInGroup(
-              _wiredGroup ?? kWiredGroupOf[tool.id] ?? 'Light'))
+              _wiredGroup ?? kWiredGroupOf[tool.id] ?? 'Light',
+              photoMode: _photoMode))
             ChoiceChip(
               label: Text(t.name),
               selected: t.id == tool.id,
