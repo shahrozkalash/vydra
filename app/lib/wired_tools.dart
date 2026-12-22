@@ -104,6 +104,13 @@ const List<WiredTool> kWiredTools = <WiredTool>[
   WiredTool('enhancer', 'Enhancer', 'Colour', WiredKind.existing,
       'Own enhancer brain: detail + clarity, never softer.',
       'Photo: brain layer. Video: sharpen/clarity grade layer.'),
+  // Effects family — Dehaze FIRST so it is the first chip
+  // Sheroz sees under Effects (2026-12-22: "couldn't find
+  // dehaz tool"). Real dark-channel grade, both editors.
+  WiredTool('dehaze', 'Dehaze', 'Effects', WiredKind.grade,
+      'Clear haze and fog; negative strength adds haze back.',
+      'Dark-channel dehaze grade layer; fine slider in Adjust > Effects.',
+      recipe: GradeSettings(dehaze: 70, clarity: 10)),
   // Overlay / Effects family
   WiredTool('eraser', 'Eraser', 'Overlay', WiredKind.existing,
       'Remove the background / erase a subject.',
@@ -247,6 +254,7 @@ const Map<String, String> kWiredGroupOf = <String, String>{
   'wb_fix': 'Light', 'studio_preset': 'Light', 'light_strip': 'Light',
   'copy_edit': 'Color', 'live_filters': 'Color', 'halftone': 'Color',
   'lip_color': 'Portrait',
+  'dehaze': 'Effects',
   'flare': 'Effects', 'blend_key': 'Effects', 'highlight': 'Effects',
   'enhancer': 'Detail', 'hair_masking': 'Detail',
   'dark_circles': 'Portrait', 'face_fix': 'Portrait',
@@ -280,3 +288,24 @@ List<WiredTool> wiredToolsInGroup(String group,
             t.inScope(photoMode: photoMode))
           t,
     ];
+
+/// Tool search (Sheroz 2026-12-22: families clear, find a
+/// tool fast). Matches name, family group and blurb;
+/// common spellings alias to the real tool.
+List<WiredTool> wiredSearch(String query, {required bool photoMode}) {
+  String q = query.trim().toLowerCase();
+  if (q.isEmpty) return const <WiredTool>[];
+  const Map<String, String> alias = <String, String>{
+    'dehaz': 'dehaze', 'haze': 'dehaze', 'fog': 'dehaze',
+    'lip': 'lip color', 'bg': 'eraser', 'background': 'eraser',
+  };
+  q = alias[q] ?? q;
+  return <WiredTool>[
+    for (final WiredTool t in kWiredTools)
+      if (t.inScope(photoMode: photoMode) &&
+          ('${t.name} ${kWiredGroupOf[t.id]} ${t.blurb}'
+              .toLowerCase()
+              .contains(q)))
+        t,
+  ];
+}

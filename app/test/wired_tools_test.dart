@@ -3,9 +3,9 @@ import 'package:vydra/wired_tools.dart';
 
 void main() {
   test('all 22 local + live/copy/eraser/enhancer registered', () {
-    expect(kWiredTools.length, 32);
+    expect(kWiredTools.length, 33);
     final ids = kWiredTools.map((t) => t.id).toSet();
-    expect(ids.length, 32);
+    expect(ids.length, 33);
     for (final id in [
       'blend_key','cylinder_text','dark_circles','face_fix','hair_masking',
       'halftone','highlight','light_strip','lip_color','mask_edge',
@@ -13,7 +13,7 @@ void main() {
       'white_edge','design_space','fill','flare','clean_cut','multicam',
       'nested','live_filters','copy_edit','eraser','enhancer',
       'slit_golden','aura_sunset','karaoke_glow','passport_straighten',
-      'dual_lighting','faded_brighten',
+      'dual_lighting','faded_brighten','dehaze',
     ]) {
       expect(ids, contains(id), reason: id);
     }
@@ -48,6 +48,20 @@ void main() {
         .map((t) => t.id), isNot(contains('lip_color')));
     expect(wiredToolsInGroup('Portrait', photoMode: true)
         .map((t) => t.id), contains('lip_color'));
+  });
+  test('dehaze first in Effects, search finds it', () {
+    for (final photo in [true, false]) {
+      expect(wiredToolsInGroup('Effects', photoMode: photo).first.id,
+          'dehaze');
+      expect(wiredSearch('dehaze', photoMode: photo).first.id, 'dehaze');
+      expect(wiredSearch('dehaz', photoMode: photo).first.id, 'dehaze');
+      expect(wiredSearch('fog', photoMode: photo).first.id, 'dehaze');
+    }
+    expect(wiredToolById('dehaze')!.recipe!.dehaze, 70);
+    // families in clear order, photo/video sets differ
+    expect(wiredGroupsFor(photoMode: true).take(3),
+        ['Light', 'Color', 'Effects']);
+    expect(wiredGroupsFor(photoMode: false), contains('Timeline'));
   });
   test('live colour filters map to grades, spatial defer', () {
     expect(liveFilterGrade('Black & White')!.saturation, -100);

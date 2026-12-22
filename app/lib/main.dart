@@ -3852,6 +3852,8 @@ class _EditorScreenState extends State<EditorScreen> {
   String? _wiredToolId; // wired-tools round 2026-12-22
   int _wiredStrength = 70;
   String? _wiredGroup; // Lightroom-style group tab
+  String _wiredSearch = ''; // tool search across families
+  final TextEditingController _wiredSearchCtl = TextEditingController();
   bool _reelImproved = true; // slit v2 vs reel-exact preset
   double _reelAmount = 55; // opacity/fill/glow %
   double _passportTilt = 9; // Head Straighten correction degrees
@@ -25189,9 +25191,9 @@ class _EditorScreenState extends State<EditorScreen> {
             ]),
             const SizedBox(height: 6),
             if (_effectsTab == 'effects') ...<Widget>[
+              slider('Dehaze', _grade.dehaze, (GradeSettings g,int v)=>g.copyWith(dehaze:v)),
               slider('Texture', _grade.texture, (GradeSettings g,int v)=>g.copyWith(texture:v)),
               slider('Clarity', _grade.clarity, (GradeSettings g,int v)=>g.copyWith(clarity:v)),
-              slider('Dehaze', _grade.dehaze, (GradeSettings g,int v)=>g.copyWith(dehaze:v)),
             ] else if (_effectsTab == 'vignette') ...<Widget>[
               slider('Amount', _grade.vignette, (GradeSettings g,int v)=>g.copyWith(vignette:v)),
               slider('Midpoint', _grade.vignetteMidpoint, (GradeSettings g,int v)=>g.copyWith(vignetteMidpoint:v), min: 0, resetValue: 50),
@@ -25595,44 +25597,72 @@ class _EditorScreenState extends State<EditorScreen> {
       icon: Icons.auto_fix_high,
       title: '${tool.name} · ${_photoMode ? 'Photo' : 'Video'} · ${kWiredGroupOf[tool.id]}',
       children: <Widget>[
-        // Lightroom-style group tabs: related tools grouped,
-        // one tap to any of them (Sheroz 2026-12-22).
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(children: <Widget>[
-            for (final String g in wiredGroupsFor(photoMode: _photoMode))
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _wiredGroup = g),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    border: Border(bottom: BorderSide(
-                      color: (_wiredGroup ?? kWiredGroupOf[tool.id]) == g
-                          ? VydraColors.inkWhite : Colors.transparent,
-                      width: 2,
-                    )),
-                  ),
-                  child: Text(g, style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: (_wiredGroup ?? kWiredGroupOf[tool.id]) == g
-                        ? FontWeight.w700 : FontWeight.w500,
-                    color: (_wiredGroup ?? kWiredGroupOf[tool.id]) == g
-                        ? VydraColors.textPrimary
-                        : VydraColors.textTertiary,
-                  )),
-                ),
-              ),
-          ]),
+        // Families FIRST, big readable chips, no tiny
+        // scrolling row (Sheroz 2026-12-22: "divide on
+        // families, too messy, couldn't find dehaz").
+        TextField(
+          controller: _wiredSearchCtl,
+          decoration: const InputDecoration(
+            hintText: 'Search tools — try Dehaze',
+            prefixIcon: Icon(Icons.search, size: 18),
+            isDense: true,
+          ),
+          style: const TextStyle(fontSize: 14),
+          onChanged: (String v) =>
+              setState(() => _wiredSearch = v),
         ),
-        const SizedBox(height: 8),
-        Wrap(spacing: 6, runSpacing: 6, children: <Widget>[
+        const SizedBox(height: 10),
+        if (_wiredSearch.trim().isNotEmpty) ...<Widget>[
+          Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+            for (final WiredTool t in wiredSearch(_wiredSearch,
+                photoMode: _photoMode))
+              ChoiceChip(
+                label: Text('${t.name} · ${kWiredGroupOf[t.id]}',
+                    style: const TextStyle(fontSize: 13.5)),
+                labelPadding: const EdgeInsets.symmetric(
+                    horizontal: 8, vertical: 4),
+                selected: t.id == tool.id,
+                onSelected: (_) {
+                  _wiredSearchCtl.clear();
+                  setState(() => _wiredSearch = '');
+                  _openWiredTool(t.id);
+                },
+              ),
+            if (wiredSearch(_wiredSearch, photoMode: _photoMode)
+                .isEmpty)
+              const Text('No tool found — try Dehaze, Eraser, Lip',
+                  style: TextStyle(fontSize: 13)),
+          ]),
+          const SizedBox(height: 10),
+        ],
+        Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+          for (final String g in wiredGroupsFor(photoMode: _photoMode))
+            ChoiceChip(
+              label: Text(g, style: const TextStyle(
+                  fontSize: 14, fontWeight: FontWeight.w700)),
+              labelPadding: const EdgeInsets.symmetric(
+                  horizontal: 10, vertical: 5),
+              selected: (_wiredGroup ?? kWiredGroupOf[tool.id]) == g,
+              onSelected: (_) => setState(() => _wiredGroup = g),
+            ),
+        ]),
+        const SizedBox(height: 10),
+        Text(
+          '${_wiredGroup ?? kWiredGroupOf[tool.id]} tools',
+          style: const TextStyle(fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: VydraColors.textSecondary),
+        ),
+        const SizedBox(height: 6),
+        Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
           for (final WiredTool t in wiredToolsInGroup(
               _wiredGroup ?? kWiredGroupOf[tool.id] ?? 'Light',
               photoMode: _photoMode))
             ChoiceChip(
-              label: Text(t.name),
+              label: Text(t.name,
+                  style: const TextStyle(fontSize: 13.5)),
+              labelPadding: const EdgeInsets.symmetric(
+                  horizontal: 8, vertical: 4),
               selected: t.id == tool.id,
               onSelected: (_) => _openWiredTool(t.id),
             ),
@@ -43323,6 +43353,13 @@ class _EditorScreenState extends State<EditorScreen> {
     }
 
     return <Widget>[
+      const Padding(
+        padding: EdgeInsets.only(top: 12, bottom: 4),
+        child: Text('Light',
+            style: TextStyle(fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: VydraColors.textPrimary)),
+      ),
       slider('Exposure', grade.exposure,
           (GradeSettings g, int v) => g.copyWith(exposure: v)),
       slider('Contrast', grade.contrast,
@@ -43333,18 +43370,38 @@ class _EditorScreenState extends State<EditorScreen> {
           (GradeSettings g, int v) => g.copyWith(highlights: v)),
       slider('Shadow fill', grade.shadows,
           (GradeSettings g, int v) => g.copyWith(shadows: v)),
+      slider('Whites', grade.whites,
+          (GradeSettings g, int v) => g.copyWith(whites: v)),
+      slider('Blacks', grade.blacks,
+          (GradeSettings g, int v) => g.copyWith(blacks: v)),
+      slider('Fade', grade.fade,
+          (GradeSettings g, int v) => g.copyWith(fade: v)),
+      const Padding(
+        padding: EdgeInsets.only(top: 12, bottom: 4),
+        child: Text('Effects',
+            style: TextStyle(fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: VydraColors.textPrimary)),
+      ),
+      slider('Dehaze', grade.dehaze,
+          (GradeSettings g, int v) => g.copyWith(dehaze: v)),
       slider('Texture', grade.texture,
           (GradeSettings g, int v) => g.copyWith(texture: v)),
       slider('Clarity', grade.clarity,
           (GradeSettings g, int v) => g.copyWith(clarity: v)),
-      slider('Dehaze', grade.dehaze,
-          (GradeSettings g, int v) => g.copyWith(dehaze: v)),
       slider('Vignette', grade.vignette,
           (GradeSettings g, int v) => g.copyWith(vignette: v)),
       amountSlider('Grain', grade.grain,
           (GradeSettings g, int v) => g.copyWith(grain: v)),
       amountSlider('Glow', grade.glow,
           (GradeSettings g, int v) => g.copyWith(glow: v)),
+      const Padding(
+        padding: EdgeInsets.only(top: 12, bottom: 4),
+        child: Text('Color',
+            style: TextStyle(fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: VydraColors.textPrimary)),
+      ),
       slider('Saturation', grade.saturation,
           (GradeSettings g, int v) => g.copyWith(saturation: v)),
       slider('Vibrance', grade.vibrance,
@@ -43353,12 +43410,6 @@ class _EditorScreenState extends State<EditorScreen> {
           (GradeSettings g, int v) => g.copyWith(temperature: v)),
       slider('Tint', grade.tint,
           (GradeSettings g, int v) => g.copyWith(tint: v)),
-      slider('Whites', grade.whites,
-          (GradeSettings g, int v) => g.copyWith(whites: v)),
-      slider('Blacks', grade.blacks,
-          (GradeSettings g, int v) => g.copyWith(blacks: v)),
-      slider('Fade', grade.fade,
-          (GradeSettings g, int v) => g.copyWith(fade: v)),
       const SizedBox(height: 8),
       Wrap(
         spacing: 6,
@@ -43393,11 +43444,13 @@ class _EditorScreenState extends State<EditorScreen> {
         style: TextStyle(fontSize: 11, color: VydraColors.textTertiary),
       ),
       const SizedBox(height: 10),
-      const Text('Detail',
-          style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: VydraColors.textSecondary)),
+      const Padding(
+        padding: EdgeInsets.only(top: 12, bottom: 4),
+        child: Text('Detail',
+            style: TextStyle(fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: VydraColors.textPrimary)),
+      ),
       amountSlider('Sharpen', grade.sharpen,
           (GradeSettings g, int v) => g.copyWith(sharpen: v)),
       amountSlider('Noise reduction', grade.effNrLuminance,
