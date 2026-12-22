@@ -4214,7 +4214,15 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             } else {
                 0.5
             },
-            shadowGuard = dbl("shadowGuard")
+            shadowGuard = dbl("shadowGuard"),
+            texture = dbl("texture"),
+            dehaze = dbl("dehaze"),
+            glow = dbl("glow"),
+            vignetteMidpoint = if (map.containsKey("vignetteMidpoint")) dbl("vignetteMidpoint") else 0.5,
+            vignetteFeather = if (map.containsKey("vignetteFeather")) dbl("vignetteFeather") else 0.5,
+            vignetteRoundness = dbl("vignetteRoundness"),
+            grainSize = if (map.containsKey("grainSize")) dbl("grainSize") else 0.25,
+            grainRoughness = if (map.containsKey("grainRoughness")) dbl("grainRoughness") else 0.5
         )
     }
 
@@ -4236,7 +4244,11 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "${(spec.nrLuminance * 100).toInt()}_${(spec.nrColor * 100).toInt()}_" +
             "${(spec.nrDetail * 100).toInt()}_${(spec.shadowGuard * 100).toInt()}_" +
             "${(spec.sharpen * 100).toInt()}_${(spec.perspectiveH * 100).toInt()}_" +
-            "${(spec.perspectiveV * 100).toInt()}_$maskPart"
+            "${(spec.perspectiveV * 100).toInt()}_" +
+            "${(spec.texture * 100).toInt()}_${(spec.dehaze * 100).toInt()}_" +
+            "${(spec.glow * 100).toInt()}_${(spec.vignetteMidpoint * 100).toInt()}_" +
+            "${(spec.vignetteFeather * 100).toInt()}_${(spec.vignetteRoundness * 100).toInt()}_" +
+            "${(spec.grainSize * 100).toInt()}_${(spec.grainRoughness * 100).toInt()}_$maskPart"
     }
 
     /** Grades one still through the LUT and returns the graded
@@ -4685,7 +4697,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         @Suppress("UNCHECKED_CAST")
         val warp = layer["warp"] as? Map<String, Any?>
         val clarity = ((layer["clarity"] as? Number)
-            ?.toDouble() ?: 0.0).coerceIn(0.0, 1.0)
+            ?.toDouble() ?: 0.0).coerceIn(-1.0, 1.0)
+        val spatial = parseSpatial(layer["spatial"] as? Map<*, *>)
         @Suppress("UNCHECKED_CAST")
         val bgErase = layer["bgErase"] as? Map<String, Any?>
         @Suppress("UNCHECKED_CAST")
@@ -4696,7 +4709,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val maskPath = layer["maskPath"] as? String
         if (cube == null && qual == null && recolour == null &&
             vanish == null && liquify == null && warp == null &&
-            clarity <= 0.0 &&
+            clarity == 0.0 && spatial == null &&
             bgErase == null && enhancer == null &&
             skinRetouch == null
         ) return
@@ -4822,10 +4835,12 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             // No-ops safely with no face / missing model.
             stage = applySkinRetouch(stage, w, h, skinRetouch)
         }
-        if (clarity > 0.0) {
-            // Clarity (+95) midtone local contrast over the
-            // graded / qualified stage, before the dye — the
-            // HDR mockup's Clarity slider, real at last.
+        if (spatial != null) {
+            // Full spatial grade (texture/clarity/dehaze/
+            // vignette/grain/glow) — includes clarity, so
+            // applyClarity must not also run.
+            applySpatialStill(stage, w, h, spatial)
+        } else if (clarity != 0.0) {
             stage = applyClarity(stage, w, h, clarity)
         }
         if (recolour != null) {
@@ -8813,10 +8828,68 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         // gradeStill) — see noiseReductionPlanes. Nothing to
         // do here.
 
-        // 3. Clarity, then sharpen — sequential luma deltas.
-        if (spec.clarity > 0.0 || spec.sharpen > 0.0) {
+        // 2b. Dehaze (dark-channel prior, mirrors
+        // tools/color_grade.py _apply_dehaze).
+        if (spec.dehaze != 0.0) {
+            val patch = maxOf(3, minOf(15, minOf(w, h) / 16)).let { if (it % 2 == 0) it + 1 else it }
+            val rad = patch / 2
+            var dark = DoubleArray(n) { minOf(r[it], minOf(g[it], b[it])) }
+            // separable erosion (min filter)
+            val tmpD = DoubleArray(n)
+            for (y in 0 until h) for (x in 0 until w) {
+                var m = 1.0
+                for (k in -rad..rad) m = minOf(m, dark[y * w + (x + k).coerceIn(0, w - 1)])
+                tmpD[y * w + x] = m
+            }
+            val eroded = DoubleArray(n)
+            for (y in 0 until h) for (x in 0 until w) {
+                var m = 1.0
+                for (k in -rad..rad) m = minOf(m, tmpD[(y + k).coerceIn(0, h - 1) * w + x])
+                eroded[y * w + x] = m
+            }
+            dark = eroded
+            // airlight: mean colour of top 0.1% dark pixels
+            val sorted = dark.copyOf().also { it.sort() }
+            val thr = sorted[maxOf(0, (n * 0.999).toInt() - 1)]
+            var ar = 0.0; var ag = 0.0; var ab = 0.0; var cnt = 0
+            for (i in 0 until n) if (dark[i] >= thr) { ar += r[i]; ag += g[i]; ab += b[i]; cnt++ }
+            if (cnt > 0) { ar /= cnt; ag /= cnt; ab /= cnt }
+            ar = ar.coerceIn(0.25, 0.98); ag = ag.coerceIn(0.25, 0.98); ab = ab.coerceIn(0.25, 0.98)
+            if (spec.dehaze > 0.0) {
+                val omega = 0.85 * spec.dehaze
+                for (i in 0 until n) {
+                    val dn = (dark[i] / maxOf(ar, maxOf(ag, ab))).coerceIn(0.0, 1.0)
+                    var tr = (1.0 - omega * dn).coerceIn(0.18, 1.0)
+                    tr = maxOf(tr, 0.60 * dn)
+                    r[i] = ((r[i] - ar) / tr + ar).coerceIn(0.0, 1.0)
+                    g[i] = ((g[i] - ag) / tr + ag).coerceIn(0.0, 1.0)
+                    b[i] = ((b[i] - ab) / tr + ab).coerceIn(0.0, 1.0)
+                }
+            } else {
+                val veil = 0.65 * kotlin.math.abs(spec.dehaze)
+                for (i in 0 until n) {
+                    r[i] += (ar - r[i]) * veil; g[i] += (ag - g[i]) * veil; b[i] += (ab - b[i]) * veil
+                }
+            }
+        }
+
+        // 3. Texture, clarity, then sharpen — sequential luma deltas.
+        if (spec.texture != 0.0 || spec.clarity != 0.0 || spec.sharpen > 0.0) {
             var luma = DoubleArray(n) { lumaAt(it) }
-            if (spec.clarity > 0.0) {
+            if (spec.texture != 0.0) {
+                val fineT = gaussianBlurPlane(luma, w, h, maxOf(0.8, minSide * 0.0017))
+                val coarseT = gaussianBlurPlane(luma, w, h, maxOf(2.0, minSide * 0.00625))
+                val next = DoubleArray(n)
+                for (i in 0 until n) {
+                    val l = luma[i]
+                    val detail = (l - fineT[i]) + 0.5 * (fineT[i] - coarseT[i])
+                    val mid = 4.0 * l * (1.0 - l)
+                    val delta = (detail * mid * spec.texture * 0.75).coerceIn(-0.12, 0.12)
+                    next[i] = (l + delta).coerceIn(0.0, 1.0)
+                }
+                luma = next
+            }
+            if (spec.clarity != 0.0) {
                 val broad = boxBlurPlane(luma, w, h, broadRadius)
                 val next = DoubleArray(n)
                 for (i in 0 until n) {
@@ -8902,20 +8975,37 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             }
         }
 
-        // 5. Vignette.
-        if (spec.vignette > 0.0) {
+        // 5. Vignette (signed; shape midpoint/feather/roundness).
+        if (spec.vignette != 0.0) {
+            val pp = 2.0 + 1.5 * spec.vignetteRoundness
+            val expo = (1.65 - spec.vignetteFeather) / (0.5 + spec.vignetteMidpoint)
             for (y in 0 until h) {
-                val dy = if (h > 1) y.toDouble() / (h - 1) * 2 - 1 else 0.0
+                val dy = if (h > 1) kotlin.math.abs(y.toDouble() / (h - 1) * 2 - 1) else 0.0
                 for (x in 0 until w) {
-                    val dx = if (w > 1) x.toDouble() / (w - 1) * 2 - 1 else 0.0
-                    val r2 = (dx * dx + dy * dy) * 0.5
+                    val dx = if (w > 1) kotlin.math.abs(x.toDouble() / (w - 1) * 2 - 1) else 0.0
+                    val r2 = Math.pow((Math.pow(dx, pp) + Math.pow(dy, pp)) * 0.5, 2.0 / pp)
                     val falloff = (1.0 - spec.vignette * 0.85 *
-                        Math.pow(r2, 1.15)).coerceIn(0.05, 1.0)
+                        Math.pow(r2, expo)).coerceIn(0.05, 1.6)
                     val i = y * w + x
-                    r[i] *= falloff
-                    g[i] *= falloff
-                    b[i] *= falloff
+                    r[i] = (r[i] * falloff).coerceIn(0.0, 1.0)
+                    g[i] = (g[i] * falloff).coerceIn(0.0, 1.0)
+                    b[i] = (b[i] * falloff).coerceIn(0.0, 1.0)
                 }
+            }
+        }
+
+        // 5b. Glow: bright-pass blur, proportional screen.
+        if (spec.glow > 0.0) {
+            val glowRadius = maxOf(2.0, minSide * 0.03).toInt()
+            fun bright(plane: DoubleArray): DoubleArray =
+                DoubleArray(n) { val t = ((plane[it] - 0.55) / 0.4).coerceIn(0.0, 1.0); t * t * (3 - 2 * t) }
+            val br = boxBlurPlane(bright(r), w, h, glowRadius)
+            val bg = boxBlurPlane(bright(g), w, h, glowRadius)
+            val bb = boxBlurPlane(bright(b), w, h, glowRadius)
+            for (i in 0 until n) {
+                r[i] = (r[i] + (1 - r[i]) * br[i] * spec.glow * 0.6).coerceIn(0.0, 1.0)
+                g[i] = (g[i] + (1 - g[i]) * bg[i] * spec.glow * 0.6).coerceIn(0.0, 1.0)
+                b[i] = (b[i] + (1 - b[i]) * bb[i] * spec.glow * 0.6).coerceIn(0.0, 1.0)
             }
         }
 
@@ -8923,9 +9013,17 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         // still's grain is stable across refreshes).
         if (spec.grain > 0.0) {
             val random = java.util.Random(1337L)
+            val cellPx = maxOf(1, (1.0 + spec.grainSize * 7.0).toInt())
+            val cellNoise = HashMap<Long, Double>()
             for (i in 0 until n) {
-                val noise = (random.nextGaussian() +
-                    random.nextGaussian()) / 2.0
+                val cx = (i % w) / cellPx; val cy = (i / w) / cellPx
+                val key = cy.toLong() * 100000L + cx
+                val cellN = cellNoise.getOrPut(key) {
+                    val cr = java.util.Random(1337L + key * 2654435761L)
+                    (cr.nextGaussian() + cr.nextGaussian()) / 2.0
+                }
+                val pixN = (random.nextGaussian() + random.nextGaussian()) / 2.0
+                val noise = cellN * (1.0 - spec.grainRoughness * 0.5) + pixN * spec.grainRoughness * 0.5
                 val l = lumaAt(i)
                 val mid = 0.35 + 0.65 * 4.0 * l * (1.0 - l)
                 val d = noise * spec.grain * 0.065 * mid
