@@ -4190,6 +4190,7 @@ class MaskBlurRegion {
     required this.h,
     this.feather = 30,
     this.strength = 60,
+    this.mode = 'mask',
   });
 
   factory MaskBlurRegion.fromJson(Map<String, dynamic>? json) {
@@ -4207,6 +4208,7 @@ class MaskBlurRegion {
       h: readD('h', 0.5),
       feather: ((json['feather'] as num?)?.toInt() ?? 30).clamp(0, 100),
       strength: ((json['strength'] as num?)?.toInt() ?? 60).clamp(0, 100),
+      mode: (json['mode'] as String?) == 'lens' ? 'lens' : 'mask',
     );
   }
 
@@ -4219,9 +4221,14 @@ class MaskBlurRegion {
   final int feather;
   final int strength;
 
+  /// 'mask' blurs INSIDE the region; 'lens' (2026-12-25) keeps
+  /// the region sharp as the subject and disc-blurs OUTSIDE it
+  /// with highlight bloom — bokeh, not gaussian smear.
+  final String mode;
+
   String get signature =>
       '$shape,${x.toStringAsFixed(3)},${y.toStringAsFixed(3)},'
-      '${w.toStringAsFixed(3)},${h.toStringAsFixed(3)},$feather,$strength';
+      '${w.toStringAsFixed(3)},${h.toStringAsFixed(3)},$feather,$strength,$mode';
 
   MaskBlurRegion copyWith({
     String? shape,
@@ -4231,6 +4238,7 @@ class MaskBlurRegion {
     double? h,
     int? feather,
     int? strength,
+    String? mode,
   }) {
     return MaskBlurRegion(
       shape: shape ?? this.shape,
@@ -4240,6 +4248,7 @@ class MaskBlurRegion {
       h: h ?? this.h,
       feather: feather ?? this.feather,
       strength: strength ?? this.strength,
+      mode: mode ?? this.mode,
     );
   }
 
@@ -4252,6 +4261,7 @@ class MaskBlurRegion {
       'h': h,
       'feather': feather,
       'strength': strength,
+      if (mode != 'mask') 'mode': mode,
     };
   }
 
@@ -4266,6 +4276,7 @@ class MaskBlurRegion {
       'h': h,
       'feather': feather / 100.0,
       'strength': strength / 100.0,
+      'mode': mode,
     };
   }
 }

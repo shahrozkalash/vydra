@@ -3867,6 +3867,11 @@ class _EditorScreenState extends State<EditorScreen> {
   /// mask region (the drag's rectangle, in frame fractions).
   bool _maskDrawMode = false;
 
+  /// WB eyedropper arm (2026-12-25): while on, a stage tap
+  /// samples that spot as the neutral reference and sets
+  /// Temperature/Tint from it.
+  bool _wbPickArmed = false;
+
   /// The drag start, in frame fractions, while a mask drag is
   /// in flight on the stage.
   Offset? _maskDragStart;
@@ -25033,6 +25038,33 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
             ]),
             const SizedBox(height: 4),
+            Wrap(spacing: 6, runSpacing: 6, children: <Widget>[
+              GestureDetector(
+                onTap: () => setState(() {
+                  _wbPickArmed = !_wbPickArmed;
+                  if (_wbPickArmed) _maskDrawMode = false;
+                }),
+                child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                            color: _wbPickArmed
+                                ? VydraColors.accent
+                                : VydraColors.border)),
+                    child: Text(
+                        _wbPickArmed
+                            ? 'Tap a grey/white spot…'
+                            : 'WB eyedropper',
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: _wbPickArmed
+                                ? VydraColors.accent
+                                : VydraColors.textSecondary))),
+              ),
+            ]),
+            const SizedBox(height: 4),
             slider(
               'Saturation',
               _grade.saturation,
@@ -30197,6 +30229,22 @@ class _EditorScreenState extends State<EditorScreen> {
                 _persistMaskBlur();
               },
             ),
+            _panelActionChip(
+              'Mask',
+              selected: region.mode != 'lens',
+              onTap: () {
+                updateRegion(region.copyWith(mode: 'mask'));
+                _persistMaskBlur();
+              },
+            ),
+            _panelActionChip(
+              'Lens',
+              selected: region.mode == 'lens',
+              onTap: () {
+                updateRegion(region.copyWith(mode: 'lens'));
+                _persistMaskBlur();
+              },
+            ),
             TextButton(
               onPressed: _maskBlur == null
                   ? null
@@ -30238,8 +30286,12 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
         const SizedBox(height: 6),
         const Text(
-          'The grade pass blurs inside the region with a '
-          'feathered edge; the preview still shows the same blur.',
+          region.mode == 'lens'
+              ? 'Lens: the region stays sharp as the subject; '
+                  'outside it disc-blurs with bokeh bloom.'
+              : 'The grade pass blurs inside the region with a '
+                  'feathered edge; the preview still shows the '
+                  'same blur.',
           style: TextStyle(
             fontSize: 11,
             color: VydraColors.textTertiary,
@@ -44692,7 +44744,9 @@ class _EditorScreenState extends State<EditorScreen> {
             // stack below first (web twin of the native pass).
             // Without this the Dehaze slider did nothing on web.
             ui.Image gradeSource = below;
-            if (grade.dehaze != 0 || grade.defringe > 0 || grade.nrAuto > 0) {
+            if (grade.dehaze != 0 || grade.defringe > 0 || grade.nrAuto > 0 ||
+                grade.texture != 0 || grade.clarity != 0 ||
+                grade.grain > 0 || grade.glow > 0) {
               final ByteData? raw = await below.toByteData(
                   format: ui.ImageByteFormat.rawRgba);
               if (raw != null) {
@@ -44705,6 +44759,23 @@ class _EditorScreenState extends State<EditorScreen> {
                 }
                 if (grade.dehaze != 0) {
                   px = applyDehazeRgba(px, w, h, grade.dehaze);
+                }
+                // Texture/Clarity/Grain/Glow web twins
+                // (2026-12-25): spatial, so the grade matrix
+                // dropped all four sliders on web before this.
+                if (grade.texture != 0) {
+                  px = applyTextureRgba(px, w, h, grade.texture);
+                }
+                if (grade.clarity != 0) {
+                  px = applyClarityRgba(px, w, h, grade.clarity);
+                }
+                if (grade.glow > 0) {
+                  px = applyGlowRgba(px, w, h, grade.glow);
+                }
+                if (grade.grain > 0) {
+                  px = applyGrainRgba(px, w, h, grade.grain,
+                      size: grade.grainSize,
+                      roughness: grade.grainRoughness);
                 }
                 gradeSource = await _imageFromRgba(px, w, h);
               }
@@ -46196,6 +46267,71 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// WB eyedropper tap (2026-12-25): sample a 7x7 patch of
+  /// the current still at the tapped frame fraction, reject
+  /// clipped/dark spots plainly, else set Temperature/Tint to
+  /// neutralise it. Twin of white_balance_tools.py.
+  Future<void> _wbPickTap(double fx, double fy) async {
+    setState(() {
+      _wbPickArmed = false;
+    });
+    final String? still = await _currentStillSourcePath();
+    if (!mounted) return;
+    if (still == null) {
+      _showSnack(context, 'Import media first');
+      return;
+    }
+    try {
+      final Uint8List bytes = await File(still).readAsBytes();
+      final ui.Codec codec = await ui.instantiateImageCodec(bytes);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      final ByteData? px = await frame.image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      final int iw = frame.image.width;
+      final int ih = frame.image.height;
+      frame.image.dispose();
+      codec.dispose();
+      if (px == null || !mounted) return;
+      final int cx = (fx * (iw - 1)).round();
+      final int cy = (fy * (ih - 1)).round();
+      final List<double> rs = <double>[];
+      final List<double> gs = <double>[];
+      final List<double> bs = <double>[];
+      for (int dy = -3; dy <= 3; dy++) {
+        for (int dx = -3; dx <= 3; dx++) {
+          final int x = (cx + dx).clamp(0, iw - 1).toInt();
+          final int y = (cy + dy).clamp(0, ih - 1).toInt();
+          final int o = (y * iw + x) * 4;
+          rs.add(px.getUint8(o) / 255.0);
+          gs.add(px.getUint8(o + 1) / 255.0);
+          bs.add(px.getUint8(o + 2) / 255.0);
+        }
+      }
+      double median(List<double> v) {
+        final List<double> sorted = List<double>.of(v)..sort();
+        return sorted[sorted.length ~/ 2];
+      }
+
+      final ({int temperature, int tint, String? reason}) wb =
+          wbEyedropperTempTint(median(rs), median(gs), median(bs));
+      if (wb.reason != null) {
+        _showSnack(context, wb.reason!);
+        return;
+      }
+      _setGrade(_grade.copyWith(
+          temperature: wb.temperature, tint: wb.tint));
+      _persistGrade();
+      _showSnack(context,
+          'White balance set: Temperature ${wb.temperature}, '
+          'Tint ${wb.tint}');
+    } catch (_) {
+      if (mounted) {
+        _showSnack(context, 'Could not read that frame');
+      }
+    }
+  }
+
   /// The mask-blur stage layers (Color tab): the region
   /// outline over the picture, plus — in draw mode — the drag
   /// surface that sets the region. [constraints] are the stage
@@ -46217,6 +46353,16 @@ class _EditorScreenState extends State<EditorScreen> {
             painter: _MaskRegionPainter(_maskBlur!),
           ),
         ),
+      if (_wbPickArmed)
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (TapUpDetails details) {
+              final Offset f = frac(details.localPosition);
+              _wbPickTap(f.dx, f.dy);
+            },
+          ),
+        ),
       if (_maskDrawMode)
         Positioned.fill(
           child: GestureDetector(
@@ -46233,6 +46379,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   h: 0,
                   feather: _maskBlur?.feather ?? 30,
                   strength: _maskBlur?.strength ?? 60,
+                  mode: _maskBlur?.mode ?? 'mask',
                 );
               });
             },

@@ -719,6 +719,25 @@ List<int> buildComposedGradeLut(
 /// toolbox's curve-based tone alignment. Bounded adaptation,
 /// stated plainly: same targets and same knob projection, from
 /// summary statistics instead of full histograms.
+/// Exact inversion of the temperature/tint ratio gains
+/// (2026-12-25 v2): desired gains g satisfy
+/// ln(gr/gg) = 0.22t + 0.18ti and ln(gb/gg) = -0.26t + 0.18ti
+/// (tint's 0.06 R/B terms included), a 2x2 linear system in log
+/// space. The old projection ignored tint in R/B and recovered
+/// tint from the green residual alone — round-trip error up to
+/// 30 tint slider points at strong tint; exact solve is 0.
+({double temperature, double tint}) projectTempTint(
+    double gr, double gg, double gb) {
+  final double lr = math.log(math.max(gr, 1e-6));
+  final double lg = math.log(math.max(gg, 1e-6));
+  final double lb = math.log(math.max(gb, 1e-6));
+  final double t = ((lr - lb) / 0.48).clamp(-1.0, 1.0).toDouble();
+  final double ti = ((0.26 * (lr - lg) + 0.22 * (lb - lg)) / 0.0864)
+      .clamp(-1.0, 1.0)
+      .toDouble();
+  return (temperature: t, tint: ti);
+}
+
 GradeSettings continuityCorrectionGrade(
   FrameAnalysis reference,
   FrameAnalysis clip,
@@ -745,15 +764,10 @@ GradeSettings continuityCorrectionGrade(
       relB /= mean;
     }
   }
-  final double ratioRb = relR / math.max(relB, 1e-6);
-  double temperature = math.log(ratioRb) / 0.48;
-  temperature = temperature.clamp(-1.0, 1.0).toDouble();
-  final double predR = math.exp(0.22 * temperature);
-  final double predB = math.exp(-0.26 * temperature);
-  final double common = 0.5 * (relR / predR + relB / predB);
-  final double greenTarget = common > 1e-6 ? relG / common : 1.0;
-  double tint = -math.log(greenTarget) / 0.12;
-  tint = tint.clamp(-1.0, 1.0).toDouble();
+  final ({double temperature, double tint}) proj =
+      projectTempTint(relR, relG, relB);
+  final double temperature = proj.temperature;
+  final double tint = proj.tint;
   final double refSpread = reference.p95Luma - reference.p5Luma;
   final double clipSpread = clip.p95Luma - clip.p5Luma;
   int contrast = 0;
@@ -1414,4 +1428,341 @@ Uint8List applyAutoNrRgba(Uint8List rgba, int w, int h, int amount) {
     out[o + 2] = ((y[i] + 1.773 * cbv).clamp(0.0, 1.0) * 255).round();
   }
   return out;
+}
+
+/// Web spatial grade passes (2026-12-25): Texture / Clarity /
+/// Grain / Glow are spatial, so the web grade matrix cannot carry
+/// them and the browser compositor silently dropped all four
+/// sliders (the "web-drop" gap; Dehaze/Defringe/AutoNR got their
+/// RGBA twins on 2026-12-22/24). These mirror the native GL
+/// shader's formulas (NativeMedia FRAGMENT_SHADER) on raw RGBA:
+/// texture = fine+mid detail, clarity = wide detail, both
+/// midtone-weighted and halo-clamped; glow = bright-pass screen;
+/// grain = seeded cell noise, midtone-weighted. Amounts are the
+/// slider values; 0 = exact identity, alpha untouched.
+Float64List _lumaPlane(Uint8List rgba, int n) {
+  final Float64List y = Float64List(n);
+  for (int i = 0; i < n; i++) {
+    final int o = i * 4;
+    y[i] = (0.2126 * rgba[o] + 0.7152 * rgba[o + 1] +
+            0.0722 * rgba[o + 2]) /
+        255.0;
+  }
+  return y;
+}
+
+Float64List _boxBlurPlane(Float64List src, int w, int h, int rad,
+    {int passes = 2}) {
+  if (rad <= 0) return Float64List.fromList(src);
+  int refl(int v, int m) {
+    if (m <= 1) return 0;
+    while (v < 0 || v >= m) {
+      v = v < 0 ? -v : 2 * m - 2 - v;
+    }
+    return v;
+  }
+
+  Float64List cur = src;
+  for (int pass = 0; pass < passes; pass++) {
+    final Float64List tmp = Float64List(w * h);
+    for (int yy = 0; yy < h; yy++) {
+      for (int xx = 0; xx < w; xx++) {
+        double s = 0;
+        for (int dx = -rad; dx <= rad; dx++) {
+          s += cur[yy * w + refl(xx + dx, w)];
+        }
+        tmp[yy * w + xx] = s / (2 * rad + 1);
+      }
+    }
+    final Float64List out = Float64List(w * h);
+    for (int yy = 0; yy < h; yy++) {
+      for (int xx = 0; xx < w; xx++) {
+        double s = 0;
+        for (int dy = -rad; dy <= rad; dy++) {
+          s += tmp[refl(yy + dy, h) * w + xx];
+        }
+        out[yy * w + xx] = s / (2 * rad + 1);
+      }
+    }
+    cur = out;
+  }
+  return cur;
+}
+
+Uint8List _applyLumaDelta(Uint8List rgba, int w, int h,
+    Float64List delta) {
+  final Uint8List out = Uint8List.fromList(rgba);
+  final int n = w * h;
+  for (int i = 0; i < n; i++) {
+    if (delta[i] == 0) continue;
+    final int o = i * 4;
+    final double l = (0.2126 * rgba[o] + 0.7152 * rgba[o + 1] +
+            0.0722 * rgba[o + 2]) /
+        255.0;
+    final double nl = (l + delta[i]).clamp(0.0, 1.0).toDouble();
+    for (int c = 0; c < 3; c++) {
+      final double v = rgba[o + c] / 255.0;
+      final double nv = l > 0.00001
+          ? (v * nl / l).clamp(0.0, 1.0).toDouble()
+          : (v + delta[i]).clamp(0.0, 1.0).toDouble();
+      out[o + c] = (nv * 255).round();
+    }
+  }
+  return out;
+}
+
+/// Texture slider -100..100 on RGBA (web twin of the GL pass).
+Uint8List applyTextureRgba(Uint8List rgba, int w, int h, int amount) {
+  if (amount == 0 || w < 3 || h < 3) return rgba;
+  final double a = (amount / 100.0).clamp(-1.0, 1.0).toDouble();
+  final int n = w * h;
+  final Float64List y = _lumaPlane(rgba, n);
+  final int fineRad = math.max(1, (math.min(w, h) * 0.004).round());
+  final int wideRad = math.max(2, (math.min(w, h) * 0.02).round());
+  final Float64List fine = _boxBlurPlane(y, w, h, fineRad);
+  final Float64List wide = _boxBlurPlane(y, w, h, wideRad);
+  final Float64List delta = Float64List(n);
+  for (int i = 0; i < n; i++) {
+    final double detail = (y[i] - fine[i]) + 0.5 * (fine[i] - wide[i]);
+    final double mid = 4 * y[i] * (1 - y[i]);
+    delta[i] = (detail * mid * a * 0.75).clamp(-0.12, 0.12).toDouble();
+  }
+  return _applyLumaDelta(rgba, w, h, delta);
+}
+
+/// Clarity slider -100..100 on RGBA (web twin of the GL pass).
+Uint8List applyClarityRgba(Uint8List rgba, int w, int h, int amount) {
+  if (amount == 0 || w < 3 || h < 3) return rgba;
+  final double a = (amount / 100.0).clamp(-1.0, 1.0).toDouble();
+  final int n = w * h;
+  final Float64List y = _lumaPlane(rgba, n);
+  final int wideRad = math.max(2, (math.min(w, h) * 0.02).round());
+  final Float64List wide = _boxBlurPlane(y, w, h, wideRad);
+  final Float64List delta = Float64List(n);
+  for (int i = 0; i < n; i++) {
+    final double mid = 4 * y[i] * (1 - y[i]);
+    delta[i] =
+        ((y[i] - wide[i]) * mid * a * 1.25).clamp(-0.1765, 0.1765).toDouble();
+  }
+  return _applyLumaDelta(rgba, w, h, delta);
+}
+
+/// Glow slider 0..100 on RGBA: bright-pass blur screened back,
+/// same recipe as the GL/CPU passes.
+Uint8List applyGlowRgba(Uint8List rgba, int w, int h, int amount) {
+  if (amount <= 0 || w < 3 || h < 3) return rgba;
+  final double a = (amount / 100.0).clamp(0.0, 1.0).toDouble();
+  final int n = w * h;
+  final int rad = math.max(2, (math.min(w, h) * 0.03).round());
+  final List<Float64List> bright = <Float64List>[];
+  for (int c = 0; c < 3; c++) {
+    final Float64List plane = Float64List(n);
+    for (int i = 0; i < n; i++) {
+      final double v = rgba[i * 4 + c] / 255.0;
+      final double t = ((v - 0.55) / 0.4).clamp(0.0, 1.0).toDouble();
+      plane[i] = t * t * (3 - 2 * t);
+    }
+    bright.add(_boxBlurPlane(plane, w, h, rad));
+  }
+  final Uint8List out = Uint8List.fromList(rgba);
+  for (int i = 0; i < n; i++) {
+    for (int c = 0; c < 3; c++) {
+      final int o = i * 4 + c;
+      final double v = rgba[o] / 255.0;
+      final double screened = 1 - (1 - v) * (1 - bright[c][i] * a * 0.6);
+      out[o] = ((v * (1 - a) + screened * a).clamp(0.0, 1.0) * 255).round();
+    }
+  }
+  return out;
+}
+
+/// Grain slider 0..100 (+ size/roughness detail) on RGBA: seeded
+/// cell noise, midtone-weighted, stable across refreshes — the
+/// web twin of the GL/CPU grain. Roughness mixes a second hash
+/// octave, like the shader's two-hash sum.
+Uint8List applyGrainRgba(Uint8List rgba, int w, int h, int amount,
+    {int size = 25, int roughness = 50}) {
+  if (amount <= 0 || w < 1 || h < 1) return rgba;
+  final double a = (amount / 100.0).clamp(0.0, 1.0).toDouble();
+  final double cellPx = 1.0 + (size / 100.0) * 7.0;
+  final double rough = (roughness / 100.0).clamp(0.0, 1.0).toDouble();
+  double hash(int cx, int cy, int salt) {
+    int v = (cx * 374761393 + cy * 668265263 + salt * 974634211) & 0x7fffffff;
+    v = ((v ^ (v >> 13)) * 1274126177) & 0x7fffffff;
+    return ((v ^ (v >> 16)) & 0xffff) / 65535.0;
+  }
+
+  // Bilinear value noise (2026-12-25 v2): the old cell noise was
+  // hard squares — 64% of horizontal steps exactly zero, the rest
+  // a cliff (p99 step 0.83). Smoothstep-interpolating the same
+  // cell hashes gives continuous grain (p99 step 0.37, no zero
+  // steps); amplitude rescaled x1.34 so grain std is unchanged.
+  double valueNoise(double fx, double fy, int salt) {
+    final int ix = fx.floor();
+    final int iy = fy.floor();
+    final double tx = fx - ix;
+    final double ty = fy - iy;
+    final double sx = tx * tx * (3 - 2 * tx);
+    final double sy = ty * ty * (3 - 2 * ty);
+    final double top =
+        hash(ix, iy, salt) * (1 - sx) + hash(ix + 1, iy, salt) * sx;
+    final double bottom = hash(ix, iy + 1, salt) * (1 - sx) +
+        hash(ix + 1, iy + 1, salt) * sx;
+    return top * (1 - sy) + bottom * sy;
+  }
+
+  final Uint8List out = Uint8List.fromList(rgba);
+  for (int yy = 0; yy < h; yy++) {
+    for (int xx = 0; xx < w; xx++) {
+      final int i = yy * w + xx;
+      final int o = i * 4;
+      final double l = (0.2126 * rgba[o] + 0.7152 * rgba[o + 1] +
+              0.0722 * rgba[o + 2]) /
+          255.0;
+      final double fx = xx / cellPx - 0.5;
+      final double fy = yy / cellPx - 0.5;
+      final double noise = (valueNoise(fx, fy, 17) +
+              rough * valueNoise(fx, fy, 29) -
+              (0.5 + 0.5 * rough)) *
+          1.34;
+      final double mid = 0.35 + 0.65 * 4 * l * (1 - l);
+      final double d = noise * a * 0.065 * mid * 255;
+      for (int c = 0; c < 3; c++) {
+        out[o + c] = (rgba[o + c] + d).round().clamp(0, 255).toInt();
+      }
+    }
+  }
+  return out;
+}
+
+/// Lens-blur region on RGBA (2026-12-25): the drawn region is
+/// the sharp subject; OUTSIDE it a disc-aperture blur with
+/// highlight bloom makes bokeh, feathered at the region edge.
+/// Web twin of the native mask pass's lens mode; the full
+/// depth-layered engine is tools/lens_blur_tools.py.
+Uint8List applyLensBlurRegionRgba(Uint8List rgba, int w, int h,
+    {required bool oval,
+    required double x,
+    required double y,
+    required double rw,
+    required double rh,
+    required int feather,
+    required int strength}) {
+  if (strength <= 0 || w < 3 || h < 3) return rgba;
+  final double s = (strength / 100.0).clamp(0.0, 1.0).toDouble();
+  final int rad = math.max(2, (math.min(w, h) * 0.06 * s).round());
+  final int n = w * h;
+  // Disc blur via two box passes on highlight-boosted planes:
+  // bright points spread into discs instead of fading out.
+  final List<Float64List> blurred = <Float64List>[];
+  for (int c = 0; c < 3; c++) {
+    final Float64List plane = Float64List(n);
+    for (int i = 0; i < n; i++) {
+      final double v = rgba[i * 4 + c] / 255.0;
+      final double spec =
+          ((v - 0.70) / 0.30).clamp(0.0, 1.0).toDouble();
+      plane[i] = v * (1 + 3.9 * spec * spec);
+    }
+    // Three narrower box passes round the kernel (2026-12-25
+    // v2): impulse corner/edge ratio 0.52 -> 0.41, diagonal
+    // response closer to the axis response — bokeh reads as a
+    // disc, not a rounded square.
+    blurred.add(_boxBlurPlane(plane, w, h, (rad * 2 / 3).ceil(),
+        passes: 3));
+  }
+  final double aspect = w / h;
+  final double cx = (x + rw / 2) * aspect;
+  final double cy = y + rh / 2;
+  final double hx = rw / 2 * aspect;
+  final double hy = rh / 2;
+  final double featherDist =
+      math.max(feather / 100.0, 0.001) * math.min(hx, hy);
+  final double blendScale = 0.25 + 0.75 * s;
+  final Uint8List out = Uint8List.fromList(rgba);
+  for (int yy = 0; yy < h; yy++) {
+    final double oy = h > 1 ? yy / (h - 1) : 0.0;
+    for (int xx = 0; xx < w; xx++) {
+      final double ox = w > 1 ? xx / (w - 1) : 0.0;
+      final double px = ox * aspect;
+      double sd;
+      if (oval) {
+        final double qx = (px - cx) / hx;
+        final double qy = (oy - cy) / hy;
+        sd = (math.sqrt(qx * qx + qy * qy) - 1.0) * math.min(hx, hy);
+      } else {
+        final double qx = (px - cx).abs() - hx;
+        final double qy = (oy - cy).abs() - hy;
+        sd = math.sqrt(math.max(qx, 0.0) * math.max(qx, 0.0) +
+                math.max(qy, 0.0) * math.max(qy, 0.0)) +
+            math.min(math.max(qx, qy), 0.0);
+      }
+      // Lens mode inverts the mask weight: sharp inside the
+      // region, blurred outside it.
+      final double t =
+          ((sd + featherDist) / (2 * featherDist)).clamp(0.0, 1.0).toDouble();
+      final double weight = t * t * (3 - 2 * t);
+      if (weight <= 0) continue;
+      final int i = yy * w + xx;
+      final double amt = weight * blendScale;
+      for (int c = 0; c < 3; c++) {
+        final int o = i * 4 + c;
+        final double v = rgba[o] / 255.0;
+        final double b = blurred[c][i].clamp(0.0, 1.0).toDouble();
+        out[o] = ((v + (b - v) * amt).clamp(0.0, 1.0) * 255).round();
+      }
+    }
+  }
+  return out;
+}
+
+/// WB eyedropper (2026-12-25): a tapped neutral sample (sRGB
+/// 0..1) -> Temperature/Tint slider values that neutralise it,
+/// projected through the same ratio-gain inversion as
+/// continuityCorrectionGrade. Returns null with [reason] set when
+/// the sample cannot carry the illuminant — clipped highlights
+/// have lost their channel ratios and near-black is noise; the
+/// old toolbox eyedropper accepted both. Twin of
+/// white_balance_tools.py eyedropper_wb's validation.
+({int temperature, int tint, String? reason}) wbEyedropperTempTint(
+    double r, double g, double b) {
+  final double mx = math.max(r, math.max(g, b));
+  if (mx > 0.985) {
+    return (
+      temperature: 0,
+      tint: 0,
+      reason: 'That spot is clipped white. Tap a grey or '
+          'off-white area that still has detail.'
+    );
+  }
+  double lin(double v) => v <= 0.04045
+      ? v / 12.92
+      : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
+  final double lr = lin(r), lg = lin(g), lb = lin(b);
+  final double luma = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+  if (luma < 0.01) {
+    return (
+      temperature: 0,
+      tint: 0,
+      reason: 'That spot is too dark. Tap a brighter neutral area.'
+    );
+  }
+  // Gains that neutralise the sample, overall scale divided out.
+  double gr = lg / math.max(lr, 1e-4);
+  double gg = 1.0;
+  double gb = lg / math.max(lb, 1e-4);
+  final double mean = (gr + gg + gb) / 3.0;
+  gr /= mean;
+  gg /= mean;
+  gb /= mean;
+  double clampSlider(double v) =>
+      v < -100.0 ? -100.0 : (v > 100.0 ? 100.0 : v);
+  final ({double temperature, double tint}) proj =
+      projectTempTint(gr, gg, gb);
+  final double temperature = proj.temperature;
+  final double tint = proj.tint;
+  return (
+    temperature: clampSlider(temperature * 100).round(),
+    tint: clampSlider(tint * 100).round(),
+    reason: null
+  );
 }

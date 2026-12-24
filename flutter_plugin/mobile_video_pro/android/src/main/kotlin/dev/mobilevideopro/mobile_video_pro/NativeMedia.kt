@@ -3771,7 +3771,10 @@ internal class NativeMediaEngine(
         val w: Double,
         val h: Double,
         val feather: Double,
-        val strength: Double
+        val strength: Double,
+        // 'mask' blurs inside; 'lens' keeps the region sharp
+        // and disc-blurs outside it (bokeh, 2026-12-25).
+        val mode: String = "mask"
     )
 
     data class SpatialSpec(
@@ -4241,6 +4244,10 @@ internal class NativeMediaEngine(
                     GLES20.glUniform4f(uMaskParams, 0f, 0f, 0f, 0f)
                 }
                 GLES20.glUniform1f(
+                    GLES20.glGetUniformLocation(program, "uMaskLens"),
+                    if (mask?.mode == "lens") 1f else 0f
+                )
+                GLES20.glUniform1f(
                     uAspect, outW.toDouble().toFloat() / outH.toDouble().toFloat()
                 )
                 GLES20.glEnableVertexAttribArray(aPosition)
@@ -4378,6 +4385,7 @@ internal class NativeMediaEngine(
             uniform float uGrainSeed;
             uniform vec4 uMaskRect;
             uniform vec4 uMaskParams;
+            uniform float uMaskLens;
             uniform float uAspect;
             vec3 sampleAt(vec2 uv) {
                 vec2 rotated = uTexRot * (uv - 0.5) + 0.5;
@@ -4398,6 +4406,39 @@ internal class NativeMediaEngine(
             }
             float luma(vec3 c) {
                 return dot(c, vec3(0.2126, 0.7152, 0.0722));
+            }
+            vec3 discAt(vec2 uv, vec2 texel) {
+                // Aperture disc: filled ring taps with highlight
+                // boost, so bright points bloom into bokeh
+                // discs. Three rings (2026-12-25 v2) — the old
+                // single outer ring + centre made donut bokeh
+                // (hollow inside). Tap weight scales with ring
+                // radius so each annulus contributes its area.
+                vec3 acc = vec3(0.0);
+                float wsum = 0.0;
+                for (int ring = 0; ring < 3; ring++) {
+                    float rr = ring == 0 ? 1.0
+                        : ring == 1 ? 0.66 : 0.33;
+                    int taps = ring == 0 ? 12 : ring == 1 ? 8 : 4;
+                    float phase = float(ring) * 0.26;
+                    for (int i = 0; i < 12; i++) {
+                        if (i >= taps) break;
+                        float a = phase + float(i) * 6.2831853
+                            / float(taps);
+                        vec2 off = vec2(cos(a), sin(a)) * texel
+                            * rr;
+                        vec3 c = sampleAt(uv + off);
+                        float spec = clamp(
+                            (luma(c) - 0.70) / 0.30, 0.0, 1.0);
+                        acc += c * (1.0 + 3.9 * spec * spec) * rr;
+                        wsum += rr;
+                    }
+                }
+                vec3 c0 = sampleAt(uv);
+                float spec0 = clamp((luma(c0) - 0.70) / 0.30,
+                    0.0, 1.0);
+                acc += c0 * (1.0 + 3.9 * spec0 * spec0) * 0.33;
+                return clamp(acc / (wsum + 0.33), 0.0, 1.0);
             }
             float luma601(vec3 c) {
                 return dot(c, vec3(0.299, 0.587, 0.114));
@@ -4611,8 +4652,11 @@ internal class NativeMediaEngine(
                         min(halfA.x, halfA.y);
                     float weight = 1.0 - smoothstep(
                         -featherDist, featherDist, sd);
+                    if (uMaskLens > 0.5) weight = 1.0 - weight;
                     if (weight > 0.0) {
-                        vec3 wide = blurAt(suv, uMaskTexel);
+                        vec3 wide = uMaskLens > 0.5
+                            ? discAt(suv, uMaskTexel)
+                            : blurAt(suv, uMaskTexel);
                         col = mix(col, wide, weight *
                             (0.25 + 0.75 * uMaskParams.z));
                         l = luma(col);

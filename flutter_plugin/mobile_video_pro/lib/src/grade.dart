@@ -169,6 +169,7 @@ class MaskBlurSpec {
     required this.h,
     required this.feather,
     required this.strength,
+    this.mode = 'mask',
   });
 
   final String shape;
@@ -178,6 +179,10 @@ class MaskBlurSpec {
   final double h;
   final double feather;
   final double strength;
+
+  /// 'mask' blurs inside; 'lens' keeps the region sharp and
+  /// disc-blurs outside it (bokeh). 2026-12-25.
+  final String mode;
 
   static MaskBlurSpec fromMap(Map<String, Object?> map) {
     double read(String key) {
@@ -193,6 +198,7 @@ class MaskBlurSpec {
       h: read('h'),
       feather: read('feather'),
       strength: read('strength'),
+      mode: map['mode'] as String? ?? 'mask',
     );
   }
 
@@ -204,6 +210,7 @@ class MaskBlurSpec {
         'h': h,
         'feather': feather,
         'strength': strength,
+        'mode': mode,
       };
 }
 

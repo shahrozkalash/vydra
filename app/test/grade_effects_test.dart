@@ -1,6 +1,7 @@
 // Effects tabs round 2026-12-22: signed Texture/Clarity/
 // Dehaze/Vignette, Glow, vignette shape, grain detail.
 import 'package:flutter_test/flutter_test.dart';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:vydra/grade_lut.dart';
 import 'package:vydra/project.dart';
@@ -9,6 +10,7 @@ void main() {
   dehazeTests();
   defringeTests();
   autoNrTests();
+  threeToolsTests();
   test('signed effects round-trip JSON', () {
     const GradeSettings g = GradeSettings(
       texture: -40, clarity: -25, dehaze: 14, glow: 30,
@@ -177,5 +179,151 @@ void autoNrTests() {
     expect(estimateNoiseSigmaLevelsRgba(noisy, w, h), greaterThan(5));
     expect(mae(applyAutoNrRgba(noisy, w, h, 100)),
         lessThan(mae(noisy) * 0.6));
+  });
+}
+
+void threeToolsTests() {
+  // 2026-12-25: Texture/Clarity/Grain/Glow web RGBA twins,
+  // lens-blur region, WB eyedropper projection + rejection.
+  Uint8List checker(int w, int h) {
+    final Uint8List px = Uint8List(w * h * 4);
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        final int o = (y * w + x) * 4;
+        final int v = ((x ~/ 4) + (y ~/ 4)) % 2 == 0 ? 90 : 170;
+        px[o] = v; px[o + 1] = v; px[o + 2] = v; px[o + 3] = 255;
+      }
+    }
+    return px;
+  }
+
+  double spread(Uint8List px) {
+    double mean = 0;
+    final int n = px.length ~/ 4;
+    for (int i = 0; i < n; i++) {
+      mean += px[i * 4];
+    }
+    mean /= n;
+    double v = 0;
+    for (int i = 0; i < n; i++) {
+      final double d = px[i * 4] - mean;
+      v += d * d;
+    }
+    return v / n;
+  }
+
+  test('web spatial twins: identity at 0, texture/clarity bite', () {
+    final Uint8List px = checker(64, 64);
+    expect(applyTextureRgba(px, 64, 64, 0), px);
+    expect(applyClarityRgba(px, 64, 64, 0), px);
+    expect(applyGrainRgba(px, 64, 64, 0), px);
+    expect(applyGlowRgba(px, 64, 64, 0), px);
+    expect(spread(applyTextureRgba(px, 64, 64, 100)),
+        greaterThan(spread(px)));
+    expect(spread(applyTextureRgba(px, 64, 64, -100)),
+        lessThan(spread(px)));
+    expect(spread(applyClarityRgba(px, 64, 64, 100)),
+        greaterThan(spread(px)));
+    // Grain adds variance on a flat field, deterministically.
+    final Uint8List flat = Uint8List(64 * 64 * 4);
+    for (int i = 0; i < 64 * 64; i++) {
+      flat[i * 4] = 128; flat[i * 4 + 1] = 128;
+      flat[i * 4 + 2] = 128; flat[i * 4 + 3] = 255;
+    }
+    final Uint8List grained = applyGrainRgba(flat, 64, 64, 80);
+    expect(spread(grained), greaterThan(0));
+    expect(applyGrainRgba(flat, 64, 64, 80), grained);
+    // Glow lifts around a bright block, identity elsewhere-ish.
+    final Uint8List bright = Uint8List.fromList(flat);
+    for (int y = 28; y < 36; y++) {
+      for (int x = 28; x < 36; x++) {
+        final int o = (y * 64 + x) * 4;
+        bright[o] = 255; bright[o + 1] = 255; bright[o + 2] = 255;
+      }
+    }
+    final Uint8List glowed = applyGlowRgba(bright, 64, 64, 100);
+    expect(glowed[(32 * 64 + 44) * 4],
+        greaterThan(bright[(32 * 64 + 44) * 4]));
+  });
+
+  test('lens region: inside sharp, outside blurred, mode JSON', () {
+    final Uint8List px = checker(96, 96);
+    final Uint8List out = applyLensBlurRegionRgba(px, 96, 96,
+        oval: false, x: 0.25, y: 0.25, rw: 0.5, rh: 0.5,
+        feather: 20, strength: 100);
+    // Centre pixel unchanged; corner smoothed toward mean.
+    expect(out[(48 * 96 + 48) * 4], px[(48 * 96 + 48) * 4]);
+    expect((out[0] - 130).abs(), lessThan((px[0] - 130).abs()));
+    const MaskBlurRegion lens = MaskBlurRegion(
+        shape: 'oval', x: 0.2, y: 0.2, w: 0.6, h: 0.6,
+        mode: 'lens');
+    final MaskBlurRegion back =
+        MaskBlurRegion.fromJson(lens.toJson());
+    expect(back.mode, 'lens');
+    expect(back.signature, lens.signature);
+    expect(lens.toSpatialMap()['mode'], 'lens');
+    // Old JSON without mode loads as mask.
+    expect(
+        MaskBlurRegion.fromJson(<String, dynamic>{
+          'shape': 'rect', 'x': 0.1, 'y': 0.1, 'w': 0.5, 'h': 0.5
+        }).mode,
+        'mask');
+  });
+
+  test('wb eyedropper: neutral zero, warm cast cools, rejects', () {
+    final neutral = wbEyedropperTempTint(0.5, 0.5, 0.5);
+    expect(neutral.reason, isNull);
+    expect(neutral.temperature, 0);
+    expect(neutral.tint, 0);
+    // Warm sample (more R, less B) needs cooling: temperature
+    // slider negative.
+    final warm = wbEyedropperTempTint(0.62, 0.5, 0.38);
+    expect(warm.reason, isNull);
+    expect(warm.temperature, lessThan(0));
+    expect(wbEyedropperTempTint(1.0, 0.99, 0.97).reason,
+        isNotNull);
+    expect(wbEyedropperTempTint(0.03, 0.02, 0.02).reason,
+        isNotNull);
+  });
+
+  test('temp/tint projection is exact (2026-12-25 v2)', () {
+    // Gains built from sliders must project back to the same
+    // sliders, including strong tint (old approx: up to 30
+    // tint points of error).
+    for (final double tt in <double>[-1, -0.5, 0, 0.5, 1]) {
+      for (final double ti in <double>[-1, -0.5, 0, 0.5, 1]) {
+        final double gr = math.exp(0.22 * tt + 0.06 * ti);
+        final double gg = math.exp(-0.12 * ti);
+        final double gb = math.exp(-0.26 * tt + 0.06 * ti);
+        final proj = projectTempTint(gr, gg, gb);
+        expect(proj.temperature, closeTo(tt, 1e-9));
+        expect(proj.tint, closeTo(ti, 1e-9));
+      }
+    }
+  });
+
+  test('grain is continuous value noise, not hard cells', () {
+    final Uint8List flat = Uint8List(128 * 128 * 4);
+    for (int i = 0; i < 128 * 128; i++) {
+      flat[i * 4] = 128; flat[i * 4 + 1] = 128;
+      flat[i * 4 + 2] = 128; flat[i * 4 + 3] = 255;
+    }
+    final Uint8List g = applyGrainRgba(flat, 128, 128, 80);
+    int zeroSteps = 0;
+    int steps = 0;
+    int maxStep = 0;
+    for (int y = 0; y < 128; y++) {
+      for (int x = 0; x < 127; x++) {
+        final int d =
+            (g[(y * 128 + x + 1) * 4] - g[(y * 128 + x) * 4]).abs();
+        if (d == 0) zeroSteps++;
+        if (d > maxStep) maxStep = d;
+        steps++;
+      }
+    }
+    // Old cell noise: ~64% zero steps, cliffs between cells.
+    expect(zeroSteps / steps, lessThan(0.35));
+    expect(maxStep, lessThan(40));
+    expect(spread(g), greaterThan(0));
   });
 }

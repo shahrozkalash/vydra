@@ -4191,7 +4191,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 shape = maskMap["shape"] as? String ?: "rect",
                 x = mdbl("x"), y = mdbl("y"),
                 w = mdbl("w"), h = mdbl("h"),
-                feather = mdbl("feather"), strength = mdbl("strength")
+                feather = mdbl("feather"), strength = mdbl("strength"),
+                mode = maskMap["mode"] as? String ?: "mask"
             )
         }
         return NativeMediaEngine.SpatialSpec(
@@ -4239,7 +4240,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         } else {
             "${m.shape}_${(m.x * 1000).toInt()}_${(m.y * 1000).toInt()}_" +
                 "${(m.w * 1000).toInt()}_${(m.h * 1000).toInt()}_" +
-                "${(m.feather * 100).toInt()}_${(m.strength * 100).toInt()}"
+                "${(m.feather * 100).toInt()}_${(m.strength * 100).toInt()}_${m.mode}"
         }
         return "sp_${(spec.vignette * 100).toInt()}_${(spec.grain * 100).toInt()}_" +
             "${(spec.clarity * 100).toInt()}_${(spec.noiseReduction * 100).toInt()}_" +
@@ -9007,9 +9008,23 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         val mask = spec.mask
         if (mask != null && mask.strength > 0.0) {
             val maskRadius = maxOf(2.0, minSide * 0.06 * mask.strength).toInt()
-            val br = boxBlurPlane(r, w, h, maskRadius)
-            val bg = boxBlurPlane(g, w, h, maskRadius)
-            val bb = boxBlurPlane(b, w, h, maskRadius)
+            // Lens mode (2026-12-25): highlight-boosted blur so
+            // bright points bloom into bokeh discs; weight below
+            // inverts (region sharp, outside blurred).
+            fun boost(plane: DoubleArray): DoubleArray =
+                if (mask.mode == "lens") DoubleArray(plane.size) {
+                    val v = plane[it]
+                    val spec = ((v - 0.70) / 0.30).coerceIn(0.0, 1.0)
+                    // No upper clamp (2026-12-25 v2): clamping
+                    // the boosted plane to 1.0 threw away the
+                    // bloom energy, so bright points blurred
+                    // like everything else. Dart/Python twins
+                    // keep the >1 values and clamp at output.
+                    v * (1.0 + 3.9 * spec * spec)
+                } else plane
+            val br = boxBlurPlane(boost(r), w, h, maskRadius)
+            val bg = boxBlurPlane(boost(g), w, h, maskRadius)
+            val bb = boxBlurPlane(boost(b), w, h, maskRadius)
             val aspect = w.toDouble() / h
             val cx = (mask.x + mask.w / 2) * aspect
             val cy = mask.y + mask.h / 2
@@ -9038,7 +9053,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     // Smoothstep falloff across the feather band.
                     val t = ((sd + featherDist) / (2 * featherDist))
                         .coerceIn(0.0, 1.0)
-                    val weight = 1.0 - t * t * (3.0 - 2.0 * t)
+                    var weight = 1.0 - t * t * (3.0 - 2.0 * t)
+                    if (mask.mode == "lens") weight = 1.0 - weight
                     if (weight <= 0.0) continue
                     val i = y * w + x
                     val amt = weight * blendScale

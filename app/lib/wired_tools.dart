@@ -78,7 +78,7 @@ const List<WiredTool> kWiredTools = <WiredTool>[
   // Colour family
   WiredTool('wb_fix', 'White Balance Fix', 'Colour', WiredKind.analysis,
       'Reads this frame and neutralises its colour cast.',
-      'Grey-world from frame means; eyedropper stays in the toolbox.'),
+      'Grey-world from frame means; or tap WB eyedropper in Colour and pick a grey/white spot.'),
   WiredTool('studio_preset', 'Studio Preset', 'Colour', WiredKind.grade,
       'Clean studio light: lifted shadows, soft contrast, polish.',
       'Grade-layer recipe of studio_preset_tools.py.',
