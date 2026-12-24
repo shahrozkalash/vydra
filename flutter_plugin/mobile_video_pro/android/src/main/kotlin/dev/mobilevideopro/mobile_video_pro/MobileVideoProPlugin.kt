@@ -8990,8 +8990,11 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 // (2026-12-25, tools/sharpen_ca_tools.py twin):
                 // soft noise-adaptive threshold, halo clamp to
                 // the neighbourhood range + Detail allowance,
-                // masking gates to edges. Delta is additive
-                // (applied after the luma-ratio recombine).
+                // masking gates to edges. v2 high-pass hybrid:
+                // dual-band on clean pictures, blending to
+                // Richardson-Lucy as measured noise rises.
+                // Delta is additive (applied after the
+                // luma-ratio recombine).
                 val scaleF = maxOf(w, h) / 1080.0
                 val sigma = maxOf(
                     0.3,
@@ -9026,6 +9029,31 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                         (respSum / respCnt) / 6.0
                 } else 0.0
                 val det = spec.sharpenDetail.coerceIn(0.0, 1.0)
+                // Hybrid high-pass plane (v2).
+                val fineHalf = gaussianBlurPlane(luma, w, h, sigma * 0.5)
+                val hpPlane = DoubleArray(n) {
+                    (luma[it] - fine[it]) +
+                        0.5 * (fineHalf[it] - fine[it])
+                }
+                val rlMix = ((noiseSigma - 1.5 / 255.0) /
+                    (2.0 / 255.0)).coerceIn(0.0, 1.0)
+                if (rlMix > 0.0) {
+                    var est = DoubleArray(n) {
+                        luma[it].coerceIn(1e-4, 1.0)
+                    }
+                    repeat(3) {
+                        val conv = gaussianBlurPlane(est, w, h, sigma)
+                        val ratio = DoubleArray(n) {
+                            luma[it] / maxOf(conv[it], 1e-4)
+                        }
+                        val corr = gaussianBlurPlane(ratio, w, h, sigma)
+                        est = DoubleArray(n) { est[it] * corr[it] }
+                    }
+                    for (i in 0 until n) {
+                        hpPlane[i] = (1.0 - rlMix) * hpPlane[i] +
+                            rlMix * (est[i] - luma[i])
+                    }
+                }
                 val thr = 0.012 * (1.0 - det) + 2.0 * noiseSigma
                 val t2 = thr * thr + 1e-12
                 val over = 0.08 * det * det
@@ -9055,7 +9083,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     for (x2 in 0 until w) {
                         val i = y2 * w + x2
                         val l = luma[i]
-                        var hp = l - fine[i]
+                        var hp = hpPlane[i]
                         hp = hp * hp * hp / (hp * hp + t2)
                         var sharp = l + spec.sharpen * 1.6 * 1.5 * hp
                         var lo = 1.0
@@ -9177,18 +9205,34 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         if (spec.caRed != 0.0 || spec.caBlue != 0.0) {
             val sr = r.copyOf()
             val sb = b.copyOf()
+            // Catmull-Rom cubic sampling (v2; bilinear fringe
+            // MAE 0.326 vs cubic 0.243, Python Lanczos 0.227).
+            fun cubic(
+                p0: Double, p1: Double, p2: Double, p3: Double,
+                t: Double
+            ): Double {
+                val t2 = t * t
+                val t3 = t2 * t
+                return 0.5 * ((2 * p1) + (-p0 + p2) * t +
+                    (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+                    (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+            }
             fun samplePlane(plane: DoubleArray, sx: Double, sy: Double): Double {
-                val x0 = sx.toInt().coerceIn(0, w - 1)
-                val y0 = sy.toInt().coerceIn(0, h - 1)
-                val x1 = minOf(x0 + 1, w - 1)
-                val y1 = minOf(y0 + 1, h - 1)
-                val fx = (sx - x0).coerceIn(0.0, 1.0)
-                val fy = (sy - y0).coerceIn(0.0, 1.0)
-                val top = plane[y0 * w + x0] +
-                    (plane[y0 * w + x1] - plane[y0 * w + x0]) * fx
-                val bottom = plane[y1 * w + x0] +
-                    (plane[y1 * w + x1] - plane[y1 * w + x0]) * fx
-                return top + (bottom - top) * fy
+                val x1 = kotlin.math.floor(sx).toInt()
+                val y1 = kotlin.math.floor(sy).toInt()
+                val fx = sx - x1
+                val fy = sy - y1
+                fun px(xx: Int, yy: Int): Double =
+                    plane[yy.coerceIn(0, h - 1) * w +
+                        xx.coerceIn(0, w - 1)]
+                val rows = DoubleArray(4) { j ->
+                    cubic(
+                        px(x1 - 1, y1 + j - 1), px(x1, y1 + j - 1),
+                        px(x1 + 1, y1 + j - 1), px(x1 + 2, y1 + j - 1),
+                        fx
+                    )
+                }
+                return cubic(rows[0], rows[1], rows[2], rows[3], fy)
             }
             val cxF = (w - 1) / 2.0
             val cyF = (h - 1) / 2.0
@@ -9238,11 +9282,13 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                         .coerceIn(0.0, 1.0)
                     val t = amt * edge * purple
                     if (t <= 0.0) continue
-                    r[i] = (r[i] * (1 - t) + luma[i] * t)
+                    // Green-anchored target (v2): cap r/b at
+                    // g+0.02, fringe MAE 0.442 -> 0.414 vs
+                    // desaturate-to-luma.
+                    val cap = g[i] + 0.02
+                    r[i] = (r[i] * (1 - t) + minOf(r[i], cap) * t)
                         .coerceIn(0.0, 1.0)
-                    g[i] = (g[i] * (1 - t) + luma[i] * t)
-                        .coerceIn(0.0, 1.0)
-                    b[i] = (b[i] * (1 - t) + luma[i] * t)
+                    b[i] = (b[i] * (1 - t) + minOf(b[i], cap) * t)
                         .coerceIn(0.0, 1.0)
                 }
             }

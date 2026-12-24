@@ -4599,9 +4599,10 @@ internal class NativeMediaEngine(
                     l = luma(col);
                 }
                 // Defringe (2026-12-25): purple fringe on hard
-                // edges desaturates toward luma (purple-gated;
-                // the old chroma-median version damaged clean
-                // edges). Radial fringes are uCa's job.
+                // edges moves toward a green-anchored target
+                // (r/b capped at g+0.02; purple-gated, the old
+                // chroma-median version damaged clean edges).
+                // Radial fringes are uCa's job.
                 if (uDefringe > 0.0) {
                     vec2 px = uPixelTexel;
                     float gx = luma(sampleAt(suv + vec2(px.x, -px.y)))
@@ -4622,7 +4623,10 @@ internal class NativeMediaEngine(
                         (min(col.r, col.b) - col.g) * 6.0, 0.0, 1.0);
                     float t = uDefringe * edge * purple;
                     if (t > 0.0) {
-                        col = clamp(mix(col, vec3(l), t), 0.0, 1.0);
+                        vec3 target = col;
+                        target.r = min(col.r, col.g + 0.02);
+                        target.b = min(col.b, col.g + 0.02);
+                        col = clamp(mix(col, target, t), 0.0, 1.0);
                         l = luma(col);
                     }
                 }
@@ -4662,12 +4666,16 @@ internal class NativeMediaEngine(
                     // Amount/Radius/Detail/Masking sharpen
                     // (2026-12-25): soft detail threshold, halo
                     // clamp to the 3x3 luma range + Detail
-                    // allowance, masking gates to edges. GL has
-                    // no per-frame noise estimate, so the
-                    // threshold is the clean-picture one (CPU /
-                    // Dart / Python add the noise term).
+                    // allowance, masking gates to edges. v2
+                    // dual-band high-pass (+0.24..+0.47 dB clean
+                    // blur-recovery). GL has no per-frame noise
+                    // estimate, so the threshold is the
+                    // clean-picture one and the Richardson-Lucy
+                    // noisy branch stays CPU/Dart/Python.
                     float lf = luma(blurAt(suv, uSharpenTexel));
-                    float hp = l - lf;
+                    float lfHalf = luma(blurAt(suv,
+                        uSharpenTexel * 0.5));
+                    float hp = (l - lf) + 0.5 * (lfHalf - lf);
                     float thr = 0.012 * (1.0 - uSharpenParams.x);
                     hp = hp * hp * hp / (hp * hp + thr * thr + 1e-12);
                     float sharp = l + uSharpen * 1.6 * 1.5 * hp;

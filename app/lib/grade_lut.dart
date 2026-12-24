@@ -1209,10 +1209,12 @@ int _dehazeByte(double v) =>
 /// Purple-fringe defringe on raw RGBA (2026-12-25, replaces the
 /// 2026-12-24 chroma-median version, which re-measured worse on
 /// clean pictures: MAE 0.254 vs 0.003 here at amount 100).
-/// Only purple pixels on hard luma edges desaturate toward luma;
-/// radial lens fringes are the CA Red/Blue correction's job.
-/// [amount] 0..100, 0 = exact identity. Twin of
-/// color_grade.py _apply_defringe / sharpen_ca_tools.py.
+/// Only purple pixels on hard luma edges move toward a
+/// green-anchored target (r/b capped at g+0.02; fringe MAE
+/// 0.442 -> 0.414 vs desaturate-to-luma); radial lens fringes
+/// are the CA Red/Blue correction's job. [amount] 0..100,
+/// 0 = exact identity. Twin of color_grade.py _apply_defringe
+/// / sharpen_ca_tools.py.
 Uint8List applyDefringeRgba(Uint8List rgba, int w, int h, int amount) {
   if (amount <= 0 || w < 3 || h < 3) return rgba;
   final double amt = (amount / 100.0).clamp(0.0, 1.0).toDouble();
@@ -1243,10 +1245,12 @@ Uint8List applyDefringeRgba(Uint8List rgba, int w, int h, int amount) {
           ((hi - lo - 0.25) / 0.25).clamp(0.0, 1.0).toDouble();
       final double t = amt * edge * purple;
       if (t <= 0) continue;
+      final double cap = rgba[o + 1] / 255.0 + 0.02;
       for (int c = 0; c < 3; c++) {
         final double v = rgba[o + c] / 255.0;
-        out[o + c] = ((v * (1 - t) + y[i] * t).clamp(0.0, 1.0) * 255)
-            .round();
+        final double target = c == 1 ? v : math.min(v, cap);
+        out[o + c] =
+            ((v * (1 - t) + target * t).clamp(0.0, 1.0) * 255).round();
       }
     }
   }
@@ -1254,14 +1258,17 @@ Uint8List applyDefringeRgba(Uint8List rgba, int w, int h, int amount) {
 }
 
 /// Sharpen Amount/Radius/Detail/Masking on raw RGBA (2026-12-25):
-/// luma-only unsharp with a soft, noise-adaptive detail threshold
-/// and a halo clamp to the neighbourhood range (+ Detail
-/// allowance). Beat the old unsharp stage 51.8 vs 48.4 dB
-/// blur-recovery PSNR on other pictures; masking keeps skin/sky
-/// (flat areas) untouched. Twin of tools/sharpen_ca_tools.py
-/// (box-pass Gaussian approximation here). [amount] 0..100 maps
-/// to engine 0..1.6 (50 = the proven 0.8), [radiusTenths] 5..30
-/// is radius px at a 1080 long edge, [detail]/[masking] 0..100.
+/// luma-only, soft noise-adaptive detail threshold, halo clamp
+/// to the neighbourhood range (+ Detail allowance); masking
+/// keeps skin/sky (flat areas) untouched. v2 high-pass is a
+/// noise-adaptive hybrid: dual-band detail on clean pictures,
+/// blending to 3-iteration Richardson-Lucy as measured noise
+/// rises (blur-recovery +0.24..+0.47 dB clean, +0.28..+0.46
+/// noisy vs v1 on other pictures). Twin of
+/// tools/sharpen_ca_tools.py (box-pass Gaussian approximation
+/// here). [amount] 0..100 maps to engine 0..1.6 (50 = the
+/// proven 0.8), [radiusTenths] 5..30 is radius px at a 1080
+/// long edge, [detail]/[masking] 0..100.
 Uint8List applySharpenRgba(Uint8List rgba, int w, int h, int amount,
     {int radiusTenths = 10, int detail = 25, int masking = 0}) {
   if (amount <= 0 || w < 3 || h < 3) return rgba;
@@ -1275,8 +1282,40 @@ Uint8List applySharpenRgba(Uint8List rgba, int w, int h, int amount,
       math.max(radiusTenths.clamp(5, 30) / 10.0 * scale, 0.3);
   final int rad = math.max(1, sigma.round());
   final Float64List blur = _boxBlurPlane(y, w, h, rad, passes: 3);
-  final double thr = 0.012 * (1 - det) +
-      2.0 * estimateNoiseSigmaLevelsRgba(rgba, w, h) / 255.0;
+  final double noise =
+      estimateNoiseSigmaLevelsRgba(rgba, w, h) / 255.0;
+  // Hybrid high-pass plane (v2, see doc comment).
+  final Float64List blurHalf = rad <= 1
+      ? _boxBlurPlane(y, w, h, 1, passes: 1)
+      : _boxBlurPlane(y, w, h, math.max(1, rad ~/ 2), passes: 3);
+  final Float64List hpPlane = Float64List(n);
+  for (int i = 0; i < n; i++) {
+    hpPlane[i] = (y[i] - blur[i]) + 0.5 * (blurHalf[i] - blur[i]);
+  }
+  final double rlMix =
+      ((noise - 1.5 / 255.0) / (2.0 / 255.0)).clamp(0.0, 1.0).toDouble();
+  if (rlMix > 0) {
+    Float64List est = Float64List(n);
+    for (int i = 0; i < n; i++) {
+      est[i] = y[i].clamp(1e-4, 1.0).toDouble();
+    }
+    for (int iter = 0; iter < 3; iter++) {
+      final Float64List conv = _boxBlurPlane(est, w, h, rad, passes: 3);
+      final Float64List ratio = Float64List(n);
+      for (int i = 0; i < n; i++) {
+        ratio[i] = y[i] / math.max(conv[i], 1e-4);
+      }
+      final Float64List corr = _boxBlurPlane(ratio, w, h, rad, passes: 3);
+      for (int i = 0; i < n; i++) {
+        est[i] *= corr[i];
+      }
+    }
+    for (int i = 0; i < n; i++) {
+      hpPlane[i] =
+          (1 - rlMix) * hpPlane[i] + rlMix * (est[i] - y[i]);
+    }
+  }
+  final double thr = 0.012 * (1 - det) + 2.0 * noise;
   final double t2 = thr * thr + 1e-12;
   final double over = 0.08 * det * det;
   Float64List? edgePlane;
@@ -1299,7 +1338,7 @@ Uint8List applySharpenRgba(Uint8List rgba, int w, int h, int amount,
   for (int yy = 0; yy < h; yy++) {
     for (int xx = 0; xx < w; xx++) {
       final int i = yy * w + xx;
-      double hp = y[i] - blur[i];
+      double hp = hpPlane[i];
       hp = hp * hp * hp / (hp * hp + t2);
       double sharp = y[i] + amt * 1.5 * hp;
       double lo = 1.0, hi = 0.0;
@@ -1331,24 +1370,40 @@ Uint8List applySharpenRgba(Uint8List rgba, int w, int h, int amount,
 }
 
 /// Radial chromatic-aberration correction on raw RGBA
-/// (2026-12-25): red/blue channels resampled (bilinear) by a
-/// radial scale about the frame centre. Sliders -100..100 map to
-/// scale 1 +/- 0.006. Twin of sharpen_ca_tools.py (cubic there).
+/// (2026-12-25): red/blue channels resampled by a radial scale
+/// about the frame centre. Sliders -100..100 map to scale
+/// 1 +/- 0.006. Catmull-Rom cubic sampling (v2; bilinear
+/// measured fringe MAE 0.326 vs cubic 0.243). Twin of
+/// sharpen_ca_tools.py (Lanczos4 there, 0.227).
 Uint8List applyCaRgba(Uint8List rgba, int w, int h, int caRed, int caBlue) {
   if ((caRed == 0 && caBlue == 0) || w < 3 || h < 3) return rgba;
   final Uint8List out = Uint8List.fromList(rgba);
+  double cubic(double p0, double p1, double p2, double p3, double t) {
+    final double t2 = t * t;
+    final double t3 = t2 * t;
+    return 0.5 *
+        ((2 * p1) +
+            (-p0 + p2) * t +
+            (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+            (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+  }
+
   double sample(int c, double fx, double fy) {
-    final int x0 = fx.floor().clamp(0, w - 1).toInt();
-    final int y0 = fy.floor().clamp(0, h - 1).toInt();
-    final int x1 = math.min(x0 + 1, w - 1);
-    final int y1 = math.min(y0 + 1, h - 1);
-    final double tx = (fx - x0).clamp(0.0, 1.0).toDouble();
-    final double ty = (fy - y0).clamp(0.0, 1.0).toDouble();
-    final double top = rgba[(y0 * w + x0) * 4 + c] * (1 - tx) +
-        rgba[(y0 * w + x1) * 4 + c] * tx;
-    final double bot = rgba[(y1 * w + x0) * 4 + c] * (1 - tx) +
-        rgba[(y1 * w + x1) * 4 + c] * tx;
-    return top * (1 - ty) + bot * ty;
+    final int x1 = fx.floor();
+    final int y1 = fy.floor();
+    final double tx = fx - x1;
+    final double ty = fy - y1;
+    double px(int xx, int yy) =>
+        rgba[(yy.clamp(0, h - 1).toInt() * w +
+                xx.clamp(0, w - 1).toInt()) *
+            4 +
+        c].toDouble();
+    final List<double> rows = <double>[];
+    for (int j = -1; j <= 2; j++) {
+      rows.add(cubic(px(x1 - 1, y1 + j), px(x1, y1 + j),
+          px(x1 + 1, y1 + j), px(x1 + 2, y1 + j), tx));
+    }
+    return cubic(rows[0], rows[1], rows[2], rows[3], ty);
   }
 
   final double cx = (w - 1) / 2.0;

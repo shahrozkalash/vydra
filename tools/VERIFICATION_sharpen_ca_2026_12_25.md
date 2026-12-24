@@ -72,3 +72,38 @@ estimator recovered R0.9960/B1.0040 for a 1.004/0.996 fringe).
 
 Gates: CI build + Sheroz Oppo/browser test. GL sharpen/CA
 compile is CI-only (no Flutter/Kotlin on the VM).
+
+## v2 upgrade (2026-12-25, Sheroz: "upgrade if needed")
+
+Re-benched on the same 6 gate21 pictures (1080 long edge,
+synthetic truth; PSNR here is full-frame RGB, so absolute
+values differ from the luma numbers above, deltas are what
+count):
+
+- Sharpen high-pass hybrid: dual-band (full + 0.5x half-sigma
+  band) clean, blending to 3-iteration Richardson-Lucy as
+  measured noise rises (1.5/255 -> 3.5/255). Blur-recovery
+  PSNR v1 -> v2: blur0.8 43.98 -> **44.22**, blur1.2
+  40.09 -> **40.56**, blur+noise4 34.95 -> **35.23**,
+  blur+noise8 29.71 -> **30.04**, clean+noise4
+  35.42 -> **35.88**; noise2 -0.04 (only loss). RL alone
+  lost clean (-0.88), dual alone lost noisy (-0.14).
+  Wired: Python, Dart RGBA, Kotlin CPU still (full hybrid);
+  GL video dual-band only (RL is multi-pass, GL threshold
+  already clean-only — honest gap).
+- CA correction Lanczos4 (Python): auto-fix MAE
+  R1.003/B0.997 0.249 -> **0.231**, R1.005/B0.995
+  0.275 -> **0.254**; clean harm 0.009. Dart/Kotlin CPU
+  sampling bilinear -> Catmull-Rom cubic (0.326 -> 0.243
+  class); GL stays hardware bilinear.
+- Defringe green-anchored target (r/b capped g+0.02):
+  synthetic purple fringe MAE 0.442 -> **0.414**, clean harm
+  0.003. Wired Python (both engines), Dart, Kotlin CPU, GL.
+- Rejected measured: radial-weighted, fine-grid and
+  Laplacian CA estimation (no gain; Laplacian scale error
+  4-5x worse with CA present), chroma-median defringe
+  target, amount/detail default changes (clean gain bought
+  with noisy loss).
+- color_grade self-check 60/60 after the change; amount 0
+  exact identity; proof grid regenerated (blurred ->
+  sharpened, CA fringe -> auto fix, other pictures).

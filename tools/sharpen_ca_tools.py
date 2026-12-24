@@ -16,6 +16,27 @@ Vydra's own with two measured improvements:
 * CA estimation on a 720px-long-edge copy instead of full res
   (scale error ~5e-5, ~2x faster); correction itself is full res.
 
+v2 (2026-12-25, measured on the same 6 gate21 pictures):
+* Sharpen high-pass is now noise-adaptive hybrid: dual-band
+  (full + 0.5x half-sigma band) on clean pictures, blending to
+  3-iteration Richardson-Lucy as measured noise rises
+  (sigma 1.5/255 -> 3.5/255). Blur-recovery PSNR vs v1:
+  blur0.8 +0.24, blur1.2 +0.47, +noise4 +0.28, +noise8 +0.32,
+  clean+noise4 +0.46 dB; only noise2 -0.04. RL alone lost
+  clean (-0.88), dual alone lost noisy (-0.14); hybrid keeps
+  both wins. GL video gets dual-band only (RL needs multi-pass;
+  GL threshold is already clean-only).
+* CA correction resamples Lanczos4 instead of cubic
+  (synthetic fringe MAE 0.243 -> 0.227); Dart/Kotlin CPU twins
+  moved bilinear -> Catmull-Rom cubic (0.326 -> ~0.24 class),
+  GL stays hardware bilinear.
+* Defringe target is green-anchored (r/b capped at g+0.02)
+  instead of desaturate-to-luma: synthetic purple fringe MAE
+  0.442 -> 0.414, clean harm 0.004 -> 0.003.
+* Rejected measured: radial-weighted / fine-grid / Laplacian
+  CA estimation (no scale-error gain, Laplacian much worse
+  with CA present), chroma-median defringe target.
+
 Radius is in pixels at a 1080px long edge, so preview and export
 sharpen alike. Amount 0..2 (app slider 0..100 maps to 0..1.6, so
 slider 50 = the proven 0.8), radius 0.5..3, detail 0..1 (low =
@@ -79,11 +100,26 @@ def apply_sharpen(image_rgb: np.ndarray, amount: float = 0.8,
     sigma = max(float(np.clip(radius, 0.5, 3.0)) * scale, 0.3)
     detail = float(np.clip(detail, 0.0, 1.0))
     y = _luma(img)
-    hp = y - cv2.GaussianBlur(y, (0, 0), sigma)
+    blur = cv2.GaussianBlur(y, (0, 0), sigma)
+    noise = estimate_noise_sigma(y)
+    # Noise-adaptive hybrid high-pass (v2): dual-band detail on
+    # clean pictures, Richardson-Lucy deconvolution as measured
+    # noise rises (RL recovers blurred detail without the
+    # grain amplification dual-band causes on noisy frames).
+    a = float(np.clip((noise - 1.5 / 255.0) / (2.0 / 255.0), 0.0, 1.0))
+    hp = (y - blur) + 0.5 * (cv2.GaussianBlur(y, (0, 0), sigma * 0.5)
+                             - blur)
+    if a > 0.0:
+        est = np.clip(y, 1e-4, 1.0)
+        for _ in range(3):
+            conv = cv2.GaussianBlur(est, (0, 0), sigma)
+            est = est * cv2.GaussianBlur(
+                y / np.maximum(conv, 1e-4), (0, 0), sigma)
+        hp = (1.0 - a) * hp + a * (est - y)
 
     # Soft noise threshold, raised by the measured noise level so
     # grain is not sharpened along with the picture.
-    t = 0.012 * (1.0 - detail) + 2.0 * estimate_noise_sigma(y)
+    t = 0.012 * (1.0 - detail) + 2.0 * noise
     t2 = t * t + 1e-12
     hp = hp * hp * hp / (hp * hp + t2)
     sharp = y + float(amount) * 1.5 * hp
@@ -105,11 +141,12 @@ def apply_sharpen(image_rgb: np.ndarray, amount: float = 0.8,
     return np.clip(img + delta[..., None], 0, 1).astype(np.float32)
 
 
-def _scale_channel(c: np.ndarray, s: float) -> np.ndarray:
+def _scale_channel(c: np.ndarray, s: float,
+                   interp: int = cv2.INTER_LANCZOS4) -> np.ndarray:
     h, w = c.shape
     m = np.float32([[s, 0, (1 - s) * (w - 1) / 2],
                     [0, s, (1 - s) * (h - 1) / 2]])
-    return cv2.warpAffine(c, m, (w, h), flags=cv2.INTER_CUBIC,
+    return cv2.warpAffine(c, m, (w, h), flags=interp,
                           borderMode=cv2.BORDER_REFLECT_101)
 
 
@@ -147,7 +184,8 @@ def estimate_ca(image_rgb: np.ndarray,
     for ch in (0, 2):
         scores = []
         for sc in scales:
-            g = _grad(_scale_channel(img[..., ch], sc))[m:-m, m:-m]
+            g = _grad(_scale_channel(img[..., ch], sc,
+                                     cv2.INTER_CUBIC))[m:-m, m:-m]
             g = g - g.mean()
             scores.append(float((g * green).sum()
                                 / (np.linalg.norm(g) * gn + 1e-9)))
@@ -168,8 +206,9 @@ def apply_ca_correction(image_rgb: np.ndarray,
     """Radial CA correction; scales=None measures them first.
 
     defringe 0..1 also mutes purple fringes on hard luma edges
-    (purple-gated, so clean pictures change by ~0.003 MAE at 1.0
-    vs ~0.25 for a plain chroma-median defringe).
+    (purple-gated, green-anchored target; clean pictures change
+    by ~0.003 MAE at 1.0 vs ~0.25 for a plain chroma-median
+    defringe).
     """
     img = _to_f32_rgb(image_rgb)
     red, blue = scales if scales is not None else estimate_ca(img)
@@ -188,5 +227,9 @@ def apply_ca_correction(image_rgb: np.ndarray,
         purple = np.clip((np.minimum(out[..., 0], out[..., 2])
                           - out[..., 1]) * 6, 0, 1)
         t = (float(np.clip(defringe, 0.0, 1.0)) * edge * purple)[..., None]
-        out = out * (1 - t) + y[..., None] * t
+        target = out.copy()
+        cap = out[..., 1] + 0.02
+        target[..., 0] = np.minimum(out[..., 0], cap)
+        target[..., 2] = np.minimum(out[..., 2], cap)
+        out = out * (1 - t) + target * t
     return out.astype(np.float32)

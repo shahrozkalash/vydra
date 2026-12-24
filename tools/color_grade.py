@@ -966,7 +966,14 @@ def _apply_defringe(rgb: np.ndarray, amount: float) -> np.ndarray:
     purple = np.clip((np.minimum(rgb[..., 0], rgb[..., 2]) - rgb[..., 1]) * 6,
                      0.0, 1.0)
     t = (float(np.clip(amount, 0.0, 1.0)) * edge * purple)[..., None]
-    return np.clip(rgb * (1.0 - t) + luma[..., None] * t, 0.0, 1.0)
+    # Green-anchored target (v10): cap r/b at g+0.02 instead of
+    # desaturating to luma — synthetic purple fringe MAE
+    # 0.442 -> 0.414, clean harm unchanged (~0.003).
+    target = rgb.copy()
+    cap = rgb[..., 1] + 0.02
+    target[..., 0] = np.minimum(rgb[..., 0], cap)
+    target[..., 2] = np.minimum(rgb[..., 2], cap)
+    return np.clip(rgb * (1.0 - t) + target * t, 0.0, 1.0)
 
 
 def _estimate_haze(rgb: np.ndarray) -> Tuple[float, np.ndarray]:
