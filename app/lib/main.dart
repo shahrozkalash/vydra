@@ -24486,13 +24486,17 @@ class _EditorScreenState extends State<EditorScreen> {
       int value,
       GradeSettings Function(GradeSettings g, int v) apply, {
       int min = -100,
+      int max = 100,
       int resetValue = 0,
       List<Color>? gradient,
+      String? valueText,
     }) {
       return _GradeSliderRow(
         label: label,
         value: value,
         min: min,
+        max: max,
+        valueText: valueText,
         gradient: gradient,
         onChanged: (double v) => _setGrade(apply(_grade, v.round())),
         onChangeEnd: () => _persistGrade(),
@@ -25239,10 +25243,24 @@ class _EditorScreenState extends State<EditorScreen> {
               slider('Amount', _grade.glow, (GradeSettings g,int v)=>g.copyWith(glow:v), min: 0),
             ] else ...<Widget>[
               slider('Defringe', _grade.defringe, (GradeSettings g,int v)=>g.copyWith(defringe:v), min: 0),
+              slider('CA Red', _grade.caRed, (GradeSettings g,int v)=>g.copyWith(caRed:v)),
+              slider('CA Blue', _grade.caBlue, (GradeSettings g,int v)=>g.copyWith(caBlue:v)),
+              Wrap(spacing: 6, children: <Widget>[
+                GestureDetector(
+                  onTap: _autoCaVideo,
+                  child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: VydraColors.border)),
+                    child: const Text('Auto CA', style: TextStyle(fontSize: 12, color: VydraColors.textSecondary))),
+                ),
+              ]),
             ],
           ]),
           section('Detail', Icons.deblur_outlined, null, <Widget>[
             slider('Sharpen', _grade.sharpen, (GradeSettings g,int v)=>g.copyWith(sharpen:v), min: 0),
+            slider('Sharpen Radius', _grade.sharpenRadius, (GradeSettings g,int v)=>g.copyWith(sharpenRadius:v), min: 5, max: 30, resetValue: 10, valueText: (_grade.sharpenRadius / 10).toStringAsFixed(1)),
+            slider('Sharpen Detail', _grade.sharpenDetail, (GradeSettings g,int v)=>g.copyWith(sharpenDetail:v), min: 0, resetValue: 25),
+            slider('Sharpen Masking', _grade.sharpenMasking, (GradeSettings g,int v)=>g.copyWith(sharpenMasking:v), min: 0),
             slider('Noise Reduction', _grade.effNrLuminance,
               (GradeSettings g,int v)=>g.copyWith(nrLuminance:v, noiseReduction:v, nrColor:g.effNrColor, nrDetail:g.effNrDetail), min: 0),
             slider('Noise Color', _grade.effNrColor,
@@ -43483,6 +43501,13 @@ class _EditorScreenState extends State<EditorScreen> {
       ),
       amountSlider('Defringe', grade.defringe,
           (GradeSettings g, int v) => g.copyWith(defringe: v)),
+      slider('CA Red', grade.caRed,
+          (GradeSettings g, int v) => g.copyWith(caRed: v)),
+      slider('CA Blue', grade.caBlue,
+          (GradeSettings g, int v) => g.copyWith(caBlue: v)),
+      Wrap(spacing: 6, children: <Widget>[
+        _developChip('Auto CA', false, () => _autoCaPhoto(layer)),
+      ]),
       const Padding(
         padding: EdgeInsets.only(top: 12, bottom: 4),
         child: Text('Color',
@@ -43541,6 +43566,33 @@ class _EditorScreenState extends State<EditorScreen> {
       ),
       amountSlider('Sharpen', grade.sharpen,
           (GradeSettings g, int v) => g.copyWith(sharpen: v)),
+      _photoSliderRow(
+        'Sharpen Radius',
+        grade.sharpenRadius.toDouble(),
+        5,
+        30,
+        (grade.sharpenRadius / 10).toStringAsFixed(1),
+        (double v) {
+          setState(() {
+            _setPhotoLayer(layer.copyWith(
+                grade: grade.copyWith(sharpenRadius: v.round())));
+          });
+          _schedulePhotoPreview();
+        },
+        onChangeEnd: (_) => _commitPhotoDoc(),
+        onLabelLongPress: () {
+          setState(() {
+            _setPhotoLayer(layer.copyWith(
+                grade: grade.copyWith(sharpenRadius: 10)));
+          });
+          _commitPhotoDoc();
+        },
+      ),
+      amountSlider('Sharpen Detail', grade.sharpenDetail,
+          (GradeSettings g, int v) => g.copyWith(sharpenDetail: v),
+          resetValue: 25),
+      amountSlider('Sharpen Masking', grade.sharpenMasking,
+          (GradeSettings g, int v) => g.copyWith(sharpenMasking: v)),
       amountSlider('Noise reduction', grade.effNrLuminance,
           (GradeSettings g, int v) => g.copyWith(
               nrLuminance: v,
@@ -44746,7 +44798,9 @@ class _EditorScreenState extends State<EditorScreen> {
             ui.Image gradeSource = below;
             if (grade.dehaze != 0 || grade.defringe > 0 || grade.nrAuto > 0 ||
                 grade.texture != 0 || grade.clarity != 0 ||
-                grade.grain > 0 || grade.glow > 0) {
+                grade.grain > 0 || grade.glow > 0 ||
+                grade.sharpen > 0 || grade.caRed != 0 ||
+                grade.caBlue != 0) {
               final ByteData? raw = await below.toByteData(
                   format: ui.ImageByteFormat.rawRgba);
               if (raw != null) {
@@ -44754,8 +44808,17 @@ class _EditorScreenState extends State<EditorScreen> {
                 if (grade.nrAuto > 0) {
                   px = applyAutoNrRgba(px, w, h, grade.nrAuto);
                 }
+                if (grade.caRed != 0 || grade.caBlue != 0) {
+                  px = applyCaRgba(px, w, h, grade.caRed, grade.caBlue);
+                }
                 if (grade.defringe > 0) {
                   px = applyDefringeRgba(px, w, h, grade.defringe);
+                }
+                if (grade.sharpen > 0) {
+                  px = applySharpenRgba(px, w, h, grade.sharpen,
+                      radiusTenths: grade.sharpenRadius,
+                      detail: grade.sharpenDetail,
+                      masking: grade.sharpenMasking);
                 }
                 if (grade.dehaze != 0) {
                   px = applyDehazeRgba(px, w, h, grade.dehaze);
@@ -46265,6 +46328,81 @@ class _EditorScreenState extends State<EditorScreen> {
         ),
       ),
     );
+  }
+
+  /// Auto CA (2026-12-25): measure radial red/blue scale from
+  /// the current frame / photo base and set the Optics sliders.
+  Future<({int caRed, int caBlue})?> _estimateCaFromPath(
+      String? path) async {
+    if (path == null) return null;
+    try {
+      final Uint8List bytes = await File(path).readAsBytes();
+      final ui.Codec codec = await ui.instantiateImageCodec(bytes);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      final ByteData? px = await frame.image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      final int iw = frame.image.width;
+      final int ih = frame.image.height;
+      frame.image.dispose();
+      codec.dispose();
+      if (px == null) return null;
+      return estimateCaRgba(px.buffer.asUint8List(), iw, ih);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _autoCaVideo() async {
+    final String? still = await _currentStillSourcePath();
+    if (!mounted) return;
+    if (still == null) {
+      _showSnack(context, 'Import media first');
+      return;
+    }
+    final ({int caRed, int caBlue})? ca =
+        await _estimateCaFromPath(still);
+    if (!mounted) return;
+    if (ca == null) {
+      _showSnack(context, 'Could not read that frame');
+      return;
+    }
+    _setGrade(_grade.copyWith(caRed: ca.caRed, caBlue: ca.caBlue));
+    _persistGrade();
+    _showSnack(context,
+        'Auto CA set: Red ${ca.caRed}, Blue ${ca.caBlue}');
+  }
+
+  Future<void> _autoCaPhoto(PhotoLayer layer) async {
+    String? base;
+    final List<PhotoLayer> layers =
+        _photoDoc?.layers ?? const <PhotoLayer>[];
+    for (final PhotoLayer l in layers) {
+      if (l.type == 'image' && l.sourcePath != null) {
+        base = l.sourcePath;
+        break;
+      }
+    }
+    if (base == null) {
+      _showSnack(context, 'Import a photo first');
+      return;
+    }
+    final ({int caRed, int caBlue})? ca =
+        await _estimateCaFromPath(base);
+    if (!mounted) return;
+    if (ca == null) {
+      _showSnack(context, 'Could not read that photo');
+      return;
+    }
+    final GradeSettings grade =
+        layer.grade ?? const GradeSettings();
+    setState(() {
+      _setPhotoLayer(layer.copyWith(
+          grade: grade.copyWith(caRed: ca.caRed, caBlue: ca.caBlue)));
+    });
+    _commitPhotoDoc();
+    _showSnack(context,
+        'Auto CA set: Red ${ca.caRed}, Blue ${ca.caBlue}');
   }
 
   /// WB eyedropper tap (2026-12-25): sample a 7x7 patch of
@@ -48785,7 +48923,9 @@ class _GradeSliderRow extends StatelessWidget {
     required this.onChangeEnd,
     required this.onReset,
     this.min = -100,
+    this.max = 100,
     this.gradient,
+    this.valueText,
   });
 
   final String label;
@@ -48797,6 +48937,8 @@ class _GradeSliderRow extends StatelessWidget {
   /// The slider's lower bound: −100 for the signed grade
   /// parameters, 0 for the Effects amounts.
   final int min;
+  final int max;
+  final String? valueText;
 
   /// The Lightroom treatment (glow-up round): when set, the
   /// track paints THIS gradient — a gradient that MEANS the
@@ -48835,15 +48977,16 @@ class _GradeSliderRow extends StatelessWidget {
       child: Slider(
         value: value.toDouble(),
         min: min.toDouble(),
-        max: 100,
+        max: max.toDouble(),
         onChanged: onChanged,
         onChangeEnd: (_) => onChangeEnd(),
       ),
     );
     return _ValueRail(
       label: label,
-      valueText: (value > 0 && min < 0) ? '+$value' : '$value',
-      fraction: (value - min) / (100 - min),
+      valueText: valueText ??
+          ((value > 0 && min < 0) ? '+$value' : '$value'),
+      fraction: (value - min) / (max - min),
       onLabelLongPress: onReset,
       slider: gradient == null
           ? slider

@@ -943,29 +943,30 @@ def _is_neutral_grade(norm: Dict[str, Any]) -> bool:
 
 
 def _apply_defringe(rgb: np.ndarray, amount: float) -> np.ndarray:
-    """Edge-gated chromatic-aberration defringe (v8, 2026-12-24).
+    """Purple-fringe defringe (v9, 2026-12-25; replaces v8).
 
-    Concept checked from an external clarify suite on 6 other/gate21
-    pictures with synthetic +/-2px R/B channel shift: fringe MAE
-    4.53 -> 4.14 at 0.5, -> 3.86 at 1.0. Own implementation: only
-    pixels on a strong luma edge blend their Lab chroma toward a
-    5px median chroma, so flat colour areas are untouched and luma
-    (detail) is never smoothed. amount 0 is an exact no-op.
+    v8 blended every strong edge's Lab chroma toward a 5px median:
+    re-measured at 1080px on 6 gate21 pictures it made clean
+    pictures worse (MAE 0.254 at 1.0) and channel-shift fringes
+    worse too (1.236 -> 1.299 at 1px shift). The radial CA
+    correction (sharpen_ca_tools / Optics CA Red/Blue sliders) is
+    what actually removes lens fringes (MAE 1.07 -> 0.17); this
+    stage only mutes leftover PURPLE fringe on hard luma edges,
+    gated by purpleness itself, so clean pictures change by
+    ~0.003 MAE at 1.0. amount 0 is an exact no-op.
     """
     if amount <= 1e-9:
         return rgb
-    lab = cv2.cvtColor(np.clip(rgb, 0.0, 1.0).astype(np.float32), cv2.COLOR_RGB2LAB)
-    luma = lab[..., 0] / 100.0
-    gx = cv2.Sobel(luma, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(luma, cv2.CV_32F, 0, 1, ksize=3)
-    grad = np.sqrt(gx * gx + gy * gy)
-    edge = np.clip((grad - 0.18) / 0.35, 0.0, 1.0)
-    edge = cv2.dilate(edge, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-    blend = (edge * float(np.clip(amount, 0.0, 1.0)))[..., None]
-    chroma = lab[..., 1:3]
-    chroma_med = cv2.medianBlur(chroma.astype(np.float32), 5)
-    lab[..., 1:3] = chroma * (1.0 - blend) + chroma_med * blend
-    return np.clip(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB), 0.0, 1.0)
+    rgb = np.clip(rgb, 0.0, 1.0).astype(np.float32)
+    luma = 0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]
+    scale = max(rgb.shape[:2]) / 1080.0
+    k = np.ones((2 * max(1, round(3 * scale)) + 1,) * 2, np.uint8)
+    edge = np.clip((cv2.dilate(luma, k) - cv2.erode(luma, k) - 0.25) / 0.25,
+                   0.0, 1.0)
+    purple = np.clip((np.minimum(rgb[..., 0], rgb[..., 2]) - rgb[..., 1]) * 6,
+                     0.0, 1.0)
+    t = (float(np.clip(amount, 0.0, 1.0)) * edge * purple)[..., None]
+    return np.clip(rgb * (1.0 - t) + luma[..., None] * t, 0.0, 1.0)
 
 
 def _estimate_haze(rgb: np.ndarray) -> Tuple[float, np.ndarray]:

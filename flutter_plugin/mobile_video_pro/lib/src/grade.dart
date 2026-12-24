@@ -82,6 +82,22 @@ class GradeSpatial {
     this.nrDetail = 0.5,
     this.shadowGuard = 0,
     this.sharpen = 0,
+    this.sharpenRadius = 1.0,
+    this.sharpenDetail = 0.25,
+    this.sharpenMasking = 0,
+    this.caRed = 0,
+    this.caBlue = 0,
+    this.texture = 0,
+    this.dehaze = 0,
+    this.glow = 0,
+    this.defringe = 0,
+    this.nrAuto = 0,
+    this.polish = 0,
+    this.vignetteMidpoint = 0.5,
+    this.vignetteFeather = 0.5,
+    this.vignetteRoundness = 0,
+    this.grainSize = 0.25,
+    this.grainRoughness = 0.5,
     this.perspectiveH = 0,
     this.perspectiveV = 0,
     this.mask,
@@ -106,6 +122,30 @@ class GradeSpatial {
   final double shadowGuard;
 
   final double sharpen;
+
+  /// Sharpen Radius (px at 1080 long edge) / Detail / Masking
+  /// and radial CA Red/Blue (-1..1), 2026-12-25.
+  final double sharpenRadius;
+  final double sharpenDetail;
+  final double sharpenMasking;
+  final double caRed;
+  final double caBlue;
+
+  /// Effects/optics amounts the native passes consume; these
+  /// were missing from this spec, so texture/dehaze/glow/
+  /// defringe/auto-NR never reached the native grade pass
+  /// through GradeSpatial (fixed 2026-12-25).
+  final double texture;
+  final double dehaze;
+  final double glow;
+  final double defringe;
+  final double nrAuto;
+  final double polish;
+  final double vignetteMidpoint;
+  final double vignetteFeather;
+  final double vignetteRoundness;
+  final double grainSize;
+  final double grainRoughness;
   final double perspectiveH;
   final double perspectiveV;
   final MaskBlurSpec? mask;
@@ -132,6 +172,28 @@ class GradeSpatial {
       nrDetail: map['nrDetail'] is num ? read('nrDetail') : 0.5,
       shadowGuard: read('shadowGuard'),
       sharpen: read('sharpen'),
+      sharpenRadius:
+          map['sharpenRadius'] is num ? read('sharpenRadius') : 1.0,
+      sharpenDetail:
+          map['sharpenDetail'] is num ? read('sharpenDetail') : 0.25,
+      sharpenMasking: read('sharpenMasking'),
+      caRed: read('caRed'),
+      caBlue: read('caBlue'),
+      texture: read('texture'),
+      dehaze: read('dehaze'),
+      glow: read('glow'),
+      defringe: read('defringe'),
+      nrAuto: read('nrAuto'),
+      polish: read('polish'),
+      vignetteMidpoint: map['vignetteMidpoint'] is num
+          ? read('vignetteMidpoint')
+          : 0.5,
+      vignetteFeather:
+          map['vignetteFeather'] is num ? read('vignetteFeather') : 0.5,
+      vignetteRoundness: read('vignetteRoundness'),
+      grainSize: map['grainSize'] is num ? read('grainSize') : 0.25,
+      grainRoughness:
+          map['grainRoughness'] is num ? read('grainRoughness') : 0.5,
       perspectiveH: read('perspectiveH'),
       perspectiveV: read('perspectiveV'),
       mask: maskRaw is Map
@@ -150,6 +212,22 @@ class GradeSpatial {
         'nrDetail': nrDetail,
         'shadowGuard': shadowGuard,
         'sharpen': sharpen,
+        'sharpenRadius': sharpenRadius,
+        'sharpenDetail': sharpenDetail,
+        'sharpenMasking': sharpenMasking,
+        'caRed': caRed,
+        'caBlue': caBlue,
+        'texture': texture,
+        'dehaze': dehaze,
+        'glow': glow,
+        'defringe': defringe,
+        'nrAuto': nrAuto,
+        'polish': polish,
+        'vignetteMidpoint': vignetteMidpoint,
+        'vignetteFeather': vignetteFeather,
+        'vignetteRoundness': vignetteRoundness,
+        'grainSize': grainSize,
+        'grainRoughness': grainRoughness,
         'perspectiveH': perspectiveH,
         'perspectiveV': perspectiveV,
         if (mask != null) 'mask': mask!.toMap(),

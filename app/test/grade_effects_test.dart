@@ -11,6 +11,7 @@ void main() {
   defringeTests();
   autoNrTests();
   threeToolsTests();
+  sharpenCaTests();
   test('signed effects round-trip JSON', () {
     const GradeSettings g = GradeSettings(
       texture: -40, clarity: -25, dehaze: 14, glow: 30,
@@ -99,7 +100,7 @@ void dehazeTests() {
 }
 
 void defringeTests() {
-  test('defringe 0 identity, 100 cuts synthetic CA fringe', () {
+  test('defringe 0 identity, 100 cuts purple fringe', () {
     // Vertical black/white edge with red fringe left, cyan right.
     const int w = 32, h = 16;
     final Uint8List px = Uint8List(w * h * 4);
@@ -107,8 +108,8 @@ void defringeTests() {
       for (int x = 0; x < w; x++) {
         final int o = (y * w + x) * 4;
         if (x < 14) { px[o]=20; px[o+1]=20; px[o+2]=20; }
-        else if (x == 14) { px[o]=200; px[o+1]=60; px[o+2]=60; }
-        else if (x == 15) { px[o]=60; px[o+1]=200; px[o+2]=200; }
+        else if (x == 14) { px[o]=180; px[o+1]=60; px[o+2]=180; }
+        else if (x == 15) { px[o]=160; px[o+1]=80; px[o+2]=160; }
         else { px[o]=235; px[o+1]=235; px[o+2]=235; }
         px[o + 3] = 255;
       }
@@ -325,5 +326,85 @@ void threeToolsTests() {
     expect(zeroSteps / steps, lessThan(0.35));
     expect(maxStep, lessThan(40));
     expect(spread(g), greaterThan(0));
+  });
+}
+
+void sharpenCaTests() {
+  test('sharpen/CA round-trip + spatial + merge + defaults', () {
+    const GradeSettings g = GradeSettings(
+        sharpen: 50, sharpenRadius: 18, sharpenDetail: 60,
+        sharpenMasking: 40, caRed: -50, caBlue: 33);
+    final GradeSettings back = GradeSettings.fromJson(g.toJson());
+    expect(back.sharpenRadius, 18);
+    expect(back.sharpenDetail, 60);
+    expect(back.sharpenMasking, 40);
+    expect(back.caRed, -50);
+    expect(back.caBlue, 33);
+    expect(g.signature, back.signature);
+    expect(g.spatialParams(null)!['sharpenRadius'], 1.8);
+    expect(g.spatialParams(null)!['caRed'], -0.5);
+    expect(const GradeSettings().sharpenRadius, 10);
+    expect(const GradeSettings().sharpenDetail, 25);
+    // Old JSON without the new keys loads defaults.
+    final GradeSettings old = GradeSettings.fromJson(
+        <String, dynamic>{'sharpen': 40});
+    expect(old.sharpenRadius, 10);
+    expect(old.sharpenDetail, 25);
+    final GradeSettings m = spatialMergeOf(<GradeLayer>[
+      const GradeLayer(settings: GradeSettings(
+          sharpen: 50, sharpenRadius: 20, sharpenDetail: 70,
+          caRed: -40)),
+    ]);
+    expect(m.sharpenRadius, 20);
+    expect(m.sharpenDetail, 70);
+    expect(m.caRed, -40);
+  });
+
+  test('sharpen: identity at 0, steepens edge, masking spares flat',
+      () {
+    const int w = 64, h = 64;
+    final Uint8List px = Uint8List(w * h * 4);
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        final int o = (y * w + x) * 4;
+        final int v = x < 32 ? 80 : 176;
+        px[o] = v; px[o + 1] = v; px[o + 2] = v; px[o + 3] = 255;
+      }
+    }
+    expect(applySharpenRgba(px, w, h, 0), px);
+    final Uint8List out = applySharpenRgba(px, w, h, 50);
+    // Edge steepens: just left of edge darker or right brighter.
+    final int left = out[(32 * w + 31) * 4];
+    final int right = out[(32 * w + 32) * 4];
+    expect(right - left, greaterThan(96));
+    // Flat far from edge untouched.
+    expect(out[(32 * w + 4) * 4], 80);
+    expect(out[3], 255);
+  });
+
+  test('CA: identity at 0, auto estimate recovers synthetic scale',
+      () {
+    const int w = 256, h = 256;
+    // Checker-ish texture so gradients exist everywhere.
+    final Uint8List px = Uint8List(w * h * 4);
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        final int o = (y * w + x) * 4;
+        final int v = ((x ~/ 8) + (y ~/ 8)) % 2 == 0 ? 60 : 200;
+        px[o] = v; px[o + 1] = v; px[o + 2] = v; px[o + 3] = 255;
+      }
+    }
+    expect(applyCaRgba(px, w, h, 0, 0), px);
+    // Clean picture estimates near zero.
+    final clean = estimateCaRgba(px, w, h);
+    expect(clean.caRed.abs(), lessThan(20));
+    expect(clean.caBlue.abs(), lessThan(20));
+    // Fringed by resampling red/blue at -50/+50; auto must
+    // find roughly the inverse correction (+50/-50 sliders
+    // undo it), i.e. opposite signs.
+    final Uint8List fringed = applyCaRgba(px, w, h, -50, 50);
+    final est = estimateCaRgba(fringed, w, h);
+    expect(est.caRed, greaterThan(10));
+    expect(est.caBlue, lessThan(-10));
   });
 }

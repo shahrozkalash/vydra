@@ -3378,6 +3378,11 @@ GradeSettings spatialMergeOf(List<GradeLayer> layers) {
     nrDetail: pickNrDetail(layers),
     nrAuto: pick((GradeSettings g) => g.nrAuto),
     sharpen: pick((GradeSettings g) => g.sharpen),
+    sharpenRadius: pickDetail(layers,(GradeSettings g)=>g.sharpen!=0,(GradeSettings g)=>g.sharpenRadius,10),
+    sharpenDetail: pickDetail(layers,(GradeSettings g)=>g.sharpen!=0,(GradeSettings g)=>g.sharpenDetail,25),
+    sharpenMasking: pickDetail(layers,(GradeSettings g)=>g.sharpen!=0,(GradeSettings g)=>g.sharpenMasking,0),
+    caRed: pick((GradeSettings g) => g.caRed),
+    caBlue: pick((GradeSettings g) => g.caBlue),
     perspectiveH: pick((GradeSettings g) => g.perspectiveH),
     perspectiveV: pick((GradeSettings g) => g.perspectiveV),
   );
@@ -3607,6 +3612,11 @@ class GradeSettings {
     this.nrDetail = 50,
     this.nrAuto = 0,
     this.sharpen = 0,
+    this.sharpenRadius = 10,
+    this.sharpenDetail = 25,
+    this.sharpenMasking = 0,
+    this.caRed = 0,
+    this.caBlue = 0,
     this.perspectiveH = 0,
     this.perspectiveV = 0,
     this.hsl = const <int>[],
@@ -3677,6 +3687,11 @@ class GradeSettings {
           .clamp(0, 100),
       nrAuto: readAmount('nrAuto'),
       sharpen: readAmount('sharpen'),
+      sharpenRadius: ((json['sharpenRadius'] as num?)?.toInt() ?? 10).clamp(5, 30),
+      sharpenDetail: readAmount('sharpenDetail') == 0 && json['sharpenDetail'] == null ? 25 : readAmount('sharpenDetail'),
+      sharpenMasking: readAmount('sharpenMasking'),
+      caRed: read('caRed'),
+      caBlue: read('caBlue'),
       perspectiveH: read('perspectiveH'),
       perspectiveV: read('perspectiveV'),
       hsl: readList('hsl', 24),
@@ -3757,6 +3772,22 @@ class GradeSettings {
   final int nrAuto;
 
   final int sharpen;
+
+  /// Sharpen detail controls (2026-12-25, Lightroom Detail
+  /// panel): radius in tenths of a pixel at a 1080 long edge
+  /// (5..30, neutral 10 = 1.0px), detail 0..100 (neutral 25:
+  /// noise threshold + halo allowance), masking 0..100
+  /// (edges only). Shape the sharpen stage; neutral alone.
+  final int sharpenRadius;
+  final int sharpenDetail;
+  final int sharpenMasking;
+
+  /// Radial chromatic-aberration correction -100..100
+  /// (2026-12-25): red/blue channel radial scale
+  /// 1 + v * 0.00006 about the frame centre. Auto CA in
+  /// Optics measures them from the frame.
+  final int caRed;
+  final int caBlue;
 
   /// True when the split NR fields carry the grade's NR
   /// (either split strength set).
@@ -3912,6 +3943,8 @@ class GradeSettings {
       nrColor == 0 &&
       nrAuto == 0 &&
       sharpen == 0 &&
+      caRed == 0 &&
+      caBlue == 0 &&
       perspectiveH == 0 &&
       perspectiveV == 0 &&
       _hslNeutral &&
@@ -3954,7 +3987,9 @@ class GradeSettings {
       effNrLuminance > 0 ||
       effNrColor > 0 ||
       nrAuto > 0 ||
-      sharpen > 0;
+      sharpen > 0 ||
+      caRed != 0 ||
+      caBlue != 0;
 
   /// True when a perspective tilt is set.
   bool get hasGeometry => perspectiveH != 0 || perspectiveV != 0;
@@ -3967,7 +4002,7 @@ class GradeSettings {
           '$whites,$blacks,$brilliance,$fade,$saturation,$vibrance,'
           '$temperature,$tint|$vignette,$grain,$clarity,$texture,$dehaze,$glow,'
           '$vignetteMidpoint,$vignetteFeather,$vignetteRoundness,$grainSize,$grainRoughness,$polish,$defringe,'
-          '$effNrLuminance,$effNrColor,$effNrDetail,$nrAuto,$sharpen|'
+          '$effNrLuminance,$effNrColor,$effNrDetail,$nrAuto,$sharpen,$sharpenRadius,$sharpenDetail,$sharpenMasking,$caRed,$caBlue|'
           '$perspectiveH,$perspectiveV|');
     for (int i = 0; i < 8; i++) {
       for (int c = 0; c < 3; c++) {
@@ -4028,6 +4063,11 @@ class GradeSettings {
       'nrAuto': nrAuto / 100.0,
       'shadowGuard': 1.0,
       'sharpen': sharpen / 100.0,
+      'sharpenRadius': sharpenRadius / 10.0,
+      'sharpenDetail': sharpenDetail / 100.0,
+      'sharpenMasking': sharpenMasking / 100.0,
+      'caRed': caRed / 100.0,
+      'caBlue': caBlue / 100.0,
       'perspectiveH': perspectiveH / 100.0,
       'perspectiveV': perspectiveV / 100.0,
       if (mask != null) 'mask': mask.toSpatialMap(),
@@ -4066,6 +4106,11 @@ class GradeSettings {
     int? nrDetail,
     int? nrAuto,
     int? sharpen,
+    int? sharpenRadius,
+    int? sharpenDetail,
+    int? sharpenMasking,
+    int? caRed,
+    int? caBlue,
     int? perspectiveH,
     int? perspectiveV,
     List<int>? hsl,
@@ -4106,6 +4151,11 @@ class GradeSettings {
       nrDetail: nrDetail ?? this.nrDetail,
       nrAuto: nrAuto ?? this.nrAuto,
       sharpen: sharpen ?? this.sharpen,
+      sharpenRadius: sharpenRadius ?? this.sharpenRadius,
+      sharpenDetail: sharpenDetail ?? this.sharpenDetail,
+      sharpenMasking: sharpenMasking ?? this.sharpenMasking,
+      caRed: caRed ?? this.caRed,
+      caBlue: caBlue ?? this.caBlue,
       perspectiveH: perspectiveH ?? this.perspectiveH,
       perspectiveV: perspectiveV ?? this.perspectiveV,
       hsl: hsl ?? this.hsl,
@@ -4150,6 +4200,11 @@ class GradeSettings {
       if (nrDetail != 50) 'nrDetail': nrDetail,
       if (nrAuto != 0) 'nrAuto': nrAuto,
       if (sharpen != 0) 'sharpen': sharpen,
+      if (sharpenRadius != 10) 'sharpenRadius': sharpenRadius,
+      if (sharpenDetail != 25) 'sharpenDetail': sharpenDetail,
+      if (sharpenMasking != 0) 'sharpenMasking': sharpenMasking,
+      if (caRed != 0) 'caRed': caRed,
+      if (caBlue != 0) 'caBlue': caBlue,
       if (perspectiveH != 0) 'perspectiveH': perspectiveH,
       if (perspectiveV != 0) 'perspectiveV': perspectiveV,
       if (!_hslNeutral)

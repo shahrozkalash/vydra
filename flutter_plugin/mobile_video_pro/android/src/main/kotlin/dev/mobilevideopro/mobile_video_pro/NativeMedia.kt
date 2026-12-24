@@ -3809,7 +3809,15 @@ internal class NativeMediaEngine(
         // Optics defringe/CA amount 0..1 (2026-12-24).
         val defringe: Double = 0.0,
         // Noise-aware auto NR amount 0..1 (2026-12-24).
-        val nrAuto: Double = 0.0
+        val nrAuto: Double = 0.0,
+        // Sharpen detail + radial CA (2026-12-25): radius px at
+        // a 1080 long edge (0.5..3), detail/masking 0..1,
+        // caRed/caBlue -1..1 (scale 1 + v * 0.006).
+        val sharpenRadius: Double = 1.0,
+        val sharpenDetail: Double = 0.25,
+        val sharpenMasking: Double = 0.0,
+        val caRed: Double = 0.0,
+        val caBlue: Double = 0.0
     )
 
     data class PreRenderOutcome(
@@ -4226,6 +4234,24 @@ internal class NativeMediaEngine(
                     GLES20.glGetUniformLocation(program, "uDefringe"),
                     spec.defringe.toFloat()
                 )
+                val sharpenPx = max(
+                    0.3,
+                    spec.sharpenRadius * max(outW, outH) / 1080.0
+                )
+                GLES20.glUniform2f(
+                    GLES20.glGetUniformLocation(program, "uSharpenTexel"),
+                    (sharpenPx / outW).toFloat(),
+                    (sharpenPx / outH).toFloat()
+                )
+                GLES20.glUniform2f(
+                    GLES20.glGetUniformLocation(program, "uSharpenParams"),
+                    spec.sharpenDetail.toFloat(),
+                    spec.sharpenMasking.toFloat()
+                )
+                GLES20.glUniform2f(
+                    GLES20.glGetUniformLocation(program, "uCa"),
+                    spec.caRed.toFloat(), spec.caBlue.toFloat()
+                )
                 GLES20.glUniformMatrix3fv(uPersp, 1, false, homography, 0)
                 GLES20.glUniform1f(uGrainSeed, frames.toFloat())
                 if (mask != null) {
@@ -4381,6 +4407,9 @@ internal class NativeMediaEngine(
             uniform vec4 uEffects;
             uniform vec4 uVigShape;
             uniform float uDefringe;
+            uniform vec2 uSharpenTexel;
+            uniform vec2 uSharpenParams;
+            uniform vec2 uCa;
             uniform mat3 uPersp;
             uniform float uGrainSeed;
             uniform vec4 uMaskRect;
@@ -4550,6 +4579,16 @@ internal class NativeMediaEngine(
                 vec3 hp = uPersp * vec3(vUv, 1.0);
                 vec2 suv = hp.xy / hp.z;
                 vec3 col = sampleAt(suv);
+                // Radial CA correction (2026-12-25): resample
+                // red/blue about the frame centre.
+                if (uCa.x != 0.0) {
+                    col.r = sampleAt(0.5 + (suv - 0.5)
+                        * (1.0 + uCa.x * 0.006)).r;
+                }
+                if (uCa.y != 0.0) {
+                    col.b = sampleAt(0.5 + (suv - 0.5)
+                        * (1.0 + uCa.y * 0.006)).b;
+                }
                 float l = luma(col);
                 if (uNrParams.x > 0.0 || uNrParams.y > 0.0) {
                     col = noiseReduce(col, suv);
@@ -4559,9 +4598,10 @@ internal class NativeMediaEngine(
                     col = shadowGuard(col, suv, uNrParams.w);
                     l = luma(col);
                 }
-                // Defringe/CA (2026-12-24): strong luma-edge
-                // pixels blend chroma toward 3x3 median chroma;
-                // luma/detail untouched (CPU twin exact).
+                // Defringe (2026-12-25): purple fringe on hard
+                // edges desaturates toward luma (purple-gated;
+                // the old chroma-median version damaged clean
+                // edges). Radial fringes are uCa's job.
                 if (uDefringe > 0.0) {
                     vec2 px = uPixelTexel;
                     float gx = luma(sampleAt(suv + vec2(px.x, -px.y)))
@@ -4577,13 +4617,12 @@ internal class NativeMediaEngine(
                         - 2.0 * luma(sampleAt(suv + vec2(0.0, -px.y)))
                         - luma(sampleAt(suv + vec2(px.x, -px.y)));
                     float grad = sqrt(gx * gx + gy * gy);
-                    float edge = clamp((grad - 0.18) / 0.35, 0.0, 1.0);
-                    if (edge > 0.0) {
-                        vec3 med = median3x3(suv);
-                        vec3 medChroma = med - luma(med);
-                        vec3 chroma = col - l;
-                        col = clamp(l + mix(chroma, medChroma,
-                            edge * uDefringe), 0.0, 1.0);
+                    float edge = clamp((grad - 0.25) / 0.5, 0.0, 1.0);
+                    float purple = clamp(
+                        (min(col.r, col.b) - col.g) * 6.0, 0.0, 1.0);
+                    float t = uDefringe * edge * purple;
+                    if (t > 0.0) {
+                        col = clamp(mix(col, vec3(l), t), 0.0, 1.0);
                         l = luma(col);
                     }
                 }
@@ -4620,9 +4659,51 @@ internal class NativeMediaEngine(
                         -0.1765, 0.1765);
                 }
                 if (uSharpen > 0.0) {
-                    float lf = luma(blurAt(suv, uFineTexel));
-                    delta += clamp((l - lf) * uSharpen * 1.5,
-                        -0.1569, 0.1569);
+                    // Amount/Radius/Detail/Masking sharpen
+                    // (2026-12-25): soft detail threshold, halo
+                    // clamp to the 3x3 luma range + Detail
+                    // allowance, masking gates to edges. GL has
+                    // no per-frame noise estimate, so the
+                    // threshold is the clean-picture one (CPU /
+                    // Dart / Python add the noise term).
+                    float lf = luma(blurAt(suv, uSharpenTexel));
+                    float hp = l - lf;
+                    float thr = 0.012 * (1.0 - uSharpenParams.x);
+                    hp = hp * hp * hp / (hp * hp + thr * thr + 1e-12);
+                    float sharp = l + uSharpen * 1.6 * 1.5 * hp;
+                    vec2 px = uPixelTexel;
+                    float lo = l;
+                    float hi = l;
+                    for (int dy = -1; dy <= 1; dy++) {
+                        for (int dx = -1; dx <= 1; dx++) {
+                            float v = luma(sampleAt(suv
+                                + vec2(float(dx) * px.x,
+                                       float(dy) * px.y)));
+                            lo = min(lo, v);
+                            hi = max(hi, v);
+                        }
+                    }
+                    float over = 0.08 * uSharpenParams.x
+                        * uSharpenParams.x;
+                    float sd = clamp(sharp, lo - over, hi + over) - l;
+                    if (uSharpenParams.y > 0.0) {
+                        float gx = luma(sampleAt(suv + vec2(px.x, -px.y)))
+                            + 2.0 * luma(sampleAt(suv + vec2(px.x, 0.0)))
+                            + luma(sampleAt(suv + vec2(px.x, px.y)))
+                            - luma(sampleAt(suv + vec2(-px.x, -px.y)))
+                            - 2.0 * luma(sampleAt(suv + vec2(-px.x, 0.0)))
+                            - luma(sampleAt(suv + vec2(-px.x, px.y)));
+                        float gy = luma(sampleAt(suv + vec2(-px.x, px.y)))
+                            + 2.0 * luma(sampleAt(suv + vec2(0.0, px.y)))
+                            + luma(sampleAt(suv + vec2(px.x, px.y)))
+                            - luma(sampleAt(suv + vec2(-px.x, -px.y)))
+                            - 2.0 * luma(sampleAt(suv + vec2(0.0, -px.y)))
+                            - luma(sampleAt(suv + vec2(px.x, -px.y)));
+                        float mthr = 0.6 * uSharpenParams.y;
+                        sd *= clamp((sqrt(gx * gx + gy * gy)
+                            - 0.5 * mthr) / max(mthr, 1e-4), 0.0, 1.0);
+                    }
+                    delta += sd;
                 }
                 if (delta != 0.0) {
                     float nl = clamp(l + delta, 0.0, 1.0);

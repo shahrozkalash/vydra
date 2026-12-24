@@ -4225,7 +4225,12 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             grainSize = if (map.containsKey("grainSize")) dbl("grainSize") else 0.25,
             grainRoughness = if (map.containsKey("grainRoughness")) dbl("grainRoughness") else 0.5,
             defringe = dbl("defringe"),
-            nrAuto = dbl("nrAuto")
+            nrAuto = dbl("nrAuto"),
+            sharpenRadius = if (map.containsKey("sharpenRadius")) dbl("sharpenRadius") else 1.0,
+            sharpenDetail = if (map.containsKey("sharpenDetail")) dbl("sharpenDetail") else 0.25,
+            sharpenMasking = dbl("sharpenMasking"),
+            caRed = dbl("caRed"),
+            caBlue = dbl("caBlue")
         )
     }
 
@@ -4252,7 +4257,10 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "${(spec.glow * 100).toInt()}_${(spec.vignetteMidpoint * 100).toInt()}_" +
             "${(spec.vignetteFeather * 100).toInt()}_${(spec.vignetteRoundness * 100).toInt()}_" +
             "${(spec.grainSize * 100).toInt()}_${(spec.grainRoughness * 100).toInt()}_" +
-            "${(spec.defringe * 100).toInt()}_${(spec.nrAuto * 100).toInt()}_$maskPart"
+            "${(spec.defringe * 100).toInt()}_${(spec.nrAuto * 100).toInt()}_" +
+            "${(spec.sharpenRadius * 10).toInt()}_${(spec.sharpenDetail * 100).toInt()}_" +
+            "${(spec.sharpenMasking * 100).toInt()}_${(spec.caRed * 100).toInt()}_" +
+            "${(spec.caBlue * 100).toInt()}_$maskPart"
     }
 
     /** Grades one still through the LUT and returns the graded
@@ -8949,6 +8957,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         }
 
         // 3. Texture, clarity, then sharpen — sequential luma deltas.
+        var sharpenDelta: DoubleArray? = null
         if (spec.texture != 0.0 || spec.clarity != 0.0 || spec.sharpen > 0.0) {
             var luma = DoubleArray(n) { lumaAt(it) }
             if (spec.texture != 0.0) {
@@ -8977,15 +8986,100 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                 luma = next
             }
             if (spec.sharpen > 0.0) {
-                val fine = boxBlurPlane(luma, w, h, fineRadius)
-                val next = DoubleArray(n)
-                for (i in 0 until n) {
-                    val l = luma[i]
-                    val delta = ((l - fine[i]) * spec.sharpen * 1.5)
-                        .coerceIn(-0.1569, 0.1569)
-                    next[i] = (l + delta).coerceIn(0.0, 1.0)
+                // Amount/Radius/Detail/Masking sharpen
+                // (2026-12-25, tools/sharpen_ca_tools.py twin):
+                // soft noise-adaptive threshold, halo clamp to
+                // the neighbourhood range + Detail allowance,
+                // masking gates to edges. Delta is additive
+                // (applied after the luma-ratio recombine).
+                val scaleF = maxOf(w, h) / 1080.0
+                val sigma = maxOf(
+                    0.3,
+                    spec.sharpenRadius.coerceIn(0.5, 3.0) * scaleF
+                )
+                val fine = gaussianBlurPlane(luma, w, h, sigma)
+                // Immerkaer noise estimate (sampled).
+                var respSum = 0.0
+                var respCnt = 0
+                val stepN = maxOf(1, maxOf(w, h) / 1024)
+                var yy = stepN
+                while (yy < h - stepN) {
+                    var xx = stepN
+                    while (xx < w - stepN) {
+                        val i = yy * w + xx
+                        val resp = luma[i - stepN * w - stepN] -
+                            2 * luma[i - stepN * w] +
+                            luma[i - stepN * w + stepN] -
+                            2 * luma[i - stepN] + 4 * luma[i] -
+                            2 * luma[i + stepN] +
+                            luma[i + stepN * w - stepN] -
+                            2 * luma[i + stepN * w] +
+                            luma[i + stepN * w + stepN]
+                        respSum += kotlin.math.abs(resp)
+                        respCnt++
+                        xx += stepN
+                    }
+                    yy += stepN
                 }
-                luma = next
+                val noiseSigma = if (respCnt > 0) {
+                    kotlin.math.sqrt(kotlin.math.PI / 2.0) *
+                        (respSum / respCnt) / 6.0
+                } else 0.0
+                val det = spec.sharpenDetail.coerceIn(0.0, 1.0)
+                val thr = 0.012 * (1.0 - det) + 2.0 * noiseSigma
+                val t2 = thr * thr + 1e-12
+                val over = 0.08 * det * det
+                val rad = maxOf(1, kotlin.math.round(sigma).toInt())
+                val maskAmt = spec.sharpenMasking.coerceIn(0.0, 1.0)
+                val edgePlane = if (maskAmt > 0.0) {
+                    val gBlur = gaussianBlurPlane(
+                        luma, w, h, maxOf(0.6, 1.2 * scaleF)
+                    )
+                    val ep = DoubleArray(n)
+                    for (y2 in 1 until h - 1) {
+                        for (x2 in 1 until w - 1) {
+                            val i = y2 * w + x2
+                            val gx = gBlur[i - w + 1] + 2 * gBlur[i + 1] +
+                                gBlur[i + w + 1] - gBlur[i - w - 1] -
+                                2 * gBlur[i - 1] - gBlur[i + w - 1]
+                            val gy = gBlur[i + w - 1] + 2 * gBlur[i + w] +
+                                gBlur[i + w + 1] - gBlur[i - w - 1] -
+                                2 * gBlur[i - w] - gBlur[i - w + 1]
+                            ep[i] = kotlin.math.sqrt(gx * gx + gy * gy)
+                        }
+                    }
+                    ep
+                } else null
+                val deltaArr = DoubleArray(n)
+                for (y2 in 0 until h) {
+                    for (x2 in 0 until w) {
+                        val i = y2 * w + x2
+                        val l = luma[i]
+                        var hp = l - fine[i]
+                        hp = hp * hp * hp / (hp * hp + t2)
+                        var sharp = l + spec.sharpen * 1.6 * 1.5 * hp
+                        var lo = 1.0
+                        var hi = 0.0
+                        for (dy in -rad..rad) {
+                            val cy = (y2 + dy).coerceIn(0, h - 1)
+                            for (dx in -rad..rad) {
+                                val cx = (x2 + dx).coerceIn(0, w - 1)
+                                val v = luma[cy * w + cx]
+                                if (v < lo) lo = v
+                                if (v > hi) hi = v
+                            }
+                        }
+                        sharp = sharp.coerceIn(lo - over, hi + over)
+                        var delta = sharp - l
+                        if (edgePlane != null) {
+                            val mthr = 0.6 * maskAmt
+                            delta *= ((edgePlane[i] - 0.5 * mthr) /
+                                maxOf(mthr, 1e-4)).coerceIn(0.0, 1.0)
+                        }
+                        deltaArr[i] = delta
+                    }
+                }
+                sharpenDelta = deltaArr
             }
             for (i in 0 until n) {
                 val l = lumaAt(i)
@@ -9001,6 +9095,16 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     g[i] = (g[i] + d).coerceIn(0.0, 1.0)
                     b[i] = (b[i] + d).coerceIn(0.0, 1.0)
                 }
+            }
+        }
+
+        if (sharpenDelta != null) {
+            val sd = sharpenDelta
+            for (i in 0 until n) {
+                if (sd[i] == 0.0) continue
+                r[i] = (r[i] + sd[i]).coerceIn(0.0, 1.0)
+                g[i] = (g[i] + sd[i]).coerceIn(0.0, 1.0)
+                b[i] = (b[i] + sd[i]).coerceIn(0.0, 1.0)
             }
         }
 
@@ -9065,34 +9169,81 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             }
         }
 
-        // 4b. Defringe/CA (2026-12-24): edge-gated chroma
-        // median; luma untouched. Twin of color_grade.py.
+        // 4b. Radial CA correction + purple defringe
+        // (2026-12-25, tools/sharpen_ca_tools.py twin). CA
+        // resamples red/blue about the frame centre; defringe
+        // only mutes purple fringe on hard edges (the old
+        // chroma-median version damaged clean edges).
+        if (spec.caRed != 0.0 || spec.caBlue != 0.0) {
+            val sr = r.copyOf()
+            val sb = b.copyOf()
+            fun samplePlane(plane: DoubleArray, sx: Double, sy: Double): Double {
+                val x0 = sx.toInt().coerceIn(0, w - 1)
+                val y0 = sy.toInt().coerceIn(0, h - 1)
+                val x1 = minOf(x0 + 1, w - 1)
+                val y1 = minOf(y0 + 1, h - 1)
+                val fx = (sx - x0).coerceIn(0.0, 1.0)
+                val fy = (sy - y0).coerceIn(0.0, 1.0)
+                val top = plane[y0 * w + x0] +
+                    (plane[y0 * w + x1] - plane[y0 * w + x0]) * fx
+                val bottom = plane[y1 * w + x0] +
+                    (plane[y1 * w + x1] - plane[y1 * w + x0]) * fx
+                return top + (bottom - top) * fy
+            }
+            val cxF = (w - 1) / 2.0
+            val cyF = (h - 1) / 2.0
+            val sRed = 1.0 + spec.caRed.coerceIn(-1.0, 1.0) * 0.006
+            val sBlue = 1.0 + spec.caBlue.coerceIn(-1.0, 1.0) * 0.006
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    val i = y * w + x
+                    if (spec.caRed != 0.0) {
+                        r[i] = samplePlane(
+                            sr, cxF + (x - cxF) * sRed,
+                            cyF + (y - cyF) * sRed
+                        )
+                    }
+                    if (spec.caBlue != 0.0) {
+                        b[i] = samplePlane(
+                            sb, cxF + (x - cxF) * sBlue,
+                            cyF + (y - cyF) * sBlue
+                        )
+                    }
+                }
+            }
+        }
         if (spec.defringe > 0.0) {
             val luma = DoubleArray(n) { lumaAt(it) }
-            val sr = r.copyOf(); val sg = g.copyOf(); val sb = b.copyOf()
-            fun lum(x: Int, y: Int): Double =
-                luma[y.coerceIn(0, h - 1) * w + x.coerceIn(0, w - 1)]
-            for (y in 2 until h - 2) {
-                for (x in 2 until w - 2) {
-                    val gx = lum(x + 1, y - 1) + 2 * lum(x + 1, y) + lum(x + 1, y + 1) -
-                        lum(x - 1, y - 1) - 2 * lum(x - 1, y) - lum(x - 1, y + 1)
-                    val gy = lum(x - 1, y + 1) + 2 * lum(x, y + 1) + lum(x + 1, y + 1) -
-                        lum(x - 1, y - 1) - 2 * lum(x, y - 1) - lum(x + 1, y - 1)
-                    val grad = kotlin.math.sqrt(gx * gx + gy * gy)
-                    val edge = ((grad - 0.18) / 0.35).coerceIn(0.0, 1.0)
-                    if (edge <= 0.0) continue
-                    val crs = DoubleArray(25); val cgs = DoubleArray(25); val cbs = DoubleArray(25)
-                    var k = 0
-                    for (dy in -2..2) for (dx in -2..2) {
-                        val j = (y + dy) * w + x + dx
-                        crs[k] = sr[j] - luma[j]; cgs[k] = sg[j] - luma[j]; cbs[k] = sb[j] - luma[j]; k++
-                    }
-                    crs.sort(); cgs.sort(); cbs.sort()
+            val scaleF = maxOf(w, h) / 1080.0
+            val rad = maxOf(1, kotlin.math.round(3 * scaleF).toInt())
+            val amt = spec.defringe.coerceIn(0.0, 1.0)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
                     val i = y * w + x
-                    val blend = edge * spec.defringe.coerceIn(0.0, 1.0)
-                    r[i] = (luma[i] + (sr[i] - luma[i]) * (1 - blend) + crs[12] * blend).coerceIn(0.0, 1.0)
-                    g[i] = (luma[i] + (sg[i] - luma[i]) * (1 - blend) + cgs[12] * blend).coerceIn(0.0, 1.0)
-                    b[i] = (luma[i] + (sb[i] - luma[i]) * (1 - blend) + cbs[12] * blend).coerceIn(0.0, 1.0)
+                    val purple = ((minOf(r[i], b[i]) - g[i]) * 6.0)
+                        .coerceIn(0.0, 1.0)
+                    if (purple <= 0.0) continue
+                    var lo = 1.0
+                    var hi = 0.0
+                    for (dy in -rad..rad) {
+                        val cy = (y + dy).coerceIn(0, h - 1)
+                        for (dx in -rad..rad) {
+                            val cx = (x + dx).coerceIn(0, w - 1)
+                            val v = luma[cy * w + cx]
+                            if (v < lo) lo = v
+                            if (v > hi) hi = v
+                        }
+                    }
+                    val edge = ((hi - lo - 0.25) / 0.25)
+                        .coerceIn(0.0, 1.0)
+                    val t = amt * edge * purple
+                    if (t <= 0.0) continue
+                    r[i] = (r[i] * (1 - t) + luma[i] * t)
+                        .coerceIn(0.0, 1.0)
+                    g[i] = (g[i] * (1 - t) + luma[i] * t)
+                        .coerceIn(0.0, 1.0)
+                    b[i] = (b[i] * (1 - t) + luma[i] * t)
+                        .coerceIn(0.0, 1.0)
                 }
             }
         }

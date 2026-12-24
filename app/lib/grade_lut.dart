@@ -1206,59 +1206,291 @@ Uint8List applyDehazeRgba(
 
 int _dehazeByte(double v) =>
     (v.clamp(0.0, 1.0).toDouble() * 255).round();
-/// Edge-gated chromatic-aberration defringe on raw RGBA
-/// (adopted 2026-12-24): only strong luma-edge pixels blend
-/// their chroma (rgb - luma) toward the 5x5 median chroma, so
-/// flat colour and luma detail are untouched. [amount] 0..100,
-/// 0 = exact identity. Twin of color_grade.py _apply_defringe
-/// (Lab 5px median there; chroma median here).
+/// Purple-fringe defringe on raw RGBA (2026-12-25, replaces the
+/// 2026-12-24 chroma-median version, which re-measured worse on
+/// clean pictures: MAE 0.254 vs 0.003 here at amount 100).
+/// Only purple pixels on hard luma edges desaturate toward luma;
+/// radial lens fringes are the CA Red/Blue correction's job.
+/// [amount] 0..100, 0 = exact identity. Twin of
+/// color_grade.py _apply_defringe / sharpen_ca_tools.py.
 Uint8List applyDefringeRgba(Uint8List rgba, int w, int h, int amount) {
   if (amount <= 0 || w < 3 || h < 3) return rgba;
   final double amt = (amount / 100.0).clamp(0.0, 1.0).toDouble();
-  double lumaAt(int x, int y) {
-    final int o = (y * w + x) * 4;
-    return 0.2126 * rgba[o] + 0.7152 * rgba[o + 1] + 0.0722 * rgba[o + 2];
-  }
+  final int n = w * h;
+  final Float64List y = _lumaPlane(rgba, n);
+  final double scale = math.max(w, h) / 1080.0;
+  final int rad = math.max(1, (3 * scale).round());
   final Uint8List out = Uint8List.fromList(rgba);
-  final List<double> cr = List<double>.filled(25, 0);
-  final List<double> cg = List<double>.filled(25, 0);
-  final List<double> cb = List<double>.filled(25, 0);
-  double median25(List<double> v) {
-    final List<double> s = List<double>.of(v)..sort();
-    return s[12];
-  }
-  for (int y = 2; y < h - 2; y++) {
-    for (int x = 2; x < w - 2; x++) {
-      final double gx = (lumaAt(x + 1, y - 1) + 2 * lumaAt(x + 1, y) +
-              lumaAt(x + 1, y + 1) - lumaAt(x - 1, y - 1) -
-              2 * lumaAt(x - 1, y) - lumaAt(x - 1, y + 1)) / 255.0;
-      final double gy = (lumaAt(x - 1, y + 1) + 2 * lumaAt(x, y + 1) +
-              lumaAt(x + 1, y + 1) - lumaAt(x - 1, y - 1) -
-              2 * lumaAt(x, y - 1) - lumaAt(x + 1, y - 1)) / 255.0;
-      final double grad = math.sqrt(gx * gx + gy * gy);
-      final double edge = ((grad - 0.18) / 0.35).clamp(0.0, 1.0).toDouble();
-      if (edge <= 0) continue;
-      int k = 0;
-      for (int dy = -2; dy <= 2; dy++) {
-        for (int dx = -2; dx <= 2; dx++) {
-          final int o = ((y + dy) * w + x + dx) * 4;
-          final double l = lumaAt(x + dx, y + dy);
-          cr[k] = rgba[o] - l; cg[k] = rgba[o + 1] - l; cb[k] = rgba[o + 2] - l;
-          k++;
+  for (int yy = 0; yy < h; yy++) {
+    for (int xx = 0; xx < w; xx++) {
+      final int i = yy * w + xx;
+      final int o = i * 4;
+      final double purple =
+          ((math.min(rgba[o], rgba[o + 2]) - rgba[o + 1]) / 255.0 * 6)
+              .clamp(0.0, 1.0).toDouble();
+      if (purple <= 0) continue;
+      double lo = 1.0, hi = 0.0;
+      for (int dy = -rad; dy <= rad; dy++) {
+        final int cy = (yy + dy).clamp(0, h - 1).toInt();
+        for (int dx = -rad; dx <= rad; dx++) {
+          final int cx = (xx + dx).clamp(0, w - 1).toInt();
+          final double v = y[cy * w + cx];
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
         }
       }
-      final int o = (y * w + x) * 4;
-      final double l = lumaAt(x, y);
-      final double blend = edge * amt;
-      out[o] = (l + (rgba[o] - l) * (1 - blend) + median25(cr) * blend)
-          .round().clamp(0, 255).toInt();
-      out[o + 1] = (l + (rgba[o + 1] - l) * (1 - blend) + median25(cg) * blend)
-          .round().clamp(0, 255).toInt();
-      out[o + 2] = (l + (rgba[o + 2] - l) * (1 - blend) + median25(cb) * blend)
-          .round().clamp(0, 255).toInt();
+      final double edge =
+          ((hi - lo - 0.25) / 0.25).clamp(0.0, 1.0).toDouble();
+      final double t = amt * edge * purple;
+      if (t <= 0) continue;
+      for (int c = 0; c < 3; c++) {
+        final double v = rgba[o + c] / 255.0;
+        out[o + c] = ((v * (1 - t) + y[i] * t).clamp(0.0, 1.0) * 255)
+            .round();
+      }
     }
   }
   return out;
+}
+
+/// Sharpen Amount/Radius/Detail/Masking on raw RGBA (2026-12-25):
+/// luma-only unsharp with a soft, noise-adaptive detail threshold
+/// and a halo clamp to the neighbourhood range (+ Detail
+/// allowance). Beat the old unsharp stage 51.8 vs 48.4 dB
+/// blur-recovery PSNR on other pictures; masking keeps skin/sky
+/// (flat areas) untouched. Twin of tools/sharpen_ca_tools.py
+/// (box-pass Gaussian approximation here). [amount] 0..100 maps
+/// to engine 0..1.6 (50 = the proven 0.8), [radiusTenths] 5..30
+/// is radius px at a 1080 long edge, [detail]/[masking] 0..100.
+Uint8List applySharpenRgba(Uint8List rgba, int w, int h, int amount,
+    {int radiusTenths = 10, int detail = 25, int masking = 0}) {
+  if (amount <= 0 || w < 3 || h < 3) return rgba;
+  final double amt = (amount / 100.0).clamp(0.0, 1.0).toDouble() * 1.6;
+  final double det = (detail / 100.0).clamp(0.0, 1.0).toDouble();
+  final double mask = (masking / 100.0).clamp(0.0, 1.0).toDouble();
+  final int n = w * h;
+  final Float64List y = _lumaPlane(rgba, n);
+  final double scale = math.max(w, h) / 1080.0;
+  final double sigma =
+      math.max(radiusTenths.clamp(5, 30) / 10.0 * scale, 0.3);
+  final int rad = math.max(1, sigma.round());
+  final Float64List blur = _boxBlurPlane(y, w, h, rad, passes: 3);
+  final double thr = 0.012 * (1 - det) +
+      2.0 * estimateNoiseSigmaLevelsRgba(rgba, w, h) / 255.0;
+  final double t2 = thr * thr + 1e-12;
+  final double over = 0.08 * det * det;
+  Float64List? edgePlane;
+  if (mask > 0) {
+    final Float64List g = _boxBlurPlane(
+        y, w, h, math.max(1, (1.2 * scale).round()), passes: 3);
+    edgePlane = Float64List(n);
+    for (int yy = 1; yy < h - 1; yy++) {
+      for (int xx = 1; xx < w - 1; xx++) {
+        final int i = yy * w + xx;
+        final double gx = g[i - w + 1] + 2 * g[i + 1] + g[i + w + 1] -
+            g[i - w - 1] - 2 * g[i - 1] - g[i + w - 1];
+        final double gy = g[i + w - 1] + 2 * g[i + w] + g[i + w + 1] -
+            g[i - w - 1] - 2 * g[i - w] - g[i - w + 1];
+        edgePlane[i] = math.sqrt(gx * gx + gy * gy);
+      }
+    }
+  }
+  final Uint8List out = Uint8List.fromList(rgba);
+  for (int yy = 0; yy < h; yy++) {
+    for (int xx = 0; xx < w; xx++) {
+      final int i = yy * w + xx;
+      double hp = y[i] - blur[i];
+      hp = hp * hp * hp / (hp * hp + t2);
+      double sharp = y[i] + amt * 1.5 * hp;
+      double lo = 1.0, hi = 0.0;
+      for (int dy = -rad; dy <= rad; dy++) {
+        final int cy = (yy + dy).clamp(0, h - 1).toInt();
+        for (int dx = -rad; dx <= rad; dx++) {
+          final int cx = (xx + dx).clamp(0, w - 1).toInt();
+          final double v = y[cy * w + cx];
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+      }
+      sharp = sharp.clamp(lo - over, hi + over).toDouble();
+      double delta = sharp - y[i];
+      if (edgePlane != null) {
+        final double mthr = 0.6 * mask;
+        delta *= ((edgePlane[i] - 0.5 * mthr) / math.max(mthr, 1e-4))
+            .clamp(0.0, 1.0).toDouble();
+      }
+      if (delta == 0) continue;
+      final int o = i * 4;
+      for (int c = 0; c < 3; c++) {
+        out[o + c] =
+            ((rgba[o + c] / 255.0 + delta).clamp(0.0, 1.0) * 255).round();
+      }
+    }
+  }
+  return out;
+}
+
+/// Radial chromatic-aberration correction on raw RGBA
+/// (2026-12-25): red/blue channels resampled (bilinear) by a
+/// radial scale about the frame centre. Sliders -100..100 map to
+/// scale 1 +/- 0.006. Twin of sharpen_ca_tools.py (cubic there).
+Uint8List applyCaRgba(Uint8List rgba, int w, int h, int caRed, int caBlue) {
+  if ((caRed == 0 && caBlue == 0) || w < 3 || h < 3) return rgba;
+  final Uint8List out = Uint8List.fromList(rgba);
+  double sample(int c, double fx, double fy) {
+    final int x0 = fx.floor().clamp(0, w - 1).toInt();
+    final int y0 = fy.floor().clamp(0, h - 1).toInt();
+    final int x1 = math.min(x0 + 1, w - 1);
+    final int y1 = math.min(y0 + 1, h - 1);
+    final double tx = (fx - x0).clamp(0.0, 1.0).toDouble();
+    final double ty = (fy - y0).clamp(0.0, 1.0).toDouble();
+    final double top = rgba[(y0 * w + x0) * 4 + c] * (1 - tx) +
+        rgba[(y0 * w + x1) * 4 + c] * tx;
+    final double bot = rgba[(y1 * w + x0) * 4 + c] * (1 - tx) +
+        rgba[(y1 * w + x1) * 4 + c] * tx;
+    return top * (1 - ty) + bot * ty;
+  }
+
+  final double cx = (w - 1) / 2.0;
+  final double cy = (h - 1) / 2.0;
+  for (int yy = 0; yy < h; yy++) {
+    for (int xx = 0; xx < w; xx++) {
+      final int o = (yy * w + xx) * 4;
+      if (caRed != 0) {
+        final double s = 1 + caRed.clamp(-100, 100) * 0.00006;
+        out[o] = sample(0, cx + (xx - cx) * s, cy + (yy - cy) * s)
+            .round().clamp(0, 255).toInt();
+      }
+      if (caBlue != 0) {
+        final double s = 1 + caBlue.clamp(-100, 100) * 0.00006;
+        out[o + 2] = sample(2, cx + (xx - cx) * s, cy + (yy - cy) * s)
+            .round().clamp(0, 255).toInt();
+      }
+    }
+  }
+  return out;
+}
+
+/// Auto CA estimate (2026-12-25): the red/blue radial scales
+/// whose gradients best correlate with green, searched on a
+/// <=360px copy. Returns CA Red/Blue slider values (-100..100).
+/// Twin of sharpen_ca_tools.estimate_ca (720px there).
+({int caRed, int caBlue}) estimateCaRgba(Uint8List rgba, int w, int h) {
+  if (w < 16 || h < 16) return (caRed: 0, caBlue: 0);
+  final int step = math.max(1, (math.max(w, h) / 360).ceil());
+  final int sw = w ~/ step;
+  final int sh = h ~/ step;
+  if (sw < 16 || sh < 16) return (caRed: 0, caBlue: 0);
+  final List<Float64List> planes = <Float64List>[];
+  for (int c = 0; c < 3; c++) {
+    final Float64List plane = Float64List(sw * sh);
+    for (int yy = 0; yy < sh; yy++) {
+      for (int xx = 0; xx < sw; xx++) {
+        plane[yy * sw + xx] =
+            rgba[((yy * step) * w + xx * step) * 4 + c] / 255.0;
+      }
+    }
+    planes.add(plane);
+  }
+  Float64List grad(Float64List p) {
+    final Float64List g = Float64List(sw * sh);
+    for (int yy = 1; yy < sh - 1; yy++) {
+      for (int xx = 1; xx < sw - 1; xx++) {
+        final int i = yy * sw + xx;
+        final double gx = p[i - sw + 1] + 2 * p[i + 1] + p[i + sw + 1] -
+            p[i - sw - 1] - 2 * p[i - 1] - p[i + sw - 1];
+        final double gy = p[i + sw - 1] + 2 * p[i + sw] + p[i + sw + 1] -
+            p[i - sw - 1] - 2 * p[i - sw] - p[i - sw + 1];
+        g[i] = math.sqrt(gx * gx + gy * gy);
+      }
+    }
+    return g;
+  }
+
+  final int m = (0.006 * math.max(sw, sh)).round() + 3;
+  final Float64List green = grad(planes[1]);
+  double gMean = 0;
+  int cnt = 0;
+  for (int yy = m; yy < sh - m; yy++) {
+    for (int xx = m; xx < sw - m; xx++) {
+      gMean += green[yy * sw + xx];
+      cnt++;
+    }
+  }
+  if (cnt == 0) return (caRed: 0, caBlue: 0);
+  gMean /= cnt;
+  double gNorm = 0;
+  for (int yy = m; yy < sh - m; yy++) {
+    for (int xx = m; xx < sw - m; xx++) {
+      final double d = green[yy * sw + xx] - gMean;
+      gNorm += d * d;
+    }
+  }
+  gNorm = math.sqrt(gNorm);
+  if (gNorm < 1e-9) return (caRed: 0, caBlue: 0);
+  int estimateChannel(int c) {
+    final List<double> scores = <double>[];
+    for (int si = 0; si < 25; si++) {
+      final double s = 1 - 0.006 + si * (0.012 / 24);
+      final Float64List warped = Float64List(sw * sh);
+      final double cx = (sw - 1) / 2.0;
+      final double cy = (sh - 1) / 2.0;
+      for (int yy = 0; yy < sh; yy++) {
+        for (int xx = 0; xx < sw; xx++) {
+          final double fx = cx + (xx - cx) * s;
+          final double fy = cy + (yy - cy) * s;
+          final int x0 = fx.floor().clamp(0, sw - 1).toInt();
+          final int y0 = fy.floor().clamp(0, sh - 1).toInt();
+          final int x1 = math.min(x0 + 1, sw - 1);
+          final int y1 = math.min(y0 + 1, sh - 1);
+          final double tx = (fx - x0).clamp(0.0, 1.0).toDouble();
+          final double ty = (fy - y0).clamp(0.0, 1.0).toDouble();
+          warped[yy * sw + xx] =
+              (planes[c][y0 * sw + x0] * (1 - tx) +
+                      planes[c][y0 * sw + x1] * tx) *
+                  (1 - ty) +
+              (planes[c][y1 * sw + x0] * (1 - tx) +
+                      planes[c][y1 * sw + x1] * tx) *
+                  ty;
+        }
+      }
+      final Float64List g = grad(warped);
+      double mean = 0;
+      for (int yy = m; yy < sh - m; yy++) {
+        for (int xx = m; xx < sw - m; xx++) {
+          mean += g[yy * sw + xx];
+        }
+      }
+      mean /= cnt;
+      double dot = 0, norm = 0;
+      for (int yy = m; yy < sh - m; yy++) {
+        for (int xx = m; xx < sw - m; xx++) {
+          final int i = yy * sw + xx;
+          final double d = g[i] - mean;
+          dot += d * (green[i] - gMean);
+          norm += d * d;
+        }
+      }
+      scores.add(dot / (math.sqrt(norm) * gNorm + 1e-9));
+    }
+    int best = 0;
+    for (int i = 1; i < scores.length; i++) {
+      if (scores[i] > scores[best]) best = i;
+    }
+    double scale = 1 - 0.006 + best * (0.012 / 24);
+    if (best > 0 && best < scores.length - 1) {
+      final double a = scores[best - 1];
+      final double b = scores[best];
+      final double cc = scores[best + 1];
+      final double denom = a - 2 * b + cc;
+      if (denom < -1e-12) {
+        scale += 0.5 * (a - cc) / denom * (0.012 / 24);
+      }
+    }
+    return ((scale - 1) / 0.00006).round().clamp(-100, 100).toInt();
+  }
+
+  return (caRed: estimateChannel(0), caBlue: estimateChannel(2));
 }
 
 
