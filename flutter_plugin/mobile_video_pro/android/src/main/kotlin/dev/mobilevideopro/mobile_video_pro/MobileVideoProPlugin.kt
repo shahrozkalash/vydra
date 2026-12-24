@@ -4222,7 +4222,9 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             vignetteFeather = if (map.containsKey("vignetteFeather")) dbl("vignetteFeather") else 0.5,
             vignetteRoundness = dbl("vignetteRoundness"),
             grainSize = if (map.containsKey("grainSize")) dbl("grainSize") else 0.25,
-            grainRoughness = if (map.containsKey("grainRoughness")) dbl("grainRoughness") else 0.5
+            grainRoughness = if (map.containsKey("grainRoughness")) dbl("grainRoughness") else 0.5,
+            defringe = dbl("defringe"),
+            nrAuto = dbl("nrAuto")
         )
     }
 
@@ -4248,7 +4250,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             "${(spec.texture * 100).toInt()}_${(spec.dehaze * 100).toInt()}_" +
             "${(spec.glow * 100).toInt()}_${(spec.vignetteMidpoint * 100).toInt()}_" +
             "${(spec.vignetteFeather * 100).toInt()}_${(spec.vignetteRoundness * 100).toInt()}_" +
-            "${(spec.grainSize * 100).toInt()}_${(spec.grainRoughness * 100).toInt()}_$maskPart"
+            "${(spec.grainSize * 100).toInt()}_${(spec.grainRoughness * 100).toInt()}_" +
+            "${(spec.defringe * 100).toInt()}_${(spec.nrAuto * 100).toInt()}_$maskPart"
     }
 
     /** Grades one still through the LUT and returns the graded
@@ -4292,7 +4295,8 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         bitmap.recycle()
         if (spatial != null &&
             (spatial.shadowGuard > 0.0 ||
-                spatial.nrLuminance > 1e-9 || spatial.nrColor > 1e-9)
+                spatial.nrLuminance > 1e-9 || spatial.nrColor > 1e-9 ||
+                spatial.nrAuto > 1e-9)
         ) {
             // Pre-LUT stages (color_grade.py's order: noise
             // reduction, then the shadow chroma guard's early
@@ -8581,6 +8585,63 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         return out
     }
 
+    /** Immerkaer Laplacian-MAD noise estimate in 8-bit
+     *  levels (twin of color_grade.py
+     *  estimate_noise_sigma_levels); sampled on a stride so
+     *  big stills stay fast. Clean pictures measure < 1. */
+    private fun estimateNoiseSigmaLevels(
+        r: DoubleArray, g: DoubleArray, b: DoubleArray,
+        w: Int, h: Int
+    ): Double {
+        if (w < 3 || h < 3) return 0.0
+        fun luma(x: Int, y: Int): Double {
+            val i = y * w + x
+            return 0.299 * r[i] + 0.587 * g[i] + 0.114 * b[i]
+        }
+        val step = maxOf(1, maxOf(w, h) / 1024)
+        val resp = ArrayList<Double>()
+        var yy = step
+        while (yy < h - step) {
+            var xx = step
+            while (xx < w - step) {
+                val v = luma(xx - step, yy - step) -
+                    2 * luma(xx, yy - step) + luma(xx + step, yy - step) -
+                    2 * luma(xx - step, yy) + 4 * luma(xx, yy) -
+                    2 * luma(xx + step, yy) + luma(xx - step, yy + step) -
+                    2 * luma(xx, yy + step) + luma(xx + step, yy + step)
+                resp.add(kotlin.math.abs(v))
+                xx += step
+            }
+            yy += step
+        }
+        if (resp.isEmpty()) return 0.0
+        resp.sort()
+        val med = resp[resp.size / 2]
+        val sigma = med * kotlin.math.sqrt(Math.PI / 2.0) /
+            (6.0 * 0.67448975)
+        return (sigma * 255.0).coerceIn(0.0, 64.0)
+    }
+
+    /** (luminance, color, detail) anchors grid-searched on
+     *  other pictures; twin of color_grade.py auto_nr_params. */
+    private fun autoNrParams(est: Double): Triple<Double, Double, Double> {
+        val a = arrayOf(
+            doubleArrayOf(1.0, 0.0, 1.0), doubleArrayOf(2.0, 0.4, 1.0),
+            doubleArrayOf(3.6, 0.7, 1.0), doubleArrayOf(6.8, 0.85, 1.0),
+            doubleArrayOf(12.8, 1.0, 0.75), doubleArrayOf(19.0, 1.0, 0.5),
+            doubleArrayOf(30.0, 1.0, 0.35)
+        )
+        if (est <= a[0][0]) return Triple(0.0, 0.0, 1.0)
+        for (i in 0 until a.size - 1) {
+            if (est <= a[i + 1][0]) {
+                val t = (est - a[i][0]) / (a[i + 1][0] - a[i][0])
+                val lum = a[i][1] + (a[i + 1][1] - a[i][1]) * t
+                return Triple(lum, lum, a[i][2] + (a[i + 1][2] - a[i][2]) * t)
+            }
+        }
+        return Triple(a.last()[1], a.last()[1], a.last()[2])
+    }
+
     /** The toolbox's three-parameter noise reduction
      *  (color_grade.py's _apply_noise_reduction) on RGB
      *  planes: the frame splits into YCrCb (BT.601, 0.5
@@ -8604,8 +8665,21 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
         h: Int,
         spec: NativeMediaEngine.SpatialSpec
     ) {
-        val lumAmt = spec.nrLuminance
-        val colAmt = spec.nrColor
+        var lumAmt = spec.nrLuminance
+        var colAmt = spec.nrColor
+        var detailAmt = spec.nrDetail
+        if (spec.nrAuto > 1e-9) {
+            // Noise-aware auto NR (2026-12-24): Immerkaer
+            // Laplacian-MAD estimate on luma, mapped through
+            // the grid-searched anchors (color_grade.py
+            // auto_nr_params). Clean pictures stay exact.
+            val est = estimateNoiseSigmaLevels(r, g, b, w, h)
+            val (aLum, aCol, aDet) = autoNrParams(est)
+            if (aLum <= 0.0 && lumAmt <= 1e-9 && colAmt <= 1e-9) return
+            lumAmt = maxOf(lumAmt, aLum * spec.nrAuto)
+            colAmt = maxOf(colAmt, aCol * spec.nrAuto)
+            detailAmt = aDet
+        }
         if (lumAmt <= 1e-9 && colAmt <= 1e-9) return
         val n = w * h
         val y = DoubleArray(n)
@@ -8618,7 +8692,7 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
             cb[i] = 0.564 * (b[i] - yy) + 0.5
         }
         if (lumAmt > 1e-9) {
-            val sigmaColor = 0.45 * (1.0 - 0.87 * spec.nrDetail)
+            val sigmaColor = 0.45 * (1.0 - 0.87 * detailAmt)
             val invRange = 1.0 / (2.0 * sigmaColor * sigmaColor)
             val invSpace = 1.0 / (2.0 * 2.0 * 2.0)
             val ys = DoubleArray(n)
@@ -8971,6 +9045,38 @@ class MobileVideoProPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Eve
                     r[i] += (br[i] - r[i]) * amt
                     g[i] += (bg[i] - g[i]) * amt
                     b[i] += (bb[i] - b[i]) * amt
+                }
+            }
+        }
+
+        // 4b. Defringe/CA (2026-12-24): edge-gated chroma
+        // median; luma untouched. Twin of color_grade.py.
+        if (spec.defringe > 0.0) {
+            val luma = DoubleArray(n) { lumaAt(it) }
+            val sr = r.copyOf(); val sg = g.copyOf(); val sb = b.copyOf()
+            fun lum(x: Int, y: Int): Double =
+                luma[y.coerceIn(0, h - 1) * w + x.coerceIn(0, w - 1)]
+            for (y in 2 until h - 2) {
+                for (x in 2 until w - 2) {
+                    val gx = lum(x + 1, y - 1) + 2 * lum(x + 1, y) + lum(x + 1, y + 1) -
+                        lum(x - 1, y - 1) - 2 * lum(x - 1, y) - lum(x - 1, y + 1)
+                    val gy = lum(x - 1, y + 1) + 2 * lum(x, y + 1) + lum(x + 1, y + 1) -
+                        lum(x - 1, y - 1) - 2 * lum(x, y - 1) - lum(x + 1, y - 1)
+                    val grad = kotlin.math.sqrt(gx * gx + gy * gy)
+                    val edge = ((grad - 0.18) / 0.35).coerceIn(0.0, 1.0)
+                    if (edge <= 0.0) continue
+                    val crs = DoubleArray(25); val cgs = DoubleArray(25); val cbs = DoubleArray(25)
+                    var k = 0
+                    for (dy in -2..2) for (dx in -2..2) {
+                        val j = (y + dy) * w + x + dx
+                        crs[k] = sr[j] - luma[j]; cgs[k] = sg[j] - luma[j]; cbs[k] = sb[j] - luma[j]; k++
+                    }
+                    crs.sort(); cgs.sort(); cbs.sort()
+                    val i = y * w + x
+                    val blend = edge * spec.defringe.coerceIn(0.0, 1.0)
+                    r[i] = (luma[i] + (sr[i] - luma[i]) * (1 - blend) + crs[12] * blend).coerceIn(0.0, 1.0)
+                    g[i] = (luma[i] + (sg[i] - luma[i]) * (1 - blend) + cgs[12] * blend).coerceIn(0.0, 1.0)
+                    b[i] = (luma[i] + (sb[i] - luma[i]) * (1 - blend) + cbs[12] * blend).coerceIn(0.0, 1.0)
                 }
             }
         }

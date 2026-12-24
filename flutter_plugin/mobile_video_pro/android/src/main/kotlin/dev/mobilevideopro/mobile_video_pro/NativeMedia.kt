@@ -3802,7 +3802,11 @@ internal class NativeMediaEngine(
         val vignetteFeather: Double = 0.5,
         val vignetteRoundness: Double = 0.0,
         val grainSize: Double = 0.25,
-        val grainRoughness: Double = 0.5
+        val grainRoughness: Double = 0.5,
+        // Optics defringe/CA amount 0..1 (2026-12-24).
+        val defringe: Double = 0.0,
+        // Noise-aware auto NR amount 0..1 (2026-12-24).
+        val nrAuto: Double = 0.0
     )
 
     data class PreRenderOutcome(
@@ -4174,10 +4178,20 @@ internal class NativeMediaEngine(
                     spec.vignette.toFloat(), spec.grain.toFloat(),
                     spec.clarity.toFloat(), spec.noiseReduction.toFloat()
                 )
+                // GL video cannot measure per-frame noise (no CPU
+                // pixels), so auto NR maps to the proven mid-noise
+                // settings scaled by amount when manual NR is unset;
+                // CPU still/photo paths resolve it from the pixels.
+                val glNrLum = if (spec.nrAuto > 0.0 && spec.nrLuminance <= 1e-9)
+                    0.85 * spec.nrAuto else spec.nrLuminance
+                val glNrCol = if (spec.nrAuto > 0.0 && spec.nrColor <= 1e-9)
+                    0.85 * spec.nrAuto else spec.nrColor
+                val glNrDet = if (spec.nrAuto > 0.0 && spec.nrLuminance <= 1e-9)
+                    1.0 else spec.nrDetail
                 GLES20.glUniform4f(
                     uNrParams,
-                    spec.nrLuminance.toFloat(), spec.nrColor.toFloat(),
-                    spec.nrDetail.toFloat(), spec.shadowGuard.toFloat()
+                    glNrLum.toFloat(), glNrCol.toFloat(),
+                    glNrDet.toFloat(), spec.shadowGuard.toFloat()
                 )
                 GLES20.glUniform2f(
                     uPixelTexel,
@@ -4204,6 +4218,10 @@ internal class NativeMediaEngine(
                     spec.vignetteFeather.toFloat(),
                     spec.vignetteRoundness.toFloat(),
                     spec.grainRoughness.toFloat()
+                )
+                GLES20.glUniform1f(
+                    GLES20.glGetUniformLocation(program, "uDefringe"),
+                    spec.defringe.toFloat()
                 )
                 GLES20.glUniformMatrix3fv(uPersp, 1, false, homography, 0)
                 GLES20.glUniform1f(uGrainSeed, frames.toFloat())
@@ -4355,6 +4373,7 @@ internal class NativeMediaEngine(
             uniform float uSharpen;
             uniform vec4 uEffects;
             uniform vec4 uVigShape;
+            uniform float uDefringe;
             uniform mat3 uPersp;
             uniform float uGrainSeed;
             uniform vec4 uMaskRect;
@@ -4498,6 +4517,34 @@ internal class NativeMediaEngine(
                 if (uNrParams.w > 0.0) {
                     col = shadowGuard(col, suv, uNrParams.w);
                     l = luma(col);
+                }
+                // Defringe/CA (2026-12-24): strong luma-edge
+                // pixels blend chroma toward 3x3 median chroma;
+                // luma/detail untouched (CPU twin exact).
+                if (uDefringe > 0.0) {
+                    vec2 px = uPixelTexel;
+                    float gx = luma(sampleAt(suv + vec2(px.x, -px.y)))
+                        + 2.0 * luma(sampleAt(suv + vec2(px.x, 0.0)))
+                        + luma(sampleAt(suv + vec2(px.x, px.y)))
+                        - luma(sampleAt(suv + vec2(-px.x, -px.y)))
+                        - 2.0 * luma(sampleAt(suv + vec2(-px.x, 0.0)))
+                        - luma(sampleAt(suv + vec2(-px.x, px.y)));
+                    float gy = luma(sampleAt(suv + vec2(-px.x, px.y)))
+                        + 2.0 * luma(sampleAt(suv + vec2(0.0, px.y)))
+                        + luma(sampleAt(suv + vec2(px.x, px.y)))
+                        - luma(sampleAt(suv + vec2(-px.x, -px.y)))
+                        - 2.0 * luma(sampleAt(suv + vec2(0.0, -px.y)))
+                        - luma(sampleAt(suv + vec2(px.x, -px.y)));
+                    float grad = sqrt(gx * gx + gy * gy);
+                    float edge = clamp((grad - 0.18) / 0.35, 0.0, 1.0);
+                    if (edge > 0.0) {
+                        vec3 med = median3x3(suv);
+                        vec3 medChroma = med - luma(med);
+                        vec3 chroma = col - l;
+                        col = clamp(l + mix(chroma, medChroma,
+                            edge * uDefringe), 0.0, 1.0);
+                        l = luma(col);
+                    }
                 }
                 // Dehaze (GL approximation of CPU dark-channel:
                 // local min-channel from blur taps, airlight
@@ -5389,17 +5436,24 @@ internal class NativeMediaEngine(
             else if (peaks[i] < peakBar) recenter.add(i)
         }
         val bounds = (listOf(0) + (cuts + recenter).sorted() + listOf(n))
-        // Median-of-3 step filter inside each shot (kills single
-        // frame estimator spikes without touching real pans).
+        // Spike-gated median-of-3 (v6): replace a step only when
+        // it deviates from the median by >6px trans / 0.5deg rot.
+        // Plain median-of-3 measured harmful 2026-12-24: synthetic
+        // jitter 1.01 -> 1.64, rot jitter 0.045 -> 0.35.
         val filtered = Array(n) { i -> steps[i].copyOf() }
         for (b in 0 until bounds.size - 1) {
             val a = bounds[b]
             val e = bounds[b + 1]
+            val spikeThr = doubleArrayOf(
+                6.0 * smallW / 480.0, 6.0 * smallW / 480.0, 0.5, 0.01
+            )
             for (i in a + 1 until e - 1) {
                 for (k in 0..3) {
                     val v = doubleArrayOf(steps[i - 1][k], steps[i][k], steps[i + 1][k])
                     v.sort()
-                    filtered[i][k] = v[1]
+                    if (abs(steps[i][k] - v[1]) > spikeThr[k]) {
+                        filtered[i][k] = v[1]
+                    }
                 }
             }
         }
@@ -5429,44 +5483,24 @@ internal class NativeMediaEngine(
             return t * t * (3 - 2 * t)
         }
         val affineGain = 0.75 * smoothstep(rotRms, 0.04, 0.09)
-        // HF translation jitter drives smoothing width only:
-        // extreme shake gets a narrower window (less pan lag),
-        // normal clips wider (house A lag 6.84 -> 5.60px@480).
-        // Trans gain stays 0.8 — dropping to 0.6 on extreme
-        // shake measured worse independent (B 2.82 vs 2.58).
-        fun hfAt(k: Int, i: Int): Double {
-            var sum = 0.0
-            for (j in i - 15..i + 15) sum += filtered[j.coerceIn(0, n - 1)][k]
-            return filtered[i][k] - sum / 31.0
-        }
-        var hfSq = 0.0
-        var hfCount = 0
-        for (i in 1 until n) {
-            if (nearCut(i)) continue
-            val hx = hfAt(0, i)
-            val hy = hfAt(1, i)
-            hfSq += hx * hx + hy * hy
-            hfCount++
-        }
-        val hfT = if (hfCount > 0) sqrt(hfSq / hfCount) else 0.0
-        val radiusS = 1.35 - 0.35 * smoothstep(hfT, 1.0, 2.5)
-        val sigma = max(4.0, 0.5 * radiusS * fps)
-        val gain = 0.8
+        // v6 (2026-12-24, uploaded-stabilizer bench): Gaussian
+        // path smoothing sigma 0.625s, reflect-odd edges, trans
+        // gain 1.0. Upload (LK + Gaussian + gain 1) beat v5
+        // LOESS-1/gain 0.8 on ujge/t035/eqgg/synthetic; estimator
+        // truth was near-equal (phase err 0.232 vs LK 0.212), so
+        // smoothing/gain adopted, estimator/cuts/soft-knee/crop
+        // kept. Trend-3 blend dropped: with Gaussian it measured
+        // worse (synthetic 1.01 -> 1.32). ll2p jitter 1.436 ->
+        // 1.070, rot 0.257 -> 0.098, crop 4.9 -> 7.0%.
+        val sigma = 0.625 * fps
+        val gain = 1.0
         val ratioX = outW.toDouble() / smallW
         val ratioY = outH.toDouble() / smallH
-        // v5: HF-adaptive trend-3 blending. Normal clips
-        // (HF 0.44/0.95 measured) keep v4 LOESS-1 exactly;
-        // extreme shake (HF 3.37) Whittaker 3rd-difference
-        // path jitter 2.737 -> 2.365, lag 18.9 -> 11.6px@480,
-        // same 18% crop (independent LK, 2026-12-21). Paths
-        // blended before gain/crop/soft-knee (limiters once).
-        val wTrend = smoothstep(hfT, 1.2, 2.5)
-        // Compensation for a given bound set: Gaussian local-
-        // linear (LOESS-1) smoothed path minus path. Box kernel
-        // measured same jitter at ~1.5x crop and ~1.75x lag.
+        // Compensation for a given bound set: Gaussian smoothed
+        // path (reflect-odd padding, kernel radius 2 sigma)
+        // minus path.
         fun buildComp(bnds: List<Int>): Array<DoubleArray> {
             val comp = Array(n) { DoubleArray(4) }
-            val win = (3.0 * sigma).toInt()
             for (b in 0 until bnds.size - 1) {
                 val a = bnds[b]
                 val e = bnds[b + 1]
@@ -5478,77 +5512,27 @@ internal class NativeMediaEngine(
                     }
                 }
                 val smAll = Array(4) { DoubleArray(e - a) }
-                for (i in a until e) {
-                    val idx = i - a
-                    val lo = max(0, idx - win)
-                    val hi = min(e - a - 1, idx + win)
-                    var s0 = 0.0
-                    var s1 = 0.0
-                    var s2 = 0.0
-                    val t0 = DoubleArray(4)
-                    val t1 = DoubleArray(4)
-                    for (j in lo..hi) {
-                        val x = (j - idx).toDouble()
-                        val w = kotlin.math.exp(-x * x / (2 * sigma * sigma))
-                        s0 += w
-                        s1 += w * x
-                        s2 += w * x * x
-                        for (k in 0..3) {
-                            t0[k] += w * paths[k][j]
-                            t1[k] += w * x * paths[k][j]
-                        }
-                    }
-                    val det = s0 * s2 - s1 * s1
-                    for (k in 0..3) {
-                        val sm = if (abs(det) > 1e-9) {
-                            (s2 * t0[k] - s1 * t1[k]) / det
-                        } else {
-                            t0[k] / s0
-                        }
-                        smAll[k][idx] = sm
-                    }
+                val m = e - a
+                val win = min((2.0 * sigma).roundToInt(), max(1, m - 1))
+                val kernel = DoubleArray(2 * win + 1) { j ->
+                    val x = (j - win).toDouble()
+                    kotlin.math.exp(-x * x / (2 * sigma * sigma))
                 }
-                if (wTrend > 0.0 && e - a >= 5) {
-                    // Whittaker trend-3: min |sm-path|^2 +
-                    // lam|D3 sm|^2, lam = sigma^6/36. SPD banded
-                    // half-bandwidth 3, band Cholesky O(n).
-                    val m = e - a
-                    val lam = Math.pow(sigma, 6.0) / 36.0
-                    val coef = doubleArrayOf(1.0, -3.0, 3.0, -1.0)
-                    val bandA = Array(m) { DoubleArray(4) }
-                    for (i in 0 until m) bandA[i][0] = 1.0
-                    for (r in 0 until m - 3) {
-                        for (u in 0..3) {
-                            for (v in 0..u) {
-                                bandA[r + u][u - v] += lam * coef[u] * coef[v]
+                val kSum = kernel.sum()
+                for (i in 0 until m) {
+                    for (j in -win..win) {
+                        val wgt = kernel[j + win] / kSum
+                        // Reflect-odd index: f(-k) = 2f(0)-f(k),
+                        // f(m-1+k) = 2f(m-1)-f(m-1-k).
+                        val src = i + j
+                        for (k in 0..3) {
+                            val v = when {
+                                src < 0 -> 2 * paths[k][0] - paths[k][-src]
+                                src >= m -> 2 * paths[k][m - 1] -
+                                    paths[k][2 * (m - 1) - src]
+                                else -> paths[k][src]
                             }
-                        }
-                    }
-                    val chol = Array(m) { DoubleArray(4) }
-                    for (i in 0 until m) {
-                        for (k in min(3, i) downTo 0) {
-                            var ssum = bandA[i][k]
-                            for (j in k + 1..3) {
-                                if (i - j >= 0) ssum -= chol[i][j] * chol[i - k][j - k]
-                            }
-                            chol[i][k] = if (k == 0) sqrt(ssum) else ssum / chol[i - k][0]
-                        }
-                    }
-                    for (k in 0..3) {
-                        val yv = DoubleArray(m)
-                        for (i in 0 until m) {
-                            var ssum = paths[k][i]
-                            for (j in 1..3) if (i - j >= 0) ssum -= chol[i][j] * yv[i - j]
-                            yv[i] = ssum / chol[i][0]
-                        }
-                        val xv = DoubleArray(m)
-                        for (i in m - 1 downTo 0) {
-                            var ssum = yv[i]
-                            for (j in 1..3) if (i + j < m) ssum -= chol[i + j][j] * xv[i + j]
-                            xv[i] = ssum / chol[i][0]
-                        }
-                        for (i in 0 until m) {
-                            smAll[k][i] = (1 - wTrend) * smAll[k][i] + wTrend * xv[i]
+                            smAll[k][i] += wgt * v
                         }
                     }
                 }
@@ -5628,7 +5612,7 @@ internal class NativeMediaEngine(
         return runPreRender(
             kind = "st",
             cacheDirName = "stabilized",
-            keyExtra = "locksteady5",
+            keyExtra = "locksteady6",
             sourcePath = sourcePath,
             startMs = startMs,
             endMs = endMs,
@@ -5732,7 +5716,11 @@ internal class NativeMediaEngine(
         qw: Int,
         qh: Int
     ): DoubleArray {
-        val size = 256
+        // v6 fix: portrait quadrants can exceed 256 rows
+        // (480x854 small frame -> 240x427 quadrant overflowed
+        // the fixed 256 FFT buffer). Next pow2 >= quadrant.
+        var size = 256
+        while (size < max(qw, qh)) size *= 2
         val aRe = DoubleArray(size * size)
         val aIm = DoubleArray(size * size)
         val bRe = DoubleArray(size * size)

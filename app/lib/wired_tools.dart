@@ -59,7 +59,7 @@ GradeSettings scaleGrade(GradeSettings g, int strength) {
     temperature: v(g.temperature), tint: v(g.tint),
     vignette: v(g.vignette), grain: a(g.grain),
     clarity: v(g.clarity), texture: v(g.texture),
-    dehaze: v(g.dehaze), glow: a(g.glow),
+    dehaze: v(g.dehaze), glow: a(g.glow), defringe: a(g.defringe),
     vignetteMidpoint: g.vignetteMidpoint,
     vignetteFeather: g.vignetteFeather,
     vignetteRoundness: g.vignetteRoundness,

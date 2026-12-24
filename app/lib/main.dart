@@ -40,6 +40,7 @@ import 'web_media.dart';
 import 'wired_tools.dart';
 import 'reel_tools.dart';
 import 'live_filters.dart';
+import 'motion.dart';
 
 /// PERF (2026-12-18): base64 model decode for [compute] —
 /// the Enhancer asset is ~5.3 MB of text; stripping
@@ -465,41 +466,19 @@ class _ChromeEmblemPainter extends CustomPainter {
       oldDelegate.kind != kind;
 }
 
-/// Press feedback (Premium Feel round): scales its child down
-/// a touch while a pointer is held on it. Built on a Listener,
-/// so it never competes with the child's own tap handling —
-/// InkWell ripples and gestures inside keep working.
-class _Pressable extends StatefulWidget {
-  const _Pressable({required this.child, this.scale = 0.97});
+/// Press feedback: the premium-motion reel's button press
+/// (motion.dart 01 — sinks to 95%, springs back), shared by
+/// the Home studio/project cards. Built on a Listener, so it
+/// never competes with the child's own tap handling.
+class _Pressable extends StatelessWidget {
+  const _Pressable({required this.child, this.scale = VydraMotion.pressScale});
 
   final Widget child;
   final double scale;
 
   @override
-  State<_Pressable> createState() => _PressableState();
-}
-
-class _PressableState extends State<_Pressable> {
-  bool _down = false;
-
-  void _set(bool value) {
-    if (_down != value && mounted) setState(() => _down = value);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Listener(
-      onPointerDown: (_) => _set(true),
-      onPointerUp: (_) => _set(false),
-      onPointerCancel: (_) => _set(false),
-      child: AnimatedScale(
-        scale: _down ? widget.scale : 1.0,
-        duration: const Duration(milliseconds: 110),
-        curve: Curves.easeOut,
-        child: widget.child,
-      ),
-    );
-  }
+  Widget build(BuildContext context) =>
+      VydraPressable(scale: scale, child: child);
 }
 
 /// One tool inside a tab: user-facing name, its own icon, and whether it
@@ -919,14 +898,17 @@ class PrimaryFilledButton extends StatelessWidget {
             icon: icon!,
             label: label,
           );
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: VydraColors.primaryGradient,
-        borderRadius: VydraRadii.cardRadius,
-      ),
-      child: Opacity(
-        opacity: onPressed == null ? 0.45 : 1,
-        child: button,
+    return VydraPressable(
+      enabled: onPressed != null,
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: VydraColors.primaryGradient,
+          borderRadius: VydraRadii.cardRadius,
+        ),
+        child: Opacity(
+          opacity: onPressed == null ? 0.45 : 1,
+          child: button,
+        ),
       ),
     );
   }
@@ -961,19 +943,22 @@ class PanelButton extends StatelessWidget {
       textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
     );
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: VydraColors.panelOverlay,
-        borderRadius: pillRadius,
-        border: Border.all(color: VydraColors.border),
-      ),
-      child: Opacity(
-        opacity: onPressed == null ? 0.45 : 1,
-        child: FilledButton.icon(
-          onPressed: onPressed,
-          style: style,
-          icon: icon,
-          label: label,
+    return VydraPressable(
+      enabled: onPressed != null,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: VydraColors.panelOverlay,
+          borderRadius: pillRadius,
+          border: Border.all(color: VydraColors.border),
+        ),
+        child: Opacity(
+          opacity: onPressed == null ? 0.45 : 1,
+          child: FilledButton.icon(
+            onPressed: onPressed,
+            style: style,
+            icon: icon,
+            label: label,
+          ),
         ),
       ),
     );
@@ -1945,7 +1930,12 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         ],
       );
     }
-    return ListView(
+    // Pull-to-refresh (motion.dart 02: the list follows 35%
+    // of the finger) reloads the projects from the store.
+    return VydraPullRefresh(
+      onRefresh: _reload,
+      child: ListView(
+      physics: VydraPullRefresh.physics,
       // Compact Home (Sheroz 2026-12-22): same design, tighter
       // vertical gaps so Recent Projects is visible sooner.
       // Horizontal padding stays the original 8: left/right
@@ -1962,6 +1952,7 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         const SizedBox(height: 6),
         ...recentCards,
       ],
+      ),
     );
   }
 
@@ -2366,11 +2357,17 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                  itemCount: rowCount + 1,
-                  itemBuilder: (BuildContext context, int index) =>
-                      index == 0 ? listHeader : buildRow(index - 1),
+              // Pull-to-refresh (motion.dart 02) reloads the
+              // projects from the store.
+              : VydraPullRefresh(
+                  onRefresh: _reload,
+                  child: ListView.builder(
+                    physics: VydraPullRefresh.physics,
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                    itemCount: rowCount + 1,
+                    itemBuilder: (BuildContext context, int index) =>
+                        index == 0 ? listHeader : buildRow(index - 1),
+                  ),
                 ),
         ),
       ],
@@ -2460,8 +2457,10 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
             children: <Widget>[
               Icon(icon, size: 16, color: VydraColors.selection),
               const SizedBox(height: 4),
-              Text(
-                '$count',
+              // Rolling digits (motion.dart 03) on the discrete
+              // project counts.
+              VydraRollingNumber(
+                value: count,
                 style: const TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w800,
@@ -3091,7 +3090,6 @@ class _ProjectCard extends StatelessWidget {
           )
         : _thumbPlaceholder();
     return _Pressable(
-      scale: 0.98,
       child: Container(
         margin: EdgeInsets.only(bottom: compact ? 8 : 12),
         decoration: BoxDecoration(
@@ -25175,7 +25173,7 @@ class _EditorScreenState extends State<EditorScreen> {
             // Effects | Vignette | Grain | Glow, underline selected.
             Row(children: <Widget>[
               for (final (String id, String label) t in const <(String,String)>[
-                ('effects','Effects'),('vignette','Vignette'),('grain','Grain'),('glow','Glow')])
+                ('effects','Effects'),('vignette','Vignette'),('grain','Grain'),('glow','Glow'),('optics','Optics')])
                 Expanded(child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => setState(() => _effectsTab = t.$1),
@@ -25205,8 +25203,10 @@ class _EditorScreenState extends State<EditorScreen> {
               slider('Amount', _grade.grain, (GradeSettings g,int v)=>g.copyWith(grain:v), min: 0),
               slider('Size', _grade.grainSize, (GradeSettings g,int v)=>g.copyWith(grainSize:v), min: 0, resetValue: 25),
               slider('Roughness', _grade.grainRoughness, (GradeSettings g,int v)=>g.copyWith(grainRoughness:v), min: 0, resetValue: 50),
-            ] else ...<Widget>[
+            ] else if (_effectsTab == 'glow') ...<Widget>[
               slider('Amount', _grade.glow, (GradeSettings g,int v)=>g.copyWith(glow:v), min: 0),
+            ] else ...<Widget>[
+              slider('Defringe', _grade.defringe, (GradeSettings g,int v)=>g.copyWith(defringe:v), min: 0),
             ],
           ]),
           section('Detail', Icons.deblur_outlined, null, <Widget>[
@@ -25217,6 +25217,8 @@ class _EditorScreenState extends State<EditorScreen> {
               (GradeSettings g,int v)=>g.copyWith(nrLuminance:g.effNrLuminance, noiseReduction:g.effNrLuminance, nrColor:v, nrDetail:g.effNrDetail), min: 0),
             slider('Noise Detail', _grade.effNrDetail,
               (GradeSettings g,int v)=>g.copyWith(nrLuminance:g.effNrLuminance, noiseReduction:g.effNrLuminance, nrColor:g.effNrColor, nrDetail:v), min: 0, resetValue: 50),
+            slider('Auto Noise Reduction', _grade.nrAuto,
+              (GradeSettings g,int v)=>g.copyWith(nrAuto:v), min: 0),
           ]),
           section(
             'Geometry',
@@ -41636,6 +41638,9 @@ class _EditorScreenState extends State<EditorScreen> {
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             buildDefaultDragHandles: false,
+            // Drag lift (motion.dart 04): the picked-up layer
+            // scales to 105%; the other rows slide away.
+            proxyDecorator: vydraDragLiftProxy,
             onReorder: (int oldIndex, int newIndex) {
               // Indices are in top-first space; convert to the
               // stored bottom-first order.
@@ -43419,6 +43424,15 @@ class _EditorScreenState extends State<EditorScreen> {
           (GradeSettings g, int v) => g.copyWith(glow: v)),
       const Padding(
         padding: EdgeInsets.only(top: 12, bottom: 4),
+        child: Text('Optics',
+            style: TextStyle(fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: VydraColors.textPrimary)),
+      ),
+      amountSlider('Defringe', grade.defringe,
+          (GradeSettings g, int v) => g.copyWith(defringe: v)),
+      const Padding(
+        padding: EdgeInsets.only(top: 12, bottom: 4),
         child: Text('Color',
             style: TextStyle(fontSize: 14,
                 fontWeight: FontWeight.w700,
@@ -43487,6 +43501,8 @@ class _EditorScreenState extends State<EditorScreen> {
               noiseReduction: g.effNrLuminance,
               nrColor: v,
               nrDetail: g.effNrDetail)),
+      amountSlider('Auto noise reduction', grade.nrAuto,
+          (GradeSettings g, int v) => g.copyWith(nrAuto: v)),
       amountSlider('NR detail', grade.effNrDetail,
           (GradeSettings g, int v) => g.copyWith(
               nrLuminance: g.effNrLuminance,
@@ -44390,8 +44406,35 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
         ],
-        if (_photoExportedPath != null) ...<Widget>[
+        // Card expand (motion.dart 05) reveals the saved-photo
+        // block, success tick (06) first.
+        VydraExpand(
+          expanded: _photoExportedPath != null,
+          child: _photoExportedPath == null
+              ? const SizedBox.shrink()
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
           const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              VydraSuccessTick(
+                key: ValueKey<String>(_photoExportedPath!),
+                size: 20,
+                color: VydraColors.accent,
+              ),
+              const SizedBox(width: 6),
+              const Text(
+                'Photo saved',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: VydraColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           ClipRRect(
             borderRadius: BorderRadius.circular(10),
             child: fileImage(
@@ -44451,7 +44494,9 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ],
           ),
-        ],
+                  ],
+                ),
+        ),
       ],
     );
   }
@@ -44647,16 +44692,21 @@ class _EditorScreenState extends State<EditorScreen> {
             // stack below first (web twin of the native pass).
             // Without this the Dehaze slider did nothing on web.
             ui.Image gradeSource = below;
-            if (grade.dehaze != 0) {
+            if (grade.dehaze != 0 || grade.defringe > 0 || grade.nrAuto > 0) {
               final ByteData? raw = await below.toByteData(
                   format: ui.ImageByteFormat.rawRgba);
               if (raw != null) {
-                gradeSource = await _imageFromRgba(
-                  applyDehazeRgba(raw.buffer.asUint8List(), w, h,
-                      grade.dehaze),
-                  w,
-                  h,
-                );
+                Uint8List px = raw.buffer.asUint8List();
+                if (grade.nrAuto > 0) {
+                  px = applyAutoNrRgba(px, w, h, grade.nrAuto);
+                }
+                if (grade.defringe > 0) {
+                  px = applyDefringeRgba(px, w, h, grade.defringe);
+                }
+                if (grade.dehaze != 0) {
+                  px = applyDehazeRgba(px, w, h, grade.dehaze);
+                }
+                gradeSource = await _imageFromRgba(px, w, h);
               }
             }
             // Re-draw the stack below through the grade matrix.
@@ -49606,15 +49656,25 @@ class _ExportCard extends StatelessWidget {
               backgroundColor: const Color(0x3DFFFFFF),
             ),
             const SizedBox(height: 6),
-            Text(
-              progress != null
-                  ? '${(progress! * 100).round()}%'
-                  : 'Rendering on this device…',
-              style: const TextStyle(
-                fontSize: 12,
-                color: VydraColors.textSecondary,
+            // Rolling digits (motion.dart 03) on the discrete
+            // export percent.
+            if (progress != null)
+              VydraRollingNumber(
+                value: (progress! * 100).round(),
+                suffix: '%',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textSecondary,
+                ),
+              )
+            else
+              const Text(
+                'Rendering on this device…',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: VydraColors.textSecondary,
+                ),
               ),
-            ),
           ],
           if (errorMessage != null && !exporting) ...<Widget>[
             const SizedBox(height: 12),
@@ -49639,13 +49699,23 @@ class _ExportCard extends StatelessWidget {
               ],
             ),
           ],
-          if (exportedPath != null && !exporting) ...<Widget>[
+          // Card expand (motion.dart 05, 350 ms ease-out)
+          // reveals the finished-export block; the success
+          // tick (06) draws circle-first inside it, keyed by
+          // path so each new export replays it.
+          VydraExpand(
+            expanded: exportedPath != null && !exporting,
+            child: exportedPath == null
+                ? const SizedBox.shrink()
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
             const SizedBox(height: 14),
             Row(
               children: <Widget>[
-                const Icon(
-                  Icons.check_circle_outline,
-                  size: 16,
+                VydraSuccessTick(
+                  key: ValueKey<String>(exportedPath!),
+                  size: 20,
                   color: VydraColors.accent,
                 ),
                 const SizedBox(width: 6),
@@ -49703,7 +49773,9 @@ class _ExportCard extends StatelessWidget {
                 ),
               ],
             ),
-          ],
+                    ],
+                  ),
+          ),
         ],
       ),
     );
@@ -49861,7 +49933,6 @@ class _DockTile extends StatefulWidget {
 }
 
 class _DockTileState extends State<_DockTile> {
-  bool _pressed = false;
   bool _flashLabel = false;
   Timer? _flashTimer;
 
@@ -49877,12 +49948,6 @@ class _DockTileState extends State<_DockTile> {
     _flashTimer = Timer(const Duration(milliseconds: 1400), () {
       if (mounted) setState(() => _flashLabel = false);
     });
-  }
-
-  void _setPressed(bool value) {
-    if (_pressed != value && mounted) {
-      setState(() => _pressed = value);
-    }
   }
 
   @override
@@ -49940,14 +50005,10 @@ class _DockTileState extends State<_DockTile> {
               _flash();
               widget.onTap!();
             },
-      onTapDown: (_) => _setPressed(true),
-      onTapUp: (_) => _setPressed(false),
-      onTapCancel: () => _setPressed(false),
       borderRadius: BorderRadius.circular(10),
-      child: AnimatedScale(
-        scale: _pressed ? 0.93 : 1.0,
-        duration: const Duration(milliseconds: 110),
-        curve: Curves.easeOut,
+      // Press sink + spring back (motion.dart 01).
+      child: VydraPressable(
+        enabled: widget.onTap != null,
         child: Container(
           width: widget.alwaysLabel ? 78 : 52,
           padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),

@@ -3365,6 +3365,7 @@ GradeSettings spatialMergeOf(List<GradeLayer> layers) {
     texture: pick((GradeSettings g) => g.texture),
     dehaze: pick((GradeSettings g) => g.dehaze),
     glow: pick((GradeSettings g) => g.glow),
+    defringe: pick((GradeSettings g) => g.defringe),
     vignetteMidpoint: pickDetail(layers,(GradeSettings g)=>g.vignette!=0,(GradeSettings g)=>g.vignetteMidpoint,50),
     vignetteFeather: pickDetail(layers,(GradeSettings g)=>g.vignette!=0,(GradeSettings g)=>g.vignetteFeather,50),
     vignetteRoundness: pickDetail(layers,(GradeSettings g)=>g.vignette!=0,(GradeSettings g)=>g.vignetteRoundness,0),
@@ -3375,6 +3376,7 @@ GradeSettings spatialMergeOf(List<GradeLayer> layers) {
     nrLuminance: pick((GradeSettings g) => g.effNrLuminance),
     nrColor: pick((GradeSettings g) => g.effNrColor),
     nrDetail: pickNrDetail(layers),
+    nrAuto: pick((GradeSettings g) => g.nrAuto),
     sharpen: pick((GradeSettings g) => g.sharpen),
     perspectiveH: pick((GradeSettings g) => g.perspectiveH),
     perspectiveV: pick((GradeSettings g) => g.perspectiveV),
@@ -3592,6 +3594,7 @@ class GradeSettings {
     this.texture = 0,
     this.dehaze = 0,
     this.glow = 0,
+    this.defringe = 0,
     this.vignetteMidpoint = 50,
     this.vignetteFeather = 50,
     this.vignetteRoundness = 0,
@@ -3602,6 +3605,7 @@ class GradeSettings {
     this.nrLuminance = 0,
     this.nrColor = 0,
     this.nrDetail = 50,
+    this.nrAuto = 0,
     this.sharpen = 0,
     this.perspectiveH = 0,
     this.perspectiveV = 0,
@@ -3659,6 +3663,7 @@ class GradeSettings {
       texture: read('texture'),
       dehaze: read('dehaze'),
       glow: readAmount('glow'),
+      defringe: readAmount('defringe'),
       vignetteMidpoint: ((json['vignetteMidpoint'] as num?)?.toInt() ?? 50).clamp(0,100),
       vignetteFeather: ((json['vignetteFeather'] as num?)?.toInt() ?? 50).clamp(0,100),
       vignetteRoundness: read('vignetteRoundness'),
@@ -3670,6 +3675,7 @@ class GradeSettings {
       nrColor: readAmount('nrColor'),
       nrDetail: ((json['nrDetail'] as num?)?.toInt() ?? 50)
           .clamp(0, 100),
+      nrAuto: readAmount('nrAuto'),
       sharpen: readAmount('sharpen'),
       perspectiveH: read('perspectiveH'),
       perspectiveV: read('perspectiveV'),
@@ -3711,6 +3717,8 @@ class GradeSettings {
   final int texture;
   final int dehaze;
   final int glow;
+  /// Optics defringe/CA amount 0..100 (2026-12-24).
+  final int defringe;
   final int vignetteMidpoint;
   final int vignetteFeather;
   final int vignetteRoundness;
@@ -3742,6 +3750,11 @@ class GradeSettings {
   final int nrLuminance;
   final int nrColor;
   final int nrDetail;
+
+  /// Noise-aware auto NR 0..100 (2026-12-24): measures the
+  /// picture's noise and maps it to the proven luminance/
+  /// color/detail settings; clean pictures stay exact.
+  final int nrAuto;
 
   final int sharpen;
 
@@ -3892,10 +3905,12 @@ class GradeSettings {
       texture == 0 &&
       dehaze == 0 &&
       glow == 0 &&
+      defringe == 0 &&
       polish == 0 &&
       noiseReduction == 0 &&
       nrLuminance == 0 &&
       nrColor == 0 &&
+      nrAuto == 0 &&
       sharpen == 0 &&
       perspectiveH == 0 &&
       perspectiveV == 0 &&
@@ -3934,9 +3949,11 @@ class GradeSettings {
       texture != 0 ||
       dehaze != 0 ||
       glow > 0 ||
+      defringe > 0 ||
       polish > 0 ||
       effNrLuminance > 0 ||
       effNrColor > 0 ||
+      nrAuto > 0 ||
       sharpen > 0;
 
   /// True when a perspective tilt is set.
@@ -3949,8 +3966,8 @@ class GradeSettings {
       ..write('$exposure,$contrast,$highlights,$shadows,'
           '$whites,$blacks,$brilliance,$fade,$saturation,$vibrance,'
           '$temperature,$tint|$vignette,$grain,$clarity,$texture,$dehaze,$glow,'
-          '$vignetteMidpoint,$vignetteFeather,$vignetteRoundness,$grainSize,$grainRoughness,$polish,'
-          '$effNrLuminance,$effNrColor,$effNrDetail,$sharpen|'
+          '$vignetteMidpoint,$vignetteFeather,$vignetteRoundness,$grainSize,$grainRoughness,$polish,$defringe,'
+          '$effNrLuminance,$effNrColor,$effNrDetail,$nrAuto,$sharpen|'
           '$perspectiveH,$perspectiveV|');
     for (int i = 0; i < 8; i++) {
       for (int c = 0; c < 3; c++) {
@@ -3997,6 +4014,7 @@ class GradeSettings {
       'texture': texture / 100.0,
       'dehaze': dehaze / 100.0,
       'glow': glow / 100.0,
+      'defringe': defringe / 100.0,
       'vignetteMidpoint': vignetteMidpoint / 100.0,
       'vignetteFeather': vignetteFeather / 100.0,
       'vignetteRoundness': vignetteRoundness / 100.0,
@@ -4007,6 +4025,7 @@ class GradeSettings {
       'nrLuminance': effNrLuminance / 100.0,
       'nrColor': effNrColor / 100.0,
       'nrDetail': effNrDetail / 100.0,
+      'nrAuto': nrAuto / 100.0,
       'shadowGuard': 1.0,
       'sharpen': sharpen / 100.0,
       'perspectiveH': perspectiveH / 100.0,
@@ -4034,6 +4053,7 @@ class GradeSettings {
     int? texture,
     int? dehaze,
     int? glow,
+    int? defringe,
     int? vignetteMidpoint,
     int? vignetteFeather,
     int? vignetteRoundness,
@@ -4044,6 +4064,7 @@ class GradeSettings {
     int? nrLuminance,
     int? nrColor,
     int? nrDetail,
+    int? nrAuto,
     int? sharpen,
     int? perspectiveH,
     int? perspectiveV,
@@ -4072,6 +4093,7 @@ class GradeSettings {
       texture: texture ?? this.texture,
       dehaze: dehaze ?? this.dehaze,
       glow: glow ?? this.glow,
+      defringe: defringe ?? this.defringe,
       vignetteMidpoint: vignetteMidpoint ?? this.vignetteMidpoint,
       vignetteFeather: vignetteFeather ?? this.vignetteFeather,
       vignetteRoundness: vignetteRoundness ?? this.vignetteRoundness,
@@ -4082,6 +4104,7 @@ class GradeSettings {
       nrLuminance: nrLuminance ?? this.nrLuminance,
       nrColor: nrColor ?? this.nrColor,
       nrDetail: nrDetail ?? this.nrDetail,
+      nrAuto: nrAuto ?? this.nrAuto,
       sharpen: sharpen ?? this.sharpen,
       perspectiveH: perspectiveH ?? this.perspectiveH,
       perspectiveV: perspectiveV ?? this.perspectiveV,
@@ -4114,6 +4137,7 @@ class GradeSettings {
       if (texture != 0) 'texture': texture,
       if (dehaze != 0) 'dehaze': dehaze,
       if (glow != 0) 'glow': glow,
+      if (defringe != 0) 'defringe': defringe,
       if (vignetteMidpoint != 50) 'vignetteMidpoint': vignetteMidpoint,
       if (vignetteFeather != 50) 'vignetteFeather': vignetteFeather,
       if (vignetteRoundness != 0) 'vignetteRoundness': vignetteRoundness,
@@ -4124,6 +4148,7 @@ class GradeSettings {
       if (nrLuminance != 0) 'nrLuminance': nrLuminance,
       if (nrColor != 0) 'nrColor': nrColor,
       if (nrDetail != 50) 'nrDetail': nrDetail,
+      if (nrAuto != 0) 'nrAuto': nrAuto,
       if (sharpen != 0) 'sharpen': sharpen,
       if (perspectiveH != 0) 'perspectiveH': perspectiveH,
       if (perspectiveV != 0) 'perspectiveV': perspectiveV,

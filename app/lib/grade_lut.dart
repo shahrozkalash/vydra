@@ -57,7 +57,7 @@ const int kGradeLutSize = 17;
 /// near-fixed, exactly the shape a 3-slider curve UI can
 /// honestly offer) run after whites/blacks, and the HSL MIXER
 /// (the toolbox's _apply_hsl_mixer, Gaussian hue weights with
-/// sigma 18°, chroma-gated so neutrals never move) runs after
+/// partition-of-unity cosine weights, chroma-gated) runs after
 /// saturation. The spatial fields of [GradeSettings] are NOT
 /// here — a LUT cannot express them; they live in the native
 /// grade pass (see project.dart).
@@ -429,7 +429,7 @@ double _skinWeight(double r, double g, double b) {
     b = _clamp01(l + (b - l) * m);
   }
   // 7b. HSL mixer (Color Tools): the toolbox's 8-band mixer —
-  // Gaussian hue weights (sigma 18 degrees), gated by chroma so
+  // Partition-of-unity cosine hue weights, gated by chroma so
   // neutral pixels never move; hue shifts up to ±30 degrees,
   // luminance up to ±0.35, saturation in the toolbox's own
   // asymmetric form. See _applyHslMixer.
@@ -637,8 +637,10 @@ const List<double> _hslBandCentres = <double>[
 ];
 
 /// The HSL mixer stage: a faithful port of color_grade.py's
-/// _apply_hsl_mixer. Each band contributes a Gaussian-weighted
-/// (sigma 18°) hue/saturation/luminance delta, gated by chroma
+/// _apply_hsl_mixer. Each band contributes a cosine-weighted
+/// hue/saturation/luminance delta (weights sum to exactly 1.0
+/// at every hue — adopted 2026-12-24, replacing sigma-18
+/// Gaussians that summed 0.50-1.50), gated by chroma
 /// (a ramp on saturation from 0.02 to 0.10) so neutrals — whose
 /// hue is meaningless — never move.
 (double, double, double) _applyHslMixer(
@@ -651,16 +653,23 @@ const List<double> _hslBandCentres = <double>[
   if (sat <= 1e-5) return (r, g, b);
   final double gate = _clamp01((sat - 0.02) / 0.08);
   double hueDelta = 0, satDelta = 0, lumDelta = 0;
-  const double invTwoSigma2 = 1.0 / (2.0 * 18.0 * 18.0);
   for (int band = 0; band < 8; band++) {
     final double hs = grade.hslAt(band, 0) / 100.0;
     final double ss = grade.hslAt(band, 1) / 100.0;
     final double ls = grade.hslAt(band, 2) / 100.0;
     if (hs == 0 && ss == 0 && ls == 0) continue;
-    double dist = (hue - _hslBandCentres[band] + 180.0) % 360.0 - 180.0;
+    final double centre = _hslBandCentres[band];
+    final double leftSpan =
+        (centre - _hslBandCentres[(band + 7) % 8]) % 360.0;
+    final double rightSpan =
+        (_hslBandCentres[(band + 1) % 8] - centre) % 360.0;
+    double dist = (hue - centre + 180.0) % 360.0 - 180.0;
     if (dist < -180.0) dist += 360.0;
-    final double w =
-        math.exp(-(dist * dist) * invTwoSigma2).toDouble() * gate;
+    final double span = dist < 0 ? leftSpan : rightSpan;
+    final double w = (dist.abs() < span
+            ? 0.5 + 0.5 * math.cos(math.pi * dist / span)
+            : 0.0) *
+        gate;
     hueDelta += w * hs * 30.0;
     satDelta += w * ss;
     lumDelta += w * ls * 0.35;
@@ -1183,3 +1192,226 @@ Uint8List applyDehazeRgba(
 
 int _dehazeByte(double v) =>
     (v.clamp(0.0, 1.0).toDouble() * 255).round();
+/// Edge-gated chromatic-aberration defringe on raw RGBA
+/// (adopted 2026-12-24): only strong luma-edge pixels blend
+/// their chroma (rgb - luma) toward the 5x5 median chroma, so
+/// flat colour and luma detail are untouched. [amount] 0..100,
+/// 0 = exact identity. Twin of color_grade.py _apply_defringe
+/// (Lab 5px median there; chroma median here).
+Uint8List applyDefringeRgba(Uint8List rgba, int w, int h, int amount) {
+  if (amount <= 0 || w < 3 || h < 3) return rgba;
+  final double amt = (amount / 100.0).clamp(0.0, 1.0).toDouble();
+  double lumaAt(int x, int y) {
+    final int o = (y * w + x) * 4;
+    return 0.2126 * rgba[o] + 0.7152 * rgba[o + 1] + 0.0722 * rgba[o + 2];
+  }
+  final Uint8List out = Uint8List.fromList(rgba);
+  final List<double> cr = List<double>.filled(25, 0);
+  final List<double> cg = List<double>.filled(25, 0);
+  final List<double> cb = List<double>.filled(25, 0);
+  double median25(List<double> v) {
+    final List<double> s = List<double>.of(v)..sort();
+    return s[12];
+  }
+  for (int y = 2; y < h - 2; y++) {
+    for (int x = 2; x < w - 2; x++) {
+      final double gx = (lumaAt(x + 1, y - 1) + 2 * lumaAt(x + 1, y) +
+              lumaAt(x + 1, y + 1) - lumaAt(x - 1, y - 1) -
+              2 * lumaAt(x - 1, y) - lumaAt(x - 1, y + 1)) / 255.0;
+      final double gy = (lumaAt(x - 1, y + 1) + 2 * lumaAt(x, y + 1) +
+              lumaAt(x + 1, y + 1) - lumaAt(x - 1, y - 1) -
+              2 * lumaAt(x, y - 1) - lumaAt(x + 1, y - 1)) / 255.0;
+      final double grad = math.sqrt(gx * gx + gy * gy);
+      final double edge = ((grad - 0.18) / 0.35).clamp(0.0, 1.0).toDouble();
+      if (edge <= 0) continue;
+      int k = 0;
+      for (int dy = -2; dy <= 2; dy++) {
+        for (int dx = -2; dx <= 2; dx++) {
+          final int o = ((y + dy) * w + x + dx) * 4;
+          final double l = lumaAt(x + dx, y + dy);
+          cr[k] = rgba[o] - l; cg[k] = rgba[o + 1] - l; cb[k] = rgba[o + 2] - l;
+          k++;
+        }
+      }
+      final int o = (y * w + x) * 4;
+      final double l = lumaAt(x, y);
+      final double blend = edge * amt;
+      out[o] = (l + (rgba[o] - l) * (1 - blend) + median25(cr) * blend)
+          .round().clamp(0, 255).toInt();
+      out[o + 1] = (l + (rgba[o + 1] - l) * (1 - blend) + median25(cg) * blend)
+          .round().clamp(0, 255).toInt();
+      out[o + 2] = (l + (rgba[o + 2] - l) * (1 - blend) + median25(cb) * blend)
+          .round().clamp(0, 255).toInt();
+    }
+  }
+  return out;
+}
+
+
+/// Noise-aware auto noise reduction on raw RGBA (2026-12-24,
+/// pro_clarify v4.2 check): measures noise with an Immerkaer
+/// Laplacian-MAD estimate on luma, maps it to the grid-searched
+/// best (luminance, color, detail) anchors, and runs the same
+/// YCrCb bilateral + chroma-blur NR as color_grade.py. Clean
+/// pictures (est <= 1 level) and amount 0 are exact identity.
+/// [amount] 0..100 scales the mapped strengths.
+double estimateNoiseSigmaLevelsRgba(Uint8List rgba, int w, int h) {
+  if (w < 3 || h < 3) return 0;
+  double luma(int x, int y) {
+    final int o = (y * w + x) * 4;
+    return 0.299 * rgba[o] + 0.587 * rgba[o + 1] + 0.114 * rgba[o + 2];
+  }
+  final int step = math.max(1, math.max(w, h) ~/ 1024);
+  final List<double> resp = <double>[];
+  for (int y = step; y < h - step; y += step) {
+    for (int x = step; x < w - step; x += step) {
+      final double r = luma(x - step, y - step) - 2 * luma(x, y - step) +
+          luma(x + step, y - step) - 2 * luma(x - step, y) +
+          4 * luma(x, y) - 2 * luma(x + step, y) +
+          luma(x - step, y + step) - 2 * luma(x, y + step) +
+          luma(x + step, y + step);
+      resp.add(r.abs());
+    }
+  }
+  if (resp.isEmpty) return 0;
+  resp.sort();
+  final double med = resp[resp.length ~/ 2];
+  final double sigma =
+      med * math.sqrt(math.pi / 2) / (6 * 0.67448975);
+  return sigma.clamp(0.0, 64.0).toDouble();
+}
+
+/// (luminance, color, detail) for an estimated noise level;
+/// anchors grid-searched on other pictures, twin of
+/// color_grade.py auto_nr_params.
+(double, double, double) autoNrParams(double estLevels) {
+  const List<(double, double, double)> a = <(double, double, double)>[
+    (1.0, 0.0, 1.0), (2.0, 0.4, 1.0), (3.6, 0.7, 1.0),
+    (6.8, 0.85, 1.0), (12.8, 1.0, 0.75), (19.0, 1.0, 0.5),
+    (30.0, 1.0, 0.35),
+  ];
+  if (estLevels <= a.first.$1) return (0, 0, 1);
+  for (int i = 0; i < a.length - 1; i++) {
+    if (estLevels <= a[i + 1].$1) {
+      final double t =
+          (estLevels - a[i].$1) / (a[i + 1].$1 - a[i].$1);
+      final double lum = a[i].$2 + (a[i + 1].$2 - a[i].$2) * t;
+      return (lum, lum, a[i].$3 + (a[i + 1].$3 - a[i].$3) * t);
+    }
+  }
+  return (a.last.$2, a.last.$2, a.last.$3);
+}
+
+Uint8List applyAutoNrRgba(Uint8List rgba, int w, int h, int amount) {
+  if (amount <= 0 || w < 3 || h < 3) return rgba;
+  final (double aLum, double aCol, double detail) =
+      autoNrParams(estimateNoiseSigmaLevelsRgba(rgba, w, h));
+  final double scale = (amount / 100.0).clamp(0.0, 1.0).toDouble();
+  final double lumAmt = aLum * scale;
+  final double colAmt = aCol * scale;
+  if (lumAmt <= 0 && colAmt <= 0) return rgba;
+  final int n = w * h;
+  final Float64List y = Float64List(n);
+  final Float64List cr = Float64List(n);
+  final Float64List cb = Float64List(n);
+  for (int i = 0; i < n; i++) {
+    final int o = i * 4;
+    final double r = rgba[o] / 255.0;
+    final double g = rgba[o + 1] / 255.0;
+    final double b = rgba[o + 2] / 255.0;
+    final double yy = 0.299 * r + 0.587 * g + 0.114 * b;
+    y[i] = yy;
+    cr[i] = 0.713 * (r - yy) + 0.5;
+    cb[i] = 0.564 * (b - yy) + 0.5;
+  }
+  int refl(int v, int m) {
+    if (m <= 1) return 0;
+    while (v < 0 || v >= m) {
+      v = v < 0 ? -v : 2 * m - 2 - v;
+    }
+    return v;
+  }
+  if (lumAmt > 0) {
+    final double sigmaColor = 0.45 * (1.0 - 0.87 * detail);
+    final double invRange = 1.0 / (2 * sigmaColor * sigmaColor);
+    final Float64List ys = Float64List(n);
+    for (int yy = 0; yy < h; yy++) {
+      for (int xx = 0; xx < w; xx++) {
+        final int i = yy * w + xx;
+        final double y0 = y[i];
+        double wsum = 0, ysum = 0;
+        for (int dy = -2; dy <= 2; dy++) {
+          final int row = refl(yy + dy, h) * w;
+          for (int dx = -2; dx <= 2; dx++) {
+            final int j = row + refl(xx + dx, w);
+            final double d = y[j] - y0;
+            final double wgt =
+                math.exp(-(dx * dx + dy * dy) / 8.0) *
+                    math.exp(-(d * d) * invRange);
+            wsum += wgt;
+            ysum += wgt * y[j];
+          }
+        }
+        ys[i] = wsum > 1e-12 ? ysum / wsum : y0;
+      }
+    }
+    for (int i = 0; i < n; i++) {
+      y[i] = (y[i] * (1 - lumAmt) + ys[i] * lumAmt)
+          .clamp(0.0, 1.0).toDouble();
+    }
+  }
+  final double colEff =
+      lumAmt > 0 ? math.max(colAmt, 0.75 * lumAmt) : colAmt;
+  if (colEff > 0) {
+    // Three box passes approximate the Gaussian chroma blur
+    // (sigma 0.6 + 2.4 * colEff in color_grade.py).
+    final int rad = math.max(1, (0.6 + 2.4 * colEff).round());
+    Float64List box(Float64List src) {
+      Float64List cur = src;
+      for (int pass = 0; pass < 3; pass++) {
+        final Float64List tmp = Float64List(n);
+        for (int yy = 0; yy < h; yy++) {
+          for (int xx = 0; xx < w; xx++) {
+            double s = 0;
+            for (int dx = -rad; dx <= rad; dx++) {
+              s += cur[yy * w + refl(xx + dx, w)];
+            }
+            tmp[yy * w + xx] = s / (2 * rad + 1);
+          }
+        }
+        final Float64List out2 = Float64List(n);
+        for (int yy = 0; yy < h; yy++) {
+          for (int xx = 0; xx < w; xx++) {
+            double s = 0;
+            for (int dy = -rad; dy <= rad; dy++) {
+              s += tmp[refl(yy + dy, h) * w + xx];
+            }
+            out2[yy * w + xx] = s / (2 * rad + 1);
+          }
+        }
+        cur = out2;
+      }
+      return cur;
+    }
+    final Float64List crs = box(cr);
+    final Float64List cbs = box(cb);
+    for (int i = 0; i < n; i++) {
+      cr[i] = (cr[i] * (1 - colEff) + crs[i] * colEff)
+          .clamp(0.0, 1.0).toDouble();
+      cb[i] = (cb[i] * (1 - colEff) + cbs[i] * colEff)
+          .clamp(0.0, 1.0).toDouble();
+    }
+  }
+  final Uint8List out = Uint8List.fromList(rgba);
+  for (int i = 0; i < n; i++) {
+    final int o = i * 4;
+    final double crv = cr[i] - 0.5;
+    final double cbv = cb[i] - 0.5;
+    out[o] = ((y[i] + 1.403 * crv).clamp(0.0, 1.0) * 255).round();
+    out[o + 1] =
+        ((y[i] - 0.714 * crv - 0.344 * cbv).clamp(0.0, 1.0) * 255)
+            .round();
+    out[o + 2] = ((y[i] + 1.773 * cbv).clamp(0.0, 1.0) * 255).round();
+  }
+  return out;
+}
