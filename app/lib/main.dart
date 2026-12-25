@@ -19,6 +19,8 @@ import 'app_settings.dart';
 import 'audio_studio.dart';
 import 'design_space.dart';
 import 'icon_art.dart';
+import 'ad_unlock.dart';
+import 'ad_unlock_ui.dart';
 import 'premium.dart';
 import 'premium_screen.dart';
 import 'grade_lut.dart';
@@ -1290,24 +1292,27 @@ class _ProjectListScreenState extends State<ProjectListScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Vydra Pass (M5): when the trial has ended without a Pass
-    // (or a tamper verdict has landed), the app is blocked on
-    // this device — the block screen replaces the home screen.
-    // Projects and media are never touched by the block.
+    // Vydra Pass (M5) + rewarded-ad unlock (2026-12-25): a
+    // tamper verdict still replaces the home screen with the
+    // block screen. Trial-ended without a Pass no longer
+    // hard-blocks the app — the free manual core stays open,
+    // paid on-device tools lock (one ad unlocks one tool for
+    // 10 minutes), server features stay Pass-only. Projects
+    // and media are never touched either way.
     return ListenableBuilder(
       listenable: PremiumController.instance,
       builder: (BuildContext context, Widget? _) {
         final PremiumController pc = PremiumController.instance;
         // Fail closed while loading (fixed 2026-12-18): the
         // shell/editor must not render before the entitlement
-        // verdict exists — a blocked device never sees them.
+        // verdict exists.
         if (!pc.loaded) {
           return const Scaffold(
             body: Center(child: CircularProgressIndicator()),
           );
         }
-        if (pc.statusNow().isBlocked) {
-          return BlockedScreen(tamper: pc.statusNow().tamper);
+        if (pc.statusNow().tamper) {
+          return const BlockedScreen(tamper: true);
         }
         return _buildShell(context);
       },
@@ -4670,6 +4675,9 @@ class _EditorScreenState extends State<EditorScreen> {
 
   @override
   void dispose() {
+    // Closing the project ends any ad-unlock session on it
+    // (closing the app does too — the session is in-memory).
+    AdUnlockController.instance.endSession(projectId: widget.project.id);
     _progressSub?.cancel();
     _reverseSub?.cancel();
     _curveSub?.cancel();
@@ -9067,6 +9075,9 @@ class _EditorScreenState extends State<EditorScreen> {
         });
       }
     } finally {
+      // Rewarded-ad session cleanup: export is never gated by
+      // a session; an expired one is dropped here.
+      AdUnlockController.instance.onExportFinished();
       if (mounted) {
         setState(() {
           _exporting = false;
@@ -10032,6 +10043,9 @@ class _EditorScreenState extends State<EditorScreen> {
           if (mounted) setState(() {});
         }
       }
+      // Rewarded-ad session cleanup: export is never gated by
+      // a session; an expired one is dropped here.
+      AdUnlockController.instance.onExportFinished();
       if (mounted) {
         setState(() {
           _exporting = false;
@@ -10155,24 +10169,27 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Same components, same behaviour, rearranged only.
   @override
   Widget build(BuildContext context) {
-    // Vydra Pass (M5): the editor independently re-checks the
-    // entitlement state (scattered verification) — a blocked
-    // state replaces the editor with the block screen, exactly
-    // as on the home screen. The project on disk is untouched.
+    // Vydra Pass (M5) + rewarded-ad unlock (2026-12-25): the
+    // editor independently re-checks the entitlement state
+    // (scattered verification) — a tamper verdict replaces the
+    // editor with the block screen, exactly as on the home
+    // screen. Trial-ended without a Pass keeps the editor open
+    // on the free manual core; paid tools gate individually
+    // (_passGateOpen). The project on disk is untouched.
     return ListenableBuilder(
       listenable: PremiumController.instance,
       builder: (BuildContext context, Widget? _) {
         final PremiumController pc = PremiumController.instance;
         // Fail closed while loading (fixed 2026-12-18): the
         // shell/editor must not render before the entitlement
-        // verdict exists — a blocked device never sees them.
+        // verdict exists.
         if (!pc.loaded) {
           return const Scaffold(
             body: Center(child: CircularProgressIndicator()),
           );
         }
-        if (pc.statusNow().isBlocked) {
-          return BlockedScreen(tamper: pc.statusNow().tamper);
+        if (pc.statusNow().tamper) {
+          return const BlockedScreen(tamper: true);
         }
         // Portrait only (Sheroz 2026-12-21): landscape
         // scaffold is unreachable by construction.
@@ -10302,6 +10319,9 @@ class _EditorScreenState extends State<EditorScreen> {
       _durationMs > 0;
 
   void _nxClosePanels() {
+    // Rewarded-ad session (2026-12-25): closing the panels /
+    // switching family is leaving the tool — its ad unlock ends.
+    AdUnlockController.instance.endSession(projectId: widget.project.id);
     _trimOpen = false;
     _speedOpen = false;
     _transitionOpen = false;
@@ -15385,6 +15405,22 @@ class _EditorScreenState extends State<EditorScreen> {
       return;
     }
     HapticFeedback.selectionClick();
+    // Rewarded-ad session (2026-12-25): leaving a paid tool's
+    // panel ends its ad unlock, even inside the 10 minutes.
+    final String? leaving = switch (_audioPanel) {
+      'envelope' => 'Volume Envelope',
+      'pump' => 'Beat Pump',
+      'blend' => 'DJ Blend',
+      _ => null,
+    };
+    if (leaving != null && _audioPanel != panel) {
+      AdUnlockController.instance
+          .endSession(toolName: leaving, projectId: widget.project.id);
+    } else if (leaving != null && _audioPanel == panel) {
+      // Toggling the same panel closed is also leaving the tool.
+      AdUnlockController.instance
+          .endSession(toolName: leaving, projectId: widget.project.id);
+    }
     setState(() {
       _audioPanel = _audioPanel == panel ? null : panel;
       if (_audioPanel != null) {
@@ -19313,14 +19349,19 @@ class _EditorScreenState extends State<EditorScreen> {
   /// The shared Vydra Pass gate for editor actions (M5) — one
   /// of several independent gate sites, per the shield's
   /// scattered-verification design. Returns true when the
-  /// action may proceed. When the trial has ended without a
-  /// Pass it refuses, with a plain-words snack (throttled,
-  /// because continuous controls can reach a gate many times a
-  /// second) and, for discrete actions, a route to the Premium
-  /// screen. While the entitlement state is still loading the
-  /// gate stays CLOSED (fixed 2026-12-18: it used to open on
-  /// the race, so a load that hung or failed left every Pass
-  /// feature open) — the user just retries a moment later.
+  /// action may proceed: a live Pass, an open trial, or — for
+  /// the paid on-device tools — a live rewarded-ad session for
+  /// that exact tool on this project (2026-12-25: 1 ad, one
+  /// tool, 10 minutes max, timer runs idle, 3/day, 1-hour gap).
+  /// trial has ended without a Pass it refuses, with a
+  /// plain-words snack (throttled, because continuous controls
+  /// can reach a gate many times a second) and, for discrete
+  /// actions, the ad-unlock offer for unlockable tools or the
+  /// Premium screen for Pass-only features. While the
+  /// entitlement state is still loading the gate stays CLOSED
+  /// (fixed 2026-12-18: it used to open on the race, so a load
+  /// that hung or failed left every Pass feature open) — the
+  /// user just retries a moment later.
   bool _passGateOpen(String feature, {bool routeToPaywall = false}) {
     final PremiumController pc = PremiumController.instance;
     if (!pc.loaded) {
@@ -19332,14 +19373,34 @@ class _EditorScreenState extends State<EditorScreen> {
       return false;
     }
     if (pc.featuresOpenNow()) return true;
+    if (AdUnlockController.instance
+        .isUnlocked(feature, widget.project.id)) {
+      return true;
+    }
     final int now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastPassSnackMs > 4000) {
       _lastPassSnackMs = now;
+      final bool unlockable = adUnlockToolByName(feature) != null;
       _showSnack(
         context,
-        '$feature is a Vydra Pass feature — your trial has ended.',
+        unlockable
+            ? '$feature is locked — watch 1 ad to unlock it '
+                'for 10 minutes, or get Vydra Pass.'
+            : '$feature is a Vydra Pass feature — your trial '
+                'has ended.',
       );
-      if (routeToPaywall) openPremiumScreen(context);
+      if (routeToPaywall) {
+        if (unlockable) {
+          AdUnlockController.instance.offerUnlock(
+            context,
+            toolName: feature,
+            projectId: widget.project.id,
+            onGetPass: () => openPremiumScreen(context),
+          );
+        } else {
+          openPremiumScreen(context);
+        }
+      }
     }
     return false;
   }
@@ -20243,6 +20304,58 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
             ],
           ),
+          // Rewarded-ad unlock (2026-12-25): on a locked paid
+          // on-device tool, the Watch offer sits in the tool
+          // itself; while unlocked it shows the minutes left.
+          // Trial/Pass users see neither — no ads for them.
+          if (adUnlockToolByName(title) != null)
+            ListenableBuilder(
+              listenable: AdUnlockController.instance,
+              builder: (BuildContext context, Widget? _) {
+                final AdUnlockController ads =
+                    AdUnlockController.instance;
+                final String? line =
+                    ads.sessionLine(title, widget.project.id);
+                if (line != null) {
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      line,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: VydraColors.textSecondary,
+                      ),
+                    ),
+                  );
+                }
+                if (!ads.offerable) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: VydraColors.inkWhite,
+                        foregroundColor: VydraColors.background,
+                      ),
+                      onPressed: ads.watching
+                          ? null
+                          : () => ads.offerUnlock(
+                                context,
+                                toolName: title,
+                                projectId: widget.project.id,
+                                onGetPass: () =>
+                                    openPremiumScreen(context),
+                              ),
+                      child: Text(
+                        'Watch 1 ad — unlock $title for '
+                        '$kAdUnlockSessionMinutes minutes',
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
           const SizedBox(height: 10),
           ...children,
         ],

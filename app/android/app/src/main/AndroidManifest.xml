@@ -40,6 +40,14 @@
                 <data android:scheme="vydra" android:host="plan"/>
             </intent-filter>
         </activity>
+        <!-- AdMob App ID (2026-12-25): Google's public TEST App ID.
+             Rewarded ads only — one ad unlocks one paid on-device
+             tool for 10 minutes after the trial. At M6 replace
+             this AND AdMobConfig in app/lib/ad_unlock.dart with
+             the brother-owned AdMob account's real IDs. -->
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-3940256099942544~3347511713"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

@@ -19,6 +19,16 @@ dependencies:
   file_picker: ^10.1.0
   # App documents directory, where the project store (projects.json) lives.
   path_provider: ^2.1.6
+  # AdMob rewarded ads ONLY (2026-12-25): one ad unlocks one paid
+  # on-device tool for 10 minutes after the trial (max 3/day,
+  # 1-hour gap). No banner, no
+  # interstitial. Pinned to the newest line that fits this app's
+  # declared SDK floor (Dart >=3.3 / Flutter >=3.22); test ad IDs
+  # until the brother-owned AdMob account lands at M6, when this
+  # pin and the IDs are revisited together. Imported only behind
+  # the rewarded_ads.dart conditional shim, so the web build
+  # never compiles it.
+  google_mobile_ads: ^5.3.1
   # On-device video export engine (native render/HDR/publish channels).
   # Path dependency: the repo must keep app/ and flutter_plugin/ as siblings.
   mobile_video_pro:

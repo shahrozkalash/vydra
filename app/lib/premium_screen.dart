@@ -17,6 +17,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:mobile_video_pro/mobile_video_pro.dart';
 
+import 'ad_unlock_ui.dart';
 import 'premium.dart';
 import 'theme.dart';
 
@@ -232,9 +233,10 @@ class _PremiumBodyState extends State<PremiumBody> {
                   ),
                   const SizedBox(height: 10),
                   const Text(
-                    'Manual editing is the free core during your '
-                    'trial — every tool above is open right now '
-                    'while the trial runs.',
+                    'Manual editing is the free core — it stays '
+                    'open after the trial. The tools above are '
+                    'Pass features; on-device ones can also be '
+                    'unlocked one at a time by watching an ad.',
                     style: TextStyle(
                       color: VydraColors.textTertiary,
                       fontSize: 12,
@@ -245,6 +247,14 @@ class _PremiumBodyState extends State<PremiumBody> {
             ),
         ];
         final List<Widget> rightSections = <Widget>[
+          // Rewarded-ad alternative (2026-12-25): only when the
+          // trial has ended without a Pass. The card explains;
+          // the actual Watch offer lives on the locked tool in
+          // the editor, bound to that tool + project.
+          if (status.isBlocked && !status.tamper) ...<Widget>[
+            const AdUnlockInfoCard(),
+            const SizedBox(height: 16),
+          ],
           const Padding(
             padding: EdgeInsets.only(bottom: 10),
             child: Text(
@@ -540,13 +550,13 @@ Widget _panelCard({required Widget child}) {
   );
 }
 
-/// The full-screen block shown when the trial has ended
-/// without a Pass (the plan doc: after the 15 days the user
-/// pays, or the app is blocked on that device) — and, in its
-/// tamper variant, when a confirmed tamper verdict has
-/// landed. Either way the user's projects, videos and photos
-/// are never touched; purchase and redeem are the way back
-/// in, hosted in place by the same Premium body.
+/// The full-screen block for a confirmed tamper verdict. The
+/// trial-ended variant is kept as a plain-words landing (the
+/// app itself no longer hard-blocks after the trial — decided
+/// 2026-12-25: the free manual core stays open, paid on-device
+/// tools lock and can be ad-unlocked one at a time, server
+/// features stay Pass-only). Either way the user's projects,
+/// videos and photos are never touched.
 class BlockedScreen extends StatelessWidget {
   const BlockedScreen({super.key, required this.tamper});
 
@@ -619,10 +629,11 @@ class BlockedScreen extends StatelessWidget {
                     ),
                     SizedBox(height: 8),
                     Text(
-                      'Vydra is blocked on this device until Pass '
-                      'is unlocked. Your projects are exactly '
-                      'where you left them — unlocking brings '
-                      'everything back.',
+                      'The free manual core stays open and your '
+                      'projects are exactly where you left them. '
+                      'Paid tools are locked: unlock one for 10 '
+                      'minutes by watching an ad in the editor, '
+                      'or get Vydra Pass for everything.',
                       style: TextStyle(
                         color: VydraColors.textSecondary,
                         fontSize: 14,

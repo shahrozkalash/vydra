@@ -33,6 +33,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:mobile_video_pro/mobile_video_pro.dart';
 
+import 'ad_unlock.dart';
+
 /// Trial length, settled 2026-12-03 (was one month).
 const int kTrialDays = 15;
 
@@ -211,6 +213,7 @@ class PremiumState {
     this.lastSignatureSha256,
     this.lastInstaller,
     this.integrityState,
+    this.adUnlockCap = const AdUnlockCapState(),
   });
 
   /// Device fingerprint this state belongs to (null until the
@@ -254,6 +257,15 @@ class PremiumState {
   String? lastInstaller;
   String? integrityState;
 
+  /// Rewarded-ad daily-cap counter (2026-12-25): how many
+  /// one-tool 10-minute ad unlocks were granted today, and when. It rides
+  /// in this same Keystore-encrypted blob so it survives app
+  /// restarts and cannot be reset by clearing a plain prefs
+  /// file. It is NOT an entitlement — Pass/trial derivation
+  /// never reads it, and a corrupt value only refuses ad
+  /// unlocks (fail closed, see AdUnlockCapState.fromJson).
+  AdUnlockCapState adUnlockCap;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'v': 1,
         'fingerprint': fingerprint,
@@ -269,6 +281,7 @@ class PremiumState {
         'lastSignatureSha256': lastSignatureSha256,
         'lastInstaller': lastInstaller,
         'integrityState': integrityState,
+        'adUnlockCap': adUnlockCap.toJson(),
       };
 
   static PremiumState fromJson(Map<String, dynamic> m) {
@@ -302,6 +315,9 @@ class PremiumState {
       integrityState: m['integrityState'] is String
           ? m['integrityState'] as String
           : null,
+      // Missing in pre-ad-unlock blobs: a fresh counter. Present
+      // but malformed: corrupt, grants nothing (fail closed).
+      adUnlockCap: AdUnlockCapState.fromJson(m['adUnlockCap']),
     );
   }
 }
@@ -539,6 +555,37 @@ class PremiumController extends ChangeNotifier {
     return wall > highWater ? wall : highWater;
   }
 
+  /// The high-water effective now, for the ad-unlock flow: grant
+  /// times and the daily-cap day read the same clock the trial
+  /// does, so rolling the phone clock back cannot stretch a
+  /// 10-minute unlock, re-open yesterday's ad cap, or shorten
+  /// the 1-hour gap between unlocks.
+  int get effectiveNowMs => _nowMs;
+
+  /// Today's rewarded-ad cap counter as stored.
+  AdUnlockCapState get adUnlockCap => _state.adUnlockCap;
+
+  /// Persists a consumed ad-unlock cap counter. Returns false —
+  /// and the caller must grant NOTHING — when the state is not
+  /// loaded, a tamper verdict stands, or the save fails. The cap
+  /// is written before the session is treated as open, so a
+  /// crash mid-grant can only lose an unlock, never duplicate
+  /// one (fail closed).
+  Future<bool> saveAdUnlockCap(AdUnlockCapState next) async {
+    if (!_loaded || _loadFailed || _state.tamper) return false;
+    if (next.corrupt) return false;
+    final AdUnlockCapState previous = _state.adUnlockCap;
+    _state.adUnlockCap = next;
+    try {
+      await _save();
+    } catch (_) {
+      _state.adUnlockCap = previous;
+      return false;
+    }
+    notifyListeners();
+    return true;
+  }
+
   /// Advances and persists the high-water mark when the wall
   /// clock has moved past it.
   Future<void> _stampHighWater() async {
@@ -579,6 +626,16 @@ class PremiumController extends ChangeNotifier {
         // (including a corrupt-blob marker), so the verdict
         // survives restarts.
         await _save();
+      } else if (_state.adUnlockCap.corrupt) {
+        // A corrupt ad-cap counter heals to "exhausted today":
+        // ad unlocks refuse for the rest of today and work
+        // tomorrow. Pass, trial and projects are untouched.
+        _state.adUnlockCap = _state.adUnlockCap.healedFor(_nowMs);
+        await _save();
+        if (_state.firstSeenMs == null) {
+          _state.firstSeenMs = _nowMs;
+          await _save();
+        }
       } else if (_state.firstSeenMs == null) {
         _state.firstSeenMs = _nowMs;
         await _save();
