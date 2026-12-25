@@ -1,8 +1,12 @@
 # Vydra rewarded-ad unlock — DECIDED 25 Dec 2026 (Sheroz: "Ok do it in right way")
 
 Status: built local (tests 16/16), pushed to main 25 Dec 2026 at Sheroz's word
-("Just push it") with Google TEST ad IDs — earns nothing until real IDs land at M6.
-CI compile + Sheroz Oppo test are the gates.
+("Just push it") as bac104b with Google TEST ad IDs — earns nothing until real IDs
+land at M6. CI was RED on bac104b (pre-existing VydraMotion duplicate import +
+bad const in main.dart since 24 Dec; google_mobile_ads 5.3.1 vs compileSdk/AGP).
+Fix pushed 25 Dec night: theme import hides VydraMotion, const removed,
+google_mobile_ads ^9.3.0 + Dart/Flutter floors raised, compileSdk 36 explicit.
+CI green + Sheroz Oppo test are the gates.
 
 Sheroz proposed: user watches 2 ads to unlock a paid tool for 1 minute.
 Spark verdict: idea is good, parameters are not. Use Google **AdMob rewarded ads**

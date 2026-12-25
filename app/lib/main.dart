@@ -37,7 +37,10 @@ import 'project.dart';
 import 'stage_core.dart';
 import 'plan_engine.dart';
 import 'jobs.dart';
-import 'theme.dart';
+// hide: theme.dart's older VydraMotion (fast/panel/spring) would
+// clash with motion.dart's VydraMotion (pressScale etc.), which is
+// the one main.dart uses. premium_ui.dart keeps theme's tokens.
+import 'theme.dart' hide VydraMotion;
 import 'web_media.dart';
 import 'wired_tools.dart';
 import 'reel_tools.dart';
@@ -30416,14 +30419,14 @@ class _EditorScreenState extends State<EditorScreen> {
           },
         ),
         const SizedBox(height: 6),
-        const Text(
+        Text(
           region.mode == 'lens'
               ? 'Lens: the region stays sharp as the subject; '
                   'outside it disc-blurs with bokeh bloom.'
               : 'The grade pass blurs inside the region with a '
                   'feathered edge; the preview still shows the '
                   'same blur.',
-          style: TextStyle(
+          style: const TextStyle(
             fontSize: 11,
             color: VydraColors.textTertiary,
           ),

@@ -4,8 +4,10 @@ publish_to: 'none'
 version: 0.11.80+98
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
-  flutter: '>=3.22.0'
+  # Floors raised 2026-12-25 for google_mobile_ads 9.3.0
+  # (Dart >=3.10 / Flutter >=3.38.1); CI runs Flutter stable-3.50.4.
+  sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.38.1'
 
 dependencies:
   flutter:
@@ -21,14 +23,14 @@ dependencies:
   path_provider: ^2.1.6
   # AdMob rewarded ads ONLY (2026-12-25): one ad unlocks one paid
   # on-device tool for 10 minutes after the trial (max 3/day,
-  # 1-hour gap). No banner, no
-  # interstitial. Pinned to the newest line that fits this app's
-  # declared SDK floor (Dart >=3.3 / Flutter >=3.22); test ad IDs
-  # until the brother-owned AdMob account lands at M6, when this
-  # pin and the IDs are revisited together. Imported only behind
-  # the rewarded_ads.dart conditional shim, so the web build
-  # never compiles it.
-  google_mobile_ads: ^5.3.1
+  # 1-hour gap). No banner, no interstitial. 9.3.0 is the current
+  # line for this toolchain (AGP 9.3.1 / Gradle 9.5 / Flutter
+  # stable-3.50.4, compileSdk 36); 5.3.1 predates it and broke CI
+  # (compileSdk 36 required, AGP 8.11.1 classpath unresolvable).
+  # Test ad IDs until the brother-owned AdMob account lands at
+  # M6. Imported only behind the rewarded_ads.dart conditional
+  # shim, so the web build never compiles it.
+  google_mobile_ads: ^9.3.0
   # On-device video export engine (native render/HDR/publish channels).
   # Path dependency: the repo must keep app/ and flutter_plugin/ as siblings.
   mobile_video_pro:

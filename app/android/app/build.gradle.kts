@@ -15,7 +15,10 @@ val vydraIconGenDir = layout.buildDirectory.dir("generated/vydraIcons/res")
 
 configure<ApplicationExtension> {
     namespace = "com.vydra.vydra"
-    compileSdk = flutter.compileSdkVersion
+    // 36 explicitly (2026-12-25): google_mobile_ads 9.3.0 requires
+    // compileSdk 36; flutter.compileSdkVersion is 35 on CI's
+    // Flutter stable-3.50.4. targetSdk stays flutter's default.
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
