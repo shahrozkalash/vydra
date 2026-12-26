@@ -39926,9 +39926,96 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Future<void> _photoAddSolidLayer() async {
-    final int? color = await _photoColorDialog(
-      title: 'Solid colour',
-      initial: 0xFF3366CC,
+    // Solid colour (Sheroz sketch 2026-12-27): ONE
+    // horizontal rounded strip with colour circles
+    // in a row, scrollable sideways for all colours,
+    // placed over the layers area above the mother
+    // panel. Strip looks like the layer menu box:
+    // blurry glass, curved edges. No title, no
+    // Cancel, no big dialog — tap a colour to add
+    // the solid layer and close, tap outside to
+    // close with nothing added.
+    const List<int> palette = <int>[
+      0xFFFFFFFF, 0xFF000000, 0xFFF44336, 0xFFFF9800, 0xFFFFEB3B,
+      0xFF4CAF50, 0xFF2196F3, 0xFF9C27B0, 0xFFFF4081, 0xFF795548,
+      0xFF607D8B, 0xFF3366CC, 0xFF00BCD4, 0xFF8BC34A, 0xFFFFC107,
+      0xFF9E9E9E,
+    ];
+    final int? color = await showGeneralDialog<int>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Close solid colour picker',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 150),
+      pageBuilder: (BuildContext context,
+          Animation<double> animation,
+          Animation<double> secondaryAnimation) {
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 100),
+            child: Material(
+              color: Colors.transparent,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: BackdropFilter(
+                  filter:
+                      ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: VydraColors.surfaceRaised
+                          .withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color:
+                            Colors.white.withValues(alpha: 0.18),
+                      ),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          for (final int c in palette)
+                            GestureDetector(
+                              onTap: () =>
+                                  Navigator.of(context).pop(c),
+                              child: Container(
+                                width: 36,
+                                height: 36,
+                                margin: const EdgeInsets.symmetric(
+                                    horizontal: 5),
+                                decoration: BoxDecoration(
+                                  color: Color(c),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: c == 0xFF3366CC
+                                        ? VydraColors.inkWhite
+                                        : Colors.white
+                                            .withValues(alpha: 0.35),
+                                    width: c == 0xFF3366CC ? 2 : 1,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (BuildContext context,
+          Animation<double> animation,
+          Animation<double> secondaryAnimation,
+          Widget child) {
+        return FadeTransition(opacity: animation, child: child);
+      },
     );
     if (color == null) return;
     _insertPhotoLayer(PhotoLayer(

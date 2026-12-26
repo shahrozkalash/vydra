@@ -165,6 +165,22 @@ void main() {
     expect(main, contains('await _photoAddTextStrip()'));
   });
 
+  test('solid colour is a glass strip of circles, no dialog '
+      '(Sheroz sketch 2026-12-27)', () {
+    final int fn = main.indexOf('Future<void> _photoAddSolidLayer');
+    final String slice = main.substring(fn, fn + 4200);
+    expect(slice, contains('showGeneralDialog<int>'));
+    expect(slice, contains('Axis.horizontal'));
+    expect(slice, contains('BoxShape.circle'));
+    expect(slice, contains('BorderRadius.circular(20)'));
+    expect(slice, contains('BackdropFilter'));
+    expect(slice, isNot(contains('AlertDialog')));
+    expect(slice, isNot(contains("'Solid colour'")));
+    expect(slice, isNot(contains("'Cancel'")));
+    expect(slice, contains('0xFF3366CC'));
+    expect(slice, contains('0xFF9E9E9E'));
+  });
+
   test('web picker cancel race hardened', () {
     expect(web, contains('milliseconds: 2000'));
   });
