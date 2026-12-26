@@ -10269,7 +10269,14 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     return Scaffold(
       extendBody: true,
-      body: Container(
+      // Keyboard must not resize/shrink the editor
+      // (grey/hidden image on web, Sheroz 2026-12-27):
+      // body keeps full size, keyboard overlays it,
+      // Add Text bar lifts via viewInsets.
+      resizeToAvoidBottomInset: false,
+      body: Stack(
+        children: <Widget>[
+          Container(
         color: Colors.transparent,
         // bottom: false is load-bearing: the system bottom inset
         // must NOT lift the body column, or the floating panel
@@ -10308,6 +10315,9 @@ class _EditorScreenState extends State<EditorScreen> {
             ],
           ),
         ),
+          ),
+          if (_photoAddTextOpen) _buildPhotoAddTextOverlay(),
+        ],
       ),
       bottomNavigationBar: _buildNavBar(),
     );
@@ -15320,6 +15330,16 @@ class _EditorScreenState extends State<EditorScreen> {
   /// One-time Layers hint (Sheroz, 2026-12-27): visible only
   /// for 5 seconds on the first Layers open ever, then the
   /// persisted flag keeps it hidden for good.
+  /// Add Text inline overlay (Sheroz 2026-12-27): NOT
+  /// a dialog route — a dialog hid the image behind
+  /// solid grey on web. State flag + inline Stack
+  /// overlay inside the editor, so the preview stays
+  /// rendered and fully visible underneath.
+  bool _photoAddTextOpen = false;
+  final TextEditingController _photoAddTextController =
+      TextEditingController();
+  final FocusNode _photoAddTextFocus = FocusNode();
+
   bool _layersHintVisible = false;
   bool _layersHintArmed = false;
   Timer? _layersHintTimer;
@@ -25842,7 +25862,7 @@ class _EditorScreenState extends State<EditorScreen> {
         await _applyReelTool(tool);
       case WiredKind.text:
         setState(() => _wiredToolId = null);
-        if (_photoMode) { await _photoAddTextLayer(); }
+        if (_photoMode) { _photoAddTextLayer(); }
         else { await _addText(); }
       case WiredKind.shape:
         setState(() => _wiredToolId = null);
@@ -39421,166 +39441,154 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  /// Add text (Sheroz 2026-12-27): NO grey overlay, no
-  /// middle strip. Only "Type the text" appears OVER THE
-  /// IMAGE (canvas centre, where the text will be), and
-  /// Cancel + Add buttons sit down in a slim bar directly
-  /// above the mother panel (above the keyboard).
-  Future<String?> _photoAddTextStrip() {
-    // Sheroz 2026-12-27: NO grey overlay — the image
-    // stays fully visible. No backdrop blur here (on
-    // web it washed the whole preview grey) and the
-    // barrier is transparent. "Type the text" sits
-    // over the image; Cancel/Add sit down near the
-    // tool panel / above the keyboard, never
-    // overlapping the field: field is pinned to the
-    // upper area, bar pinned to the bottom. On web
-    // the viewport itself shrinks for the keyboard
-    // (viewInsets 0), on native viewInsets carries
-    // the keyboard height — bottom padding uses
-    // whichever applies, with no extra offset.
-    final TextEditingController controller = TextEditingController();
-    return showGeneralDialog<String>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Close add text',
-      barrierColor: Colors.transparent,
-      transitionDuration: const Duration(milliseconds: 150),
-      pageBuilder: (BuildContext context,
-          Animation<double> animation,
-          Animation<double> secondaryAnimation) {
-        final Size size = MediaQuery.of(context).size;
-        final double keyboard =
-            MediaQuery.of(context).viewInsets.bottom;
-        return Material(
-          color: Colors.transparent,
-          child: Stack(
-            children: <Widget>[
-              Positioned(
-                left: 36,
-                right: 36,
-                top: size.height * 0.22,
-                child: TextField(
-                  controller: controller,
-                  autofocus: true,
-                  maxLines: 1,
-                  textAlign: TextAlign.center,
-                  textInputAction: TextInputAction.done,
-                  cursorColor: Colors.white,
-                  onSubmitted: (String value) =>
-                      Navigator.of(context).pop(value),
-                  style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w600,
-                      color: VydraColors.textPrimary,
-                      shadows: <Shadow>[
-                        Shadow(color: Colors.black54, blurRadius: 6),
-                      ]),
-                  // Sheroz: NO box at all — only the
-                  // sentence "Type the text" (and the
-                  // typed text) directly over the image,
-                  // like text on the canvas, with cursor.
-                  decoration: const InputDecoration(
-                    hintText: 'Type the text',
-                    hintStyle: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white70,
-                        shadows: <Shadow>[
-                          Shadow(
-                              color: Colors.black54, blurRadius: 6),
-                        ]),
-                    isDense: true,
-                    filled: false,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    contentPadding: EdgeInsets.zero,
-                  ),
-                ),
-              ),
-              Positioned(
-                left: 8,
-                right: 8,
-                bottom: keyboard > 0 ? keyboard + 8 : 8,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: VydraColors.surfaceRaised
-                        .withValues(alpha: 0.85),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                        color:
-                            Colors.white.withValues(alpha: 0.18)),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 6, vertical: 4),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: TextButton(
-                          onPressed: () =>
-                              Navigator.of(context).pop(),
-                          child: const Text('Cancel',
-                              style: TextStyle(
-                                  fontSize: 14,
-                                  color:
-                                      VydraColors.textPrimary)),
-                        ),
-                      ),
-                      Expanded(
-                        child: TextButton(
-                          onPressed: () => Navigator.of(context)
-                              .pop(controller.text),
-                          style: TextButton.styleFrom(
-                            backgroundColor: VydraColors.accent,
-                            shape: RoundedRectangleBorder(
-                                borderRadius:
-                                    BorderRadius.circular(7)),
-                          ),
-                          child: const Text('Add',
-                              style: TextStyle(
-                                  fontSize: 14,
-                                  color: VydraColors.onAccent)),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-      transitionBuilder: (BuildContext context,
-          Animation<double> animation,
-          Animation<double> secondaryAnimation,
-          Widget child) {
-        return FadeTransition(opacity: animation, child: child);
-      },
-    );
+  /// Add text (Sheroz 2026-12-27): INLINE overlay in
+  /// the editor Stack, never a dialog route — the
+  /// dialog hid the background image behind solid
+  /// grey on web. No barrier, no backdrop: the
+  /// preview stays rendered underneath, only the
+  /// sentence "Type the text" sits over the image
+  /// (no box), Cancel/Add sit down above the mother
+  /// panel / keyboard.
+  void _photoAddTextLayer() {
+    _photoAddTextController.clear();
+    setState(() {
+      _photoAddTextOpen = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _photoAddTextOpen) {
+        _photoAddTextFocus.requestFocus();
+      }
+    });
   }
 
-  Future<void> _photoAddTextLayer() async {
-    final String? content = await _photoAddTextStrip();
-    if (content == null || content.trim().isEmpty) return;
+  void _closePhotoAddText() {
+    _photoAddTextFocus.unfocus();
+    setState(() {
+      _photoAddTextOpen = false;
+    });
+  }
+
+  void _commitPhotoAddText() {
+    final String content = _photoAddTextController.text.trim();
+    _closePhotoAddText();
+    if (content.isEmpty) return;
     _insertPhotoLayer(PhotoLayer(
       id: _newPhotoLayerId(),
-      name: content.trim().length > 14
-          ? '${content.trim().substring(0, 14)}…'
-          : content.trim(),
+      name: content.length > 14
+          ? '${content.substring(0, 14)}\u2026'
+          : content,
       type: 'text',
-      text: content.trim(),
+      text: content,
       colorArgb: 0xFFFFFFFF,
       sizeA: 0.09,
     ), showLayers: true);
   }
 
+  Widget _buildPhotoAddTextOverlay() {
+    final Size size = MediaQuery.of(context).size;
+    final double keyboard =
+        MediaQuery.of(context).viewInsets.bottom;
+    return Stack(
+      children: <Widget>[
+        Positioned(
+          left: 36,
+          right: 36,
+          top: size.height * 0.22,
+          child: TextField(
+            controller: _photoAddTextController,
+            focusNode: _photoAddTextFocus,
+            autofocus: true,
+            maxLines: 1,
+            textAlign: TextAlign.center,
+            textInputAction: TextInputAction.done,
+            cursorColor: Colors.white,
+            onSubmitted: (_) => _commitPhotoAddText(),
+            style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+                shadows: <Shadow>[
+                  Shadow(color: Colors.black54, blurRadius: 6),
+                ]),
+            // NO box at all — only the sentence.
+            decoration: const InputDecoration(
+              hintText: 'Type the text',
+              hintStyle: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white70,
+                  shadows: <Shadow>[
+                    Shadow(color: Colors.black54, blurRadius: 6),
+                  ]),
+              isDense: true,
+              filled: false,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              contentPadding: EdgeInsets.zero,
+            ),
+          ),
+        ),
+        Positioned(
+          left: 8,
+          right: 8,
+          // Down near the tool panel (92dp mother bar),
+          // lifted above the keyboard when it is open.
+          bottom: keyboard > 0 ? keyboard + 8 : 100,
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              decoration: BoxDecoration(
+                color: VydraColors.surfaceRaised
+                    .withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.18)),
+              ),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 6, vertical: 4),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextButton(
+                      onPressed: _closePhotoAddText,
+                      child: const Text('Cancel',
+                          style: TextStyle(
+                              fontSize: 14, color: Colors.white)),
+                    ),
+                  ),
+                  Expanded(
+                    child: TextButton(
+                      onPressed: _commitPhotoAddText,
+                      style: TextButton.styleFrom(
+                        backgroundColor: VydraColors.accent,
+                        shape: RoundedRectangleBorder(
+                            borderRadius:
+                                BorderRadius.circular(7)),
+                      ),
+                      child: const Text('Add',
+                          style: TextStyle(
+                              fontSize: 14,
+                              color: VydraColors.onAccent)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Future<void> _photoAddShapeLayer() async {
     // Shape picker (Sheroz 2026-12-27): only shapes, no
-    // names — a compact square semi-panel anchored just
-    // above the mother panel, not a big rounded dialog
-    // covering the preview. Tap a shape: layer added,
-    // picker closes. Tap outside: closes, nothing added.
+    // names — ONE horizontal rounded STRONG blurry-
+    // glass strip like the Solid colour strip (white
+    // frost gradient, blur 28, highlight border,
+    // radius 20), shape icons inside with NO dark
+    // square boxes. Tap a shape: layer added, picker
+    // closes. Tap outside: closes, nothing added.
     const List<(String, IconData, String)> shapes =
         <(String, IconData, String)>[
       ('rect', Icons.rectangle_outlined, 'Rectangle'),
@@ -39595,7 +39603,7 @@ class _EditorScreenState extends State<EditorScreen> {
       context: context,
       barrierDismissible: true,
       barrierLabel: 'Close shape picker',
-      barrierColor: const Color(0x33000000),
+      barrierColor: Colors.transparent,
       transitionDuration: const Duration(milliseconds: 150),
       pageBuilder: (BuildContext context,
           Animation<double> animation,
@@ -39608,39 +39616,52 @@ class _EditorScreenState extends State<EditorScreen> {
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 100),
             child: Material(
               color: Colors.transparent,
-              child: Container(
-                decoration: vydraPanelDecoration(),
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 6, vertical: 6),
-                child: Row(
-                  children: <Widget>[
-                    for (final (String kind, IconData icon,
-                        String label) in shapes)
-                      Expanded(
-                        child: Semantics(
-                          button: true,
-                          label: label,
-                          child: InkWell(
-                            onTap: () =>
-                                Navigator.of(context).pop(kind),
-                            child: Container(
-                              height: 44,
-                              margin: const EdgeInsets.symmetric(
-                                  horizontal: 3),
-                              decoration: BoxDecoration(
-                                color: VydraColors.surface,
-                                border: Border.all(
-                                    color: VydraColors.border),
-                                borderRadius: BorderRadius.zero,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: BackdropFilter(
+                  filter:
+                      ui.ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: <Color>[
+                          Colors.white.withValues(alpha: 0.22),
+                          Colors.white.withValues(alpha: 0.08),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color:
+                            Colors.white.withValues(alpha: 0.38),
+                      ),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    child: Row(
+                      children: <Widget>[
+                        for (final (String kind, IconData icon,
+                            String label) in shapes)
+                          Expanded(
+                            child: Semantics(
+                              button: true,
+                              label: label,
+                              child: InkWell(
+                                onTap: () => Navigator.of(context)
+                                    .pop(kind),
+                                child: SizedBox(
+                                  height: 40,
+                                  child: Icon(icon,
+                                      size: 22,
+                                      color: Colors.white),
+                                ),
                               ),
-                              child: Icon(icon,
-                                  size: 20,
-                                  color: VydraColors.textPrimary),
                             ),
                           ),
-                        ),
-                      ),
-                  ],
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),

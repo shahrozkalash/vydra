@@ -139,22 +139,24 @@ void main() {
     }
   });
 
-  test('add text is a compact strip, no big dialog (Sheroz 2026-12-27)', () {
-    final int fn = main.indexOf('Future<String?> _photoAddTextStrip');
-    final String slice = main.substring(fn, fn + 7000);
-    expect(slice, contains('showGeneralDialog'));
+  test('add text inline overlay, no dialog (Sheroz 2026-12-27)', () {
+    final int fn = main.indexOf('void _photoAddTextLayer()');
+    final String slice = main.substring(fn, fn + 5200);
+    // NO dialog route at all: dialog hid the image
+    // behind solid grey on web. Inline Stack overlay.
+    expect(slice, isNot(contains('showGeneralDialog')));
+    expect(slice, isNot(contains('showDialog')));
+    expect(slice, isNot(contains('barrierColor')));
+    expect(slice, isNot(contains('BackdropFilter')));
+    expect(main, contains('bool _photoAddTextOpen = false'));
+    expect(main, contains('if (_photoAddTextOpen) _buildPhotoAddTextOverlay()'));
+    expect(main, contains('resizeToAvoidBottomInset: false'));
     expect(slice, contains("hintText: 'Type the text'"));
     expect(slice, contains("Text('Cancel'"));
     expect(slice, contains("Text('Add'"));
-    expect(slice, contains('barrierColor: Colors.transparent'));
-    // No grey overlay: no backdrop blur washing the
-    // image, field pinned over image upper area,
-    // Cancel/Add pinned bottom clear of the field.
-    expect(slice, isNot(contains('BackdropFilter')));
     expect(slice, contains('top: size.height * 0.22'));
     expect(slice,
-        contains('bottom: keyboard > 0 ? keyboard + 8 : 8'));
-    expect(slice, isNot(contains('100 + keyboard')));
+        contains('bottom: keyboard > 0 ? keyboard + 8 : 100'));
     // No box: only the sentence over the image.
     expect(slice, contains('filled: false'));
     expect(slice, contains('border: InputBorder.none'));
@@ -162,8 +164,21 @@ void main() {
     expect(slice, contains('focusedBorder: InputBorder.none'));
     expect(slice, contains('autofocus: true'));
     expect(slice, isNot(contains('AlertDialog')));
-    expect(slice, isNot(contains('Add text layer')));
-    expect(main, contains('await _photoAddTextStrip()'));
+  });
+
+  test('add shape strong glass strip, no dark boxes '
+      '(Sheroz 2026-12-27)', () {
+    final int fn = main.indexOf('Future<void> _photoAddShapeLayer');
+    final String slice = main.substring(fn, fn + 4200);
+    expect(slice, contains('BorderRadius.circular(20)'));
+    expect(slice, contains('BackdropFilter'));
+    expect(slice, contains('sigmaX: 28'));
+    expect(slice, contains('Colors.white.withValues(alpha: 0.22)'));
+    expect(slice, contains('Colors.white.withValues(alpha: 0.38)'));
+    expect(slice, contains('barrierColor: Colors.transparent'));
+    expect(slice, isNot(contains('vydraPanelDecoration()')));
+    expect(slice, isNot(contains('color: VydraColors.surface,')));
+    expect(slice, isNot(contains('BorderRadius.zero')));
   });
 
   test('solid colour is a glass strip of circles, no dialog '
