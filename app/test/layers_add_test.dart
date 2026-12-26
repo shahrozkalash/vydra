@@ -74,6 +74,10 @@ void main() {
     final String slice = main.substring(row, row + 3200);
     expect(slice, contains('Text.rich'));
     expect(slice, contains('maxLines: 1'));
+    // Hard 24dp row height, zero vertical padding.
+    expect(slice, contains('height: 24'));
+    expect(slice, contains('maxHeight: 18'));
+    expect(main, contains('padding: EdgeInsets.zero,\n            shrinkWrap: true'));
     expect(slice, isNot(contains('crossAxisAlignment')));
   });
 

@@ -18421,7 +18421,7 @@ class _EditorScreenState extends State<EditorScreen> {
         // Compact bare (Layers only): tighter top/bottom so
         // the header + first row sit close together.
         padding: compactBare
-            ? const EdgeInsets.fromLTRB(8, 1, 8, 4)
+            ? const EdgeInsets.fromLTRB(8, 0, 8, 0)
             : const EdgeInsets.fromLTRB(10, 4, 10, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -41882,6 +41882,7 @@ class _EditorScreenState extends State<EditorScreen> {
           )
         else
           ReorderableListView(
+            padding: EdgeInsets.zero,
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             buildDefaultDragHandles: false,
@@ -41912,8 +41913,11 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Widget _buildLayerRow(PhotoLayer layer, int topIndex) {
     final bool selected = layer.id == _selectedLayerId;
+    // Sheroz 2026-12-27: layer LENGTH small — hard
+    // 24dp row height, no vertical padding anywhere.
     return Container(
       key: ValueKey<String>(layer.id),
+      height: 24,
       margin: const EdgeInsets.only(bottom: 1),
       decoration: BoxDecoration(
         // Studio panel (Phase 2): unselected rows ride the
@@ -41991,7 +41995,14 @@ class _EditorScreenState extends State<EditorScreen> {
           IconButton(
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+            constraints: const BoxConstraints(
+                minWidth: 18, minHeight: 18, maxWidth: 18, maxHeight: 18),
+            style: IconButton.styleFrom(
+              minimumSize: const Size(18, 18),
+              maximumSize: const Size(18, 18),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: EdgeInsets.zero,
+            ),
             icon: Icon(
               layer.visible
                   ? Icons.visibility_outlined
@@ -42010,7 +42021,14 @@ class _EditorScreenState extends State<EditorScreen> {
           IconButton(
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+            constraints: const BoxConstraints(
+                minWidth: 18, minHeight: 18, maxWidth: 18, maxHeight: 18),
+            style: IconButton.styleFrom(
+              minimumSize: const Size(18, 18),
+              maximumSize: const Size(18, 18),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: EdgeInsets.zero,
+            ),
             icon: Icon(
               layer.locked ? Icons.lock_outline : Icons.lock_open_outlined,
               size: 11,
@@ -42026,10 +42044,13 @@ class _EditorScreenState extends State<EditorScreen> {
               _commitPhotoDoc();
             },
           ),
-          PopupMenuButton<String>(
+          SizedBox(
+            width: 18,
+            height: 18,
+            child: PopupMenuButton<String>(
             padding: EdgeInsets.zero,
-            constraints:
-                const BoxConstraints(minWidth: 18, minHeight: 18),
+            constraints: const BoxConstraints(
+                minWidth: 18, minHeight: 18, maxWidth: 18, maxHeight: 18),
             icon: const Icon(
               Icons.more_vert,
               size: 11,
@@ -42065,6 +42086,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 child: Text('Delete layer'),
               ),
             ],
+            ),
           ),
         ],
       ),
