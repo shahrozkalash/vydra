@@ -68,7 +68,7 @@ Future<List<WebPickedFile>> pickWebFiles({
   // and no file arrived shortly after, settle as cancelled so
   // the app never hangs in an "Importing…" state.
   html.window.onFocus.first.then((_) async {
-    await Future<void>.delayed(const Duration(milliseconds: 700));
+    await Future<void>.delayed(const Duration(milliseconds: 2000));
     if ((input.files ?? const <html.File>[]).isEmpty) {
       await finish();
     }

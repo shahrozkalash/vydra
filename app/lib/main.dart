@@ -4518,6 +4518,42 @@ class _EditorScreenState extends State<EditorScreen> {
     return _copyIntoMediaDir(picked.path);
   }
 
+  /// Plural picker: every picked file stored, in order.
+  /// Web allows multi-select; native uses the multi picker
+  /// for images and falls back to single for other kinds.
+  Future<List<String>> _pickStoredPaths({
+    required String accept,
+    required String kind,
+  }) async {
+    if (kIsWeb) {
+      final List<WebPickedFile> files =
+          await pickWebFiles(accept: accept, multiple: true);
+      final List<String> out = <String>[];
+      for (final WebPickedFile file in files) {
+        final Directory dir = await _mediaDir();
+        String ext = _extensionOf(file.name);
+        if (ext.isEmpty) ext = kind == 'image' ? '.jpg' : '.mp4';
+        final String target = '${dir.path}/${widget.project.id}_'
+            '${DateTime.now().microsecondsSinceEpoch}_'
+            '${_storedBaseName(file.name)}$ext';
+        await File(target).writeAsBytes(file.bytes, flush: true);
+        out.add(target);
+      }
+      return out;
+    }
+    if (kind == 'image') {
+      final List<XFile> picked = await _picker.pickMultiImage();
+      final List<String> out = <String>[];
+      for (final XFile f in picked) {
+        out.add(await _copyIntoMediaDir(f.path));
+      }
+      return out;
+    }
+    final String? single =
+        await _pickStoredPath(accept: accept, kind: kind);
+    return single == null ? <String>[] : <String>[single];
+  }
+
   /// Self-healing load: any stored media path that still points
   /// OUTSIDE the app's media directory (projects saved before
   /// import copying existed) is copied in and the project
@@ -18334,7 +18370,20 @@ class _EditorScreenState extends State<EditorScreen> {
     required IconData icon,
     required List<Widget> children,
     bool studio = false,
+    bool bare = false,
   }) {
+    // Bare: the panel shell already shows the title in its
+    // header row (one box, Sheroz 2026-12-27) — no second
+    // card, no duplicated/clipped title inside.
+    if (bare) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: children,
+        ),
+      );
+    }
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
@@ -35431,8 +35480,9 @@ class _EditorScreenState extends State<EditorScreen> {
   // SAME native composite at different canvas sizes.
   // ------------------------------------------------------------------
 
+  static int _photoLayerSeq = 0;
   String _newPhotoLayerId() =>
-      'pl${DateTime.now().microsecondsSinceEpoch}';
+      'pl${DateTime.now().microsecondsSinceEpoch}_${_photoLayerSeq++}';
 
   /// The pixel size of an image file, decoded through the
   /// Flutter image codec (no native probe needed for stills).
@@ -37894,6 +37944,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (layer == null) {
       return _aiCardShell(
         studio: true,
+        bare: true,
         title: 'Mask brush',
         icon: Icons.brush,
         children: const <Widget>[
@@ -37909,6 +37960,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Mask — ${layer.name}',
       icon: Icons.brush,
       children: <Widget>[
@@ -38149,6 +38201,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (layer == null || layer.type != 'path') {
       return _aiCardShell(
         studio: true,
+        bare: true,
         title: 'Pen',
         icon: Icons.gesture,
         children: const <Widget>[
@@ -38166,6 +38219,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final int n = layer.pathPoints.length ~/ 2;
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Pen — ${layer.name}',
       icon: Icons.gesture,
       children: <Widget>[
@@ -39341,50 +39395,76 @@ class _EditorScreenState extends State<EditorScreen> {
   // Layer creation.
   // ---------------------------------------------------------------
 
-  void _insertPhotoLayer(PhotoLayer layer, {bool select = true}) {
+  void _insertPhotoLayer(PhotoLayer layer,
+      {bool select = true, bool showLayers = false}) {
     final PhotoDoc? doc = _photoDoc;
-    if (doc == null) return;
+    if (doc == null) {
+      _showSnack(context, 'Open a photo first, then add layers');
+      return;
+    }
     setState(() {
       _photoDoc = doc.copyWith(
         layers: <PhotoLayer>[...doc.layers, layer],
       );
       if (select) _selectedLayerId = layer.id;
+      // Show the stack so the new layer is visibly there —
+      // adding must never look like nothing happened.
+      if (showLayers) {
+        _tab = 0;
+        _photoFamilyOpen = true;
+        _photoPanel = 'layers';
+      }
     });
     _commitPhotoDoc();
+    if (showLayers) {
+      _showSnack(
+          context,
+          '${layer.name} layer added — '
+          '${doc.layers.length + 1} layers');
+    }
   }
 
   Future<void> _photoAddPhotoLayer() async {
     if (_importing) return;
+    if (_photoDoc == null) {
+      _showSnack(context, 'Open a photo first, then add layers');
+      return;
+    }
     setState(() {
       _importing = true;
     });
     try {
-      final String? pickedPath = await _pickStoredPath(
+      // Multiple photos = multiple layers, one tap.
+      final List<String> pickedPaths = await _pickStoredPaths(
         accept: 'image/*',
         kind: 'image',
       );
-      if (pickedPath == null) return;
-      final String path = pickedPath;
-      final Size? size = await _probeImageSize(path);
-      if (size != null) _photoImageSizes[path] = size;
-      final PhotoDoc? doc = _photoDoc;
-      if (doc == null) return;
-      // Fit inside the canvas: the width that makes the photo
-      // cover the smaller dimension, capped at full width.
-      double widthFrac = 1.0;
-      if (size != null && size.width > 0) {
-        final double imgAspect = size.width / size.height;
-        if (imgAspect < doc.aspect) {
-          widthFrac = (doc.aspect / imgAspect).clamp(0.1, 1.0).toDouble();
+      for (final String path in pickedPaths) {
+        final Size? size = await _probeImageSize(path);
+        if (size != null) _photoImageSizes[path] = size;
+        final PhotoDoc? doc = _photoDoc;
+        if (doc == null) return;
+        double widthFrac = 1.0;
+        if (size != null && size.width > 0) {
+          final double imgAspect = size.width / size.height;
+          if (imgAspect < doc.aspect) {
+            widthFrac =
+                (doc.aspect / imgAspect).clamp(0.1, 1.0).toDouble();
+          }
         }
+        _insertPhotoLayer(PhotoLayer(
+          id: _newPhotoLayerId(),
+          name:
+              'Photo ${doc.layers.where((PhotoLayer l) => l.type == 'image').length + 1}',
+          type: 'image',
+          sourcePath: path,
+          sizeA: widthFrac,
+        ), showLayers: true);
       }
-      _insertPhotoLayer(PhotoLayer(
-        id: _newPhotoLayerId(),
-        name: 'Photo ${doc.layers.where((PhotoLayer l) => l.type == 'image').length + 1}',
-        type: 'image',
-        sourcePath: path,
-        sizeA: widthFrac,
-      ));
+    } catch (_) {
+      if (mounted) {
+        _showSnack(context, 'That photo could not be added');
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -39409,11 +39489,7 @@ class _EditorScreenState extends State<EditorScreen> {
       text: content.trim(),
       colorArgb: 0xFFFFFFFF,
       sizeA: 0.09,
-    ));
-    setState(() {
-      _tab = 3;
-      _photoPanel = 'text';
-    });
+    ), showLayers: true);
   }
 
   Future<void> _photoAddShapeLayer() async {
@@ -39538,7 +39614,7 @@ class _EditorScreenState extends State<EditorScreen> {
       sizeB: sizeB,
       cornerRadiusFrac: cornerRadius,
       shapeSides: sides,
-    ));
+    ), showLayers: true);
   }
 
   /// Rebuilds [layer] field-for-field, with the fill and/or
@@ -39794,7 +39870,7 @@ class _EditorScreenState extends State<EditorScreen> {
       name: 'Solid',
       type: 'solid',
       colorArgb: color,
-    ));
+    ), showLayers: true);
   }
 
   /// Recolour (+86): a fresh adjustment layer carrying the
@@ -39975,6 +40051,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (layer == null || v == null) {
       return _aiCardShell(
         studio: true,
+        bare: true,
         title: 'Perspective',
         icon: Icons.architecture_outlined,
         children: const <Widget>[
@@ -40003,6 +40080,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Perspective — ${layer.name}',
       icon: Icons.architecture_outlined,
       children: <Widget>[
@@ -40332,6 +40410,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (layer == null || settings == null) {
       return _aiCardShell(
         studio: true,
+        bare: true,
         title: 'Liquify',
         icon: Icons.waves,
         children: const <Widget>[
@@ -40349,6 +40428,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final int strokeCount = settings.strokes.length;
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Liquify — ${layer.name}',
       icon: Icons.waves,
       children: <Widget>[
@@ -40746,6 +40826,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (layer == null || settings == null) {
       return _aiCardShell(
         studio: true,
+        bare: true,
         title: 'Warp',
         icon: Icons.grid_on,
         children: const <Widget>[
@@ -40778,6 +40859,7 @@ class _EditorScreenState extends State<EditorScreen> {
         : null;
     return _aiCardShell(
       studio: true,
+      bare: true,
       title:
           '${settings.isPuppet ? 'Puppet Warp' : 'Warp'} — '
           '${layer.name}',
@@ -40995,6 +41077,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (layer == null || settings == null) {
       return _aiCardShell(
         studio: true,
+        bare: true,
         title: 'Background Eraser',
         icon: Icons.auto_fix_off_outlined,
         children: const <Widget>[
@@ -41023,6 +41106,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Background Eraser — ${layer.name}',
       icon: Icons.auto_fix_off_outlined,
       children: <Widget>[
@@ -41154,6 +41238,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (layer == null || settings == null) {
       return _aiCardShell(
         studio: true,
+        bare: true,
         title: 'Enhancer',
         icon: Icons.auto_awesome,
         children: const <Widget>[
@@ -41185,6 +41270,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Enhancer — ${layer.name}',
       icon: Icons.auto_awesome,
       children: <Widget>[
@@ -41309,6 +41395,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (layer == null || settings == null) {
       return _aiCardShell(
         studio: true,
+        bare: true,
         title: 'Skin Retouch',
         icon: Icons.face_retouching_natural,
         children: const <Widget>[
@@ -41340,6 +41427,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Skin Retouch — ${layer.name}',
       icon: Icons.face_retouching_natural,
       children: <Widget>[
@@ -41571,6 +41659,7 @@ class _EditorScreenState extends State<EditorScreen> {
         );
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Passport — 35 × 45 mm',
       icon: Icons.badge_outlined,
       children: <Widget>[
@@ -41851,6 +41940,7 @@ class _EditorScreenState extends State<EditorScreen> {
         doc.layers.reversed.toList();
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Layers',
       icon: Icons.layers,
       children: <Widget>[
@@ -42305,6 +42395,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (layer == null) {
       return _aiCardShell(
         studio: true,
+        bare: true,
         title: 'Adjust',
         icon: Icons.tune,
         children: const <Widget>[
@@ -42320,6 +42411,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Adjust — ${layer.name}',
       icon: Icons.tune,
       children: <Widget>[
@@ -44379,6 +44471,7 @@ class _EditorScreenState extends State<EditorScreen> {
     if (layer == null || layer.type != 'text') {
       return _aiCardShell(
         studio: true,
+        bare: true,
         title: 'Text',
         icon: Icons.text_fields,
         children: const <Widget>[
@@ -44394,6 +44487,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Text — ${layer.name}',
       icon: Icons.text_fields,
       children: <Widget>[
@@ -45257,6 +45351,7 @@ class _EditorScreenState extends State<EditorScreen> {
     ];
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Canvas',
       icon: Icons.aspect_ratio,
       children: <Widget>[
@@ -45668,6 +45763,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
     return _aiCardShell(
       studio: true,
+      bare: true,
       title: 'Double Exposure',
       icon: Icons.exposure_outlined,
       children: <Widget>[

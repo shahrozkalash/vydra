@@ -1,0 +1,47 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+/// Sheroz 2026-12-27: Layers panel showed a duplicated,
+/// clipped "Layers" title, and adding multiple layers
+/// looked like it did nothing. One header (the panel
+/// shell's), multi-photo picker, and every Add opens the
+/// Layers stack with feedback so the new layer is seen.
+void main() {
+  final String main = File('lib/main.dart').readAsStringSync();
+  final String web =
+      File('lib/web_media_web.dart').readAsStringSync();
+
+  test('photo panels use bare shell (no duplicate title)', () {
+    expect(main, contains('bool bare = false'));
+    expect('bare: true'.allMatches(main).length,
+        greaterThanOrEqualTo(20));
+    final int layers = main.indexOf('Widget _buildLayersPanel()');
+    final String slice = main.substring(layers, layers + 600);
+    expect(slice, contains('bare: true'));
+  });
+
+  test('add photo: multiple files, each a layer', () {
+    expect(main, contains('_pickStoredPaths'));
+    expect(main, contains('multiple: true'));
+    expect(main, contains('pickMultiImage'));
+    expect(main, contains('for (final String path in pickedPaths)'));
+  });
+
+  test('add photo/text/shape/solid show the layers stack', () {
+    expect('showLayers: true'.allMatches(main).length, 4);
+    expect(main, contains("_photoPanel = 'layers'"));
+    expect(main, contains('layer added'));
+    // No silent failure when there is no document.
+    expect(main, contains('Open a photo first, then add layers'));
+    expect(main, contains('That photo could not be added'));
+  });
+
+  test('layer ids unique even in a fast loop', () {
+    expect(main, contains('_photoLayerSeq++'));
+  });
+
+  test('web picker cancel race hardened', () {
+    expect(web, contains('milliseconds: 2000'));
+  });
+}
