@@ -42027,12 +42027,12 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool selected = layer.id == _selectedLayerId;
     // Sheroz 2026-12-27: layer LENGTH small — hard
     // 24dp row height, no vertical padding anywhere.
-    // Layers themselves are DARK BLUE blurry glass
-    // (Sheroz 2026-12-27): frosted backdrop blur, deep
-    // navy translucent fill, SMALL 6dp corner radius
-    // (12 was pill-like), subtle border. Selected row
-    // is a slightly brighter navy glass — still dark,
-    // never solid bright blue.
+    // Layers themselves are LIGHT blurry glass
+    // (Sheroz 2026-12-27): frosted backdrop blur, pale
+    // white/light-blue translucent fill, SMALL 6dp
+    // corner radius, subtle border, DARK text/icons
+    // for contrast. Selected row is brighter, more
+    // opaque light glass with an accent border.
     return Container(
       key: ValueKey<String>(layer.id),
       height: 24,
@@ -42044,15 +42044,15 @@ class _EditorScreenState extends State<EditorScreen> {
           child: Container(
             decoration: BoxDecoration(
               color: selected
-                  ? const Color(0xFF123A6B)
-                      .withValues(alpha: 0.65)
-                  : const Color(0xFF0A1E3C)
+                  ? const Color(0xFFF2F8FF)
+                      .withValues(alpha: 0.78)
+                  : const Color(0xFFDCEAF7)
                       .withValues(alpha: 0.55),
               borderRadius: BorderRadius.circular(6),
               border: Border.all(
                 color: selected
                     ? VydraColors.accent.withValues(alpha: 0.70)
-                    : Colors.white.withValues(alpha: 0.14),
+                    : Colors.white.withValues(alpha: 0.55),
               ),
             ),
             child: Row(
@@ -42064,7 +42064,7 @@ class _EditorScreenState extends State<EditorScreen> {
               child: Icon(
                 Icons.drag_handle,
                 size: 11,
-                color: VydraColors.textTertiary,
+                color: Color(0xFF4A6076),
               ),
             ),
           ),
@@ -42095,7 +42095,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         fontWeight: selected
                             ? FontWeight.w600
                             : FontWeight.w500,
-                        color: VydraColors.textPrimary,
+                        color: const Color(0xFF10233F),
                       ),
                     ),
                     TextSpan(
@@ -42106,7 +42106,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       style: const TextStyle(
                         fontSize: 9,
                         height: 1.0,
-                        color: VydraColors.textTertiary,
+                        color: Color(0xFF4A6076),
                       ),
                     ),
                   ],
@@ -42133,7 +42133,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   : Icons.visibility_off_outlined,
               size: 11,
             ),
-            color: VydraColors.textSecondary,
+            color: const Color(0xFF334E68),
             tooltip: layer.visible ? 'Hide layer' : 'Show layer',
             onPressed: () {
               setState(() {
@@ -42189,7 +42189,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 icon: const Icon(
                   Icons.more_vert,
                   size: 11,
-                  color: VydraColors.textSecondary,
+                  color: const Color(0xFF334E68),
                 ),
                 tooltip: 'Layer options',
                 onPressed: () =>
