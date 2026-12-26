@@ -38568,31 +38568,41 @@ class _EditorScreenState extends State<EditorScreen> {
 
   Widget _developChip(String label, bool selected, VoidCallback onTap,
       {bool glass = false}) {
-    // Sheroz 2026-12-27: the 5 develop options
-    // (Before/Split/Reset/Fit/Fill) are blurry glass
-    // LIKE THE layer menu — translucent see-through
-    // frosted dark glass (surfaceRaised alpha 0.55,
-    // blur 18, white border alpha 0.18), curved 8dp
-    // edges, white text. NOT solid light grey.
-    // Selected (e.g. Fit) is slightly brighter glass
-    // (alpha 0.72) with an accent border, still
-    // translucent, so the selected state stays clear.
+    // Sheroz 2026-12-27: "Make these words glass" —
+    // the 5 develop options must READ as glass, not
+    // dark solid. Much more translucent light frost:
+    // white gradient alpha 0.22 -> 0.08 (selected
+    // 0.30 -> 0.12), backdrop blur 28, bright white
+    // highlight border alpha 0.38, white text with
+    // shadow. Selected (e.g. Fit) keeps an accent
+    // border, still translucent.
     final Widget chip = Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
         color: glass
-            ? VydraColors.surfaceRaised
-                .withValues(alpha: selected ? 0.72 : 0.55)
+            ? null
             : (selected
                 ? VydraColors.selection
                 : VydraColors.surfaceRaised),
+        gradient: glass
+            ? LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: <Color>[
+                  Colors.white
+                      .withValues(alpha: selected ? 0.30 : 0.22),
+                  Colors.white
+                      .withValues(alpha: selected ? 0.12 : 0.08),
+                ],
+              )
+            : null,
         borderRadius:
             glass ? BorderRadius.circular(8) : BorderRadius.zero,
         border: Border.all(
           color: glass
               ? (selected
-                  ? VydraColors.accent.withValues(alpha: 0.85)
-                  : Colors.white.withValues(alpha: 0.18))
+                  ? VydraColors.accent.withValues(alpha: 0.90)
+                  : Colors.white.withValues(alpha: 0.38))
               : VydraColors.border,
         ),
       ),
@@ -38603,10 +38613,15 @@ class _EditorScreenState extends State<EditorScreen> {
           height: 1.0,
           fontWeight: FontWeight.w600,
           color: glass
-              ? VydraColors.textPrimary
+              ? Colors.white
               : (selected
                   ? Colors.white
                   : VydraColors.textSecondary),
+          shadows: glass
+              ? const <Shadow>[
+                  Shadow(color: Color(0x66000000), blurRadius: 3),
+                ]
+              : null,
         ),
       ),
     );
@@ -38616,7 +38631,7 @@ class _EditorScreenState extends State<EditorScreen> {
           ? ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: BackdropFilter(
-                filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                filter: ui.ImageFilter.blur(sigmaX: 28, sigmaY: 28),
                 child: chip,
               ),
             )
@@ -42171,14 +42186,13 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool selected = layer.id == _selectedLayerId;
     // Sheroz 2026-12-27: layer LENGTH small — hard
     // 24dp row height, no vertical padding anywhere.
-    // Layers themselves are blurry glass LIKE THE
-    // layer menu (Sheroz 2026-12-27, "like this one /
-    // not these"): translucent see-through frosted
-    // dark glass (surfaceRaised alpha 0.55, blur 18,
-    // white border alpha 0.18), 10dp corner radius
-    // (curved, not pill), white/light text and icons.
-    // NOT solid light grey. Selected row is slightly
-    // brighter glass (alpha 0.72) with an accent
+    // Layers themselves are clearly glass (Sheroz
+    // 2026-12-27, "Make these words glass"): much
+    // more translucent light frost — white gradient
+    // alpha 0.22 -> 0.08 (selected 0.30 -> 0.12),
+    // backdrop blur 28, bright white highlight
+    // border alpha 0.38, 10dp radius, white text
+    // with shadow. Selected row keeps an accent
     // border, still translucent.
     return Container(
       key: ValueKey<String>(layer.id),
@@ -42187,16 +42201,24 @@ class _EditorScreenState extends State<EditorScreen> {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(10),
         child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          filter: ui.ImageFilter.blur(sigmaX: 28, sigmaY: 28),
           child: Container(
             decoration: BoxDecoration(
-              color: VydraColors.surfaceRaised
-                  .withValues(alpha: selected ? 0.72 : 0.55),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: <Color>[
+                  Colors.white
+                      .withValues(alpha: selected ? 0.30 : 0.22),
+                  Colors.white
+                      .withValues(alpha: selected ? 0.12 : 0.08),
+                ],
+              ),
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: selected
-                    ? VydraColors.accent.withValues(alpha: 0.85)
-                    : Colors.white.withValues(alpha: 0.18),
+                    ? VydraColors.accent.withValues(alpha: 0.90)
+                    : Colors.white.withValues(alpha: 0.38),
               ),
             ),
             child: Row(
@@ -42239,7 +42261,12 @@ class _EditorScreenState extends State<EditorScreen> {
                         fontWeight: selected
                             ? FontWeight.w600
                             : FontWeight.w500,
-                        color: VydraColors.textPrimary,
+                        color: Colors.white,
+                        shadows: const <Shadow>[
+                          Shadow(
+                              color: Color(0x66000000),
+                              blurRadius: 3),
+                        ],
                       ),
                     ),
                     TextSpan(
