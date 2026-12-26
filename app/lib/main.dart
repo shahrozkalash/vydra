@@ -38566,30 +38566,59 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
-  Widget _developChip(String label, bool selected, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-        decoration: BoxDecoration(
-          color: selected
-              ? VydraColors.selection
-              : VydraColors.surfaceRaised,
-          borderRadius: BorderRadius.zero,
-          border: Border.all(color: VydraColors.border),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 10,
-            height: 1.0,
-            fontWeight: FontWeight.w600,
-            color: selected
-                ? Colors.white
-                : VydraColors.textSecondary,
-          ),
+  Widget _developChip(String label, bool selected, VoidCallback onTap,
+      {bool glass = false}) {
+    // Sheroz 2026-12-27: the 5 develop options
+    // (Before/Split/Reset/Fit/Fill) are LIGHT blurry
+    // glass with curved 7dp edges, same style as the
+    // layers; selected (e.g. Fit) is brighter, more
+    // opaque light glass with an accent border and
+    // dark text, so the selected state stays clear.
+    final Widget chip = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: glass
+            ? (selected
+                ? const Color(0xFFF2F8FF).withValues(alpha: 0.85)
+                : const Color(0xFFDCEAF7).withValues(alpha: 0.55))
+            : (selected
+                ? VydraColors.selection
+                : VydraColors.surfaceRaised),
+        borderRadius:
+            glass ? BorderRadius.circular(7) : BorderRadius.zero,
+        border: Border.all(
+          color: glass
+              ? (selected
+                  ? VydraColors.accent.withValues(alpha: 0.85)
+                  : Colors.white.withValues(alpha: 0.55))
+              : VydraColors.border,
         ),
       ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10,
+          height: 1.0,
+          fontWeight: FontWeight.w600,
+          color: glass
+              ? const Color(0xFF10233F)
+              : (selected
+                  ? Colors.white
+                  : VydraColors.textSecondary),
+        ),
+      ),
+    );
+    return GestureDetector(
+      onTap: onTap,
+      child: glass
+          ? ClipRRect(
+              borderRadius: BorderRadius.circular(7),
+              child: BackdropFilter(
+                filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                child: chip,
+              ),
+            )
+          : chip,
     );
   }
 
@@ -38609,22 +38638,24 @@ class _EditorScreenState extends State<EditorScreen> {
               _photoBefore = !_photoBefore;
               if (_photoBefore) _photoSplit = false;
             });
-          }),
+          }, glass: true),
           const SizedBox(width: 4),
           _developChip('Split', _photoSplit, () {
             setState(() {
               _photoSplit = !_photoSplit;
               if (_photoSplit) _photoBefore = false;
             });
-          }),
+          }, glass: true),
           const SizedBox(width: 4),
-          _developChip('Reset', false, _resetDevelop),
+          _developChip('Reset', false, _resetDevelop, glass: true),
           const Spacer(),
           _developChip('Fit', _photoZoomMode == 'fit',
-              () => _setPhotoZoomMode('fit')),
+              () => _setPhotoZoomMode('fit'),
+              glass: true),
           const SizedBox(width: 4),
           _developChip('Fill', _photoZoomMode == 'fill',
-              () => _setPhotoZoomMode('fill')),
+              () => _setPhotoZoomMode('fill'),
+              glass: true),
         ],
       ),
     );

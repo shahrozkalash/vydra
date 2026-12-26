@@ -83,12 +83,17 @@ void main() {
 
   test('develop row small text, thinner (Sheroz 2026-12-27)', () {
     final int chip = main.indexOf('Widget _developChip');
-    final String slice = main.substring(chip, chip + 900);
+    final String slice = main.substring(chip, chip + 2600);
     expect(slice, contains('horizontal: 7, vertical: 2'));
     expect(slice, contains('fontSize: 10'));
+    // 5 options: light blurry glass, curved 7dp edges.
+    expect(slice, contains('BorderRadius.circular(7)'));
+    expect(slice, contains('Color(0xFFDCEAF7)'));
+    expect(slice, contains('BackdropFilter'));
     final int bar = main.indexOf('Widget _buildPhotoDevelopBar');
-    expect(main.substring(bar, bar + 400),
-        contains('fromLTRB(8, 2, 8, 2)'));
+    final String barSlice = main.substring(bar, bar + 1400);
+    expect(barSlice, contains('fromLTRB(8, 2, 8, 2)'));
+    expect('glass: true'.allMatches(barSlice).length, 5);
   });
 
   test('layer 3-dots menu is BIG blurry glass, curved edges '
