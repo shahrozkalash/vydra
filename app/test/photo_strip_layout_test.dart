@@ -37,6 +37,18 @@ void main() {
     expect(halftone, greaterThan(studio));
   });
 
+  test('no empty space, slim develop row only', () {
+    // Sheroz 2026-12-27: big empty space + stars/Pick/
+    // 100%/50%/Proof/dimensions removed; preview fills.
+    expect(main, isNot(contains("if (_photoMode && active == null)\n                    const Spacer()")));
+    expect(main, contains('constraints.maxHeight - 36'));
+    expect(main, isNot(contains("_developChip('Proof'")));
+    expect(main, isNot(contains("_developChip('100%'")));
+    expect(main, isNot(contains("_developChip('50%'")));
+    expect(main, contains("_developChip('Before'"));
+    expect(main, contains("_developChip('Fit'"));
+  });
+
   test('labelled tiles are wide and readable', () {
     expect(main, contains('width: widget.alwaysLabel ? 78 : 52'));
     expect(main,

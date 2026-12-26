@@ -14541,10 +14541,21 @@ class _EditorScreenState extends State<EditorScreen> {
               // 360dp arithmetic: 16:9 canvas -> 202dp stage;
               // square -> 360dp; 4:5 -> 450dp clamped to 58%
               // of the slot (canvas then height-fits, centred).
+              // No empty space (Sheroz, 2026-12-27): with no
+              // panel open the preview expands to fill
+              // everything above the slim develop row and
+              // the mother panel. With a panel open the
+              // stage keeps its aspect height (clamped) and
+              // the panel takes the rest — no Spacer void
+              // in either state.
               final double photoStageH = _photoMode
-                  ? (constraints.maxWidth / _photoDoc!.aspect)
-                      .clamp(180.0, constraints.maxHeight * 0.58)
-                      .toDouble()
+                  ? (active == null
+                      ? constraints.maxHeight - 36
+                      : (constraints.maxWidth /
+                              _photoDoc!.aspect)
+                          .clamp(
+                              180.0, constraints.maxHeight * 0.58)
+                          .toDouble())
                   : 0;
               return Column(
                 children: <Widget>[
@@ -14668,8 +14679,6 @@ class _EditorScreenState extends State<EditorScreen> {
                     ),
                   if (_showTimeline && !nxPortrait)
                     _buildTimeline(slim: slim, mini: mini),
-                  if (_photoMode && active == null)
-                    const Spacer(),
                   if (tabDockWanted) _buildToolsStrip(),
                   if (dockWanted && active == null)
                     // The dock's hard bound: exactly the
@@ -38631,119 +38640,38 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
+  /// One slim row directly above the mother panel
+  /// (Sheroz, 2026-12-27): Before / Split / Reset / Fit /
+  /// Fill only. Stars, Pick, 100%, 50%, Proof, filename
+  /// and dimensions were removed — he asked what they
+  /// were for; the answer was nothing he needs.
   Widget _buildPhotoDevelopBar() {
-    final PhotoDoc? doc = _photoDoc;
-    if (doc == null) return const SizedBox(height: 6);
-    final String? bottom = _photoBottomImagePath;
-    final String fileName =
-        bottom == null ? 'No photo' : bottom.split('/').last;
+    if (_photoDoc == null) return const SizedBox.shrink();
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+      child: Row(
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Flexible(
-                child: Text(
-                  fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    color: VydraColors.textSecondary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              for (int i = 1; i <= 5; i++)
-                GestureDetector(
-                  onTap: () => _persistPhotoMeta(
-                      doc.copyWith(rating: doc.rating == i ? 0 : i)),
-                  child: Icon(
-                    i <= doc.rating
-                        ? Icons.star
-                        : Icons.star_border,
-                    size: 17,
-                    color: i <= doc.rating
-                        ? const Color(0xFFFFC24B)
-                        : VydraColors.textTertiary,
-                  ),
-                ),
-              const SizedBox(width: 8),
-              GestureDetector(
-                onTap: () =>
-                    _persistPhotoMeta(doc.copyWith(pick: !doc.pick)),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(
-                      Icons.flag,
-                      size: 15,
-                      color: doc.pick
-                          ? VydraColors.selection
-                          : VydraColors.textTertiary,
-                    ),
-                    const SizedBox(width: 3),
-                    Text(
-                      'Pick',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: doc.pick
-                            ? VydraColors.textPrimary
-                            : VydraColors.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Spacer(),
-              _developChip('Before', _photoBefore, () {
-                setState(() {
-                  _photoBefore = !_photoBefore;
-                  if (_photoBefore) _photoSplit = false;
-                });
-              }),
-              const SizedBox(width: 6),
-              _developChip('Split', _photoSplit, () {
-                setState(() {
-                  _photoSplit = !_photoSplit;
-                  if (_photoSplit) _photoBefore = false;
-                });
-              }),
-              const SizedBox(width: 6),
-              _developChip('Reset', false, _resetDevelop),
-            ],
-          ),
-          const SizedBox(height: 5),
-          Row(
-            children: <Widget>[
-              _developChip('Fit', _photoZoomMode == 'fit',
-                  () => _setPhotoZoomMode('fit')),
-              const SizedBox(width: 6),
-              _developChip('Fill', _photoZoomMode == 'fill',
-                  () => _setPhotoZoomMode('fill')),
-              const SizedBox(width: 6),
-              _developChip('100%', _photoZoomMode == '100',
-                  () => _setPhotoZoomMode('100')),
-              const SizedBox(width: 6),
-              _developChip('50%', _photoZoomMode == '50',
-                  () => _setPhotoZoomMode('50')),
-              const SizedBox(width: 10),
-              _developChip('Proof', _photoProof, () {
-                setState(() => _photoProof = !_photoProof);
-              }),
-              const Spacer(),
-              Text(
-                '${doc.canvasWidth} × ${doc.canvasHeight}',
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: VydraColors.textTertiary,
-                ),
-              ),
-            ],
-          ),
+          _developChip('Before', _photoBefore, () {
+            setState(() {
+              _photoBefore = !_photoBefore;
+              if (_photoBefore) _photoSplit = false;
+            });
+          }),
+          const SizedBox(width: 6),
+          _developChip('Split', _photoSplit, () {
+            setState(() {
+              _photoSplit = !_photoSplit;
+              if (_photoSplit) _photoBefore = false;
+            });
+          }),
+          const SizedBox(width: 6),
+          _developChip('Reset', false, _resetDevelop),
+          const Spacer(),
+          _developChip('Fit', _photoZoomMode == 'fit',
+              () => _setPhotoZoomMode('fit')),
+          const SizedBox(width: 6),
+          _developChip('Fill', _photoZoomMode == 'fill',
+              () => _setPhotoZoomMode('fill')),
         ],
       ),
     );
