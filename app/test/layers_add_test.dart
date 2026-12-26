@@ -131,11 +131,13 @@ void main() {
 
   test('add text is a compact strip, no big dialog (Sheroz 2026-12-27)', () {
     final int fn = main.indexOf('Future<String?> _photoAddTextStrip');
-    final String slice = main.substring(fn, fn + 5000);
+    final String slice = main.substring(fn, fn + 7000);
     expect(slice, contains('showGeneralDialog'));
     expect(slice, contains("hintText: 'Type the text'"));
     expect(slice, contains("Text('Cancel'"));
-    expect(slice, contains("Text('Done'"));
+    expect(slice, contains("Text('Add'"));
+    expect(slice, contains('barrierColor: Colors.transparent'));
+    expect(slice, contains('Alignment(0, -0.25)'));
     expect(slice, contains('autofocus: true'));
     expect(slice, isNot(contains('AlertDialog')));
     expect(slice, isNot(contains('Add text layer')));
