@@ -39370,84 +39370,82 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Future<void> _photoAddShapeLayer() async {
-    final String? kind = await showDialog<String>(
+    // Shape picker (Sheroz 2026-12-27): only shapes, no
+    // names — a compact square semi-panel anchored just
+    // above the mother panel, not a big rounded dialog
+    // covering the preview. Tap a shape: layer added,
+    // picker closes. Tap outside: closes, nothing added.
+    const List<(String, IconData, String)> shapes =
+        <(String, IconData, String)>[
+      ('rect', Icons.rectangle_outlined, 'Rectangle'),
+      ('rrect', Icons.rounded_corner, 'Rounded rectangle'),
+      ('ellipse', Icons.circle_outlined, 'Ellipse'),
+      ('line', Icons.remove, 'Line'),
+      ('triangle', Icons.change_history, 'Triangle'),
+      ('star', Icons.star_border, 'Star'),
+      ('polygon', Icons.hexagon_outlined, 'Polygon'),
+    ];
+    final String? kind = await showGeneralDialog<String>(
       context: context,
-      builder: (BuildContext context) {
-        return SimpleDialog(
-          title: const Text('Add shape'),
-          children: <Widget>[
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop('rect'),
-              child: const Row(
-                children: <Widget>[
-                  Icon(Icons.rectangle_outlined, size: 20),
-                  SizedBox(width: 10),
-                  Text('Rectangle'),
-                ],
+      barrierDismissible: true,
+      barrierLabel: 'Close shape picker',
+      barrierColor: const Color(0x33000000),
+      transitionDuration: const Duration(milliseconds: 150),
+      pageBuilder: (BuildContext context,
+          Animation<double> animation,
+          Animation<double> secondaryAnimation) {
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: Padding(
+            // Sit directly above the mother panel bar
+            // (80dp bar + its padding), full width.
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 100),
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                decoration: vydraPanelDecoration(),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 6, vertical: 6),
+                child: Row(
+                  children: <Widget>[
+                    for (final (String kind, IconData icon,
+                        String label) in shapes)
+                      Expanded(
+                        child: Semantics(
+                          button: true,
+                          label: label,
+                          child: InkWell(
+                            onTap: () =>
+                                Navigator.of(context).pop(kind),
+                            child: Container(
+                              height: 44,
+                              margin: const EdgeInsets.symmetric(
+                                  horizontal: 3),
+                              decoration: BoxDecoration(
+                                color: VydraColors.surface,
+                                border: Border.all(
+                                    color: VydraColors.border),
+                                borderRadius: BorderRadius.zero,
+                              ),
+                              child: Icon(icon,
+                                  size: 20,
+                                  color: VydraColors.textPrimary),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop('rrect'),
-              child: const Row(
-                children: <Widget>[
-                  Icon(Icons.rounded_corner, size: 20),
-                  SizedBox(width: 10),
-                  Text('Rounded rectangle'),
-                ],
-              ),
-            ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop('ellipse'),
-              child: const Row(
-                children: <Widget>[
-                  Icon(Icons.circle_outlined, size: 20),
-                  SizedBox(width: 10),
-                  Text('Ellipse'),
-                ],
-              ),
-            ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop('line'),
-              child: const Row(
-                children: <Widget>[
-                  Icon(Icons.remove, size: 20),
-                  SizedBox(width: 10),
-                  Text('Line'),
-                ],
-              ),
-            ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop('triangle'),
-              child: const Row(
-                children: <Widget>[
-                  Icon(Icons.change_history, size: 20),
-                  SizedBox(width: 10),
-                  Text('Triangle'),
-                ],
-              ),
-            ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop('star'),
-              child: const Row(
-                children: <Widget>[
-                  Icon(Icons.star_border, size: 20),
-                  SizedBox(width: 10),
-                  Text('Star'),
-                ],
-              ),
-            ),
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(context).pop('polygon'),
-              child: const Row(
-                children: <Widget>[
-                  Icon(Icons.hexagon_outlined, size: 20),
-                  SizedBox(width: 10),
-                  Text('Polygon'),
-                ],
-              ),
-            ),
-          ],
+          ),
         );
+      },
+      transitionBuilder: (BuildContext context,
+          Animation<double> animation,
+          Animation<double> secondaryAnimation,
+          Widget child) {
+        return FadeTransition(opacity: animation, child: child);
       },
     );
     if (kind == null) return;
