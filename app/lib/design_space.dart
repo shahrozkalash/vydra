@@ -994,7 +994,18 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
     );
   }
 
+  /// Mother panel (Sheroz's sketch, 2026-12-26): opening
+  /// a panel already hides the whole tool row; the mother
+  /// tool's icon stays pinned at the header's left behind
+  /// a divider, and tapping it (or X) brings the tool row
+  /// back.
   Widget _panelShell(String title, Widget child) {
+    final IconData icon = switch (title) {
+      'TEMPLATES' => Icons.dashboard_customize_outlined,
+      'CANVAS' => Icons.aspect_ratio,
+      'LAYERS' => Icons.layers_outlined,
+      _ => Icons.tune,
+    };
     return Container(
       height: 320,
       decoration: const BoxDecoration(
@@ -1010,6 +1021,22 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
               padding: const EdgeInsets.fromLTRB(16, 10, 6, 2),
               child: Row(
                 children: <Widget>[
+                  IconButton(
+                    tooltip: 'Back to tools',
+                    icon: Icon(icon, size: 20),
+                    color: VydraColors.inkWhite,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                        minWidth: 36, minHeight: 36),
+                    onPressed: () =>
+                        setState(() => _panel = null),
+                  ),
+                  Container(
+                    width: 1,
+                    height: 22,
+                    margin: const EdgeInsets.only(right: 12),
+                    color: VydraColors.border,
+                  ),
                   Expanded(
                     child: Text(title,
                         style: const TextStyle(

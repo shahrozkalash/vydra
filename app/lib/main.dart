@@ -3734,6 +3734,17 @@ class _EditorScreenState extends State<EditorScreen> {
   /// replace the main row. Tap same family/X -> null.
   String? _nxFamily;
 
+  /// Photo mother panel (Sheroz's sketch, 2026-12-26):
+  /// false = the bottom bar shows the mother tools
+  /// (Layers / Adjust / Mask / Text / Canvas / Export);
+  /// true = the other mothers are hidden and the open
+  /// mother's child tools fill the bar, mother pinned at
+  /// the left behind a divider. Tap the pinned mother
+  /// again -> false, all mothers return. Export is a
+  /// direct mother (its surface is the export card), so
+  /// it never opens a child row.
+  bool _photoFamilyOpen = false;
+
   /// Whether the trim sliders are expanded above the Edit tools dock.
   bool _trimOpen = false;
 
@@ -10252,7 +10263,11 @@ class _EditorScreenState extends State<EditorScreen> {
               // slides under the floating bar. The swap is
               // instant, like the center section's tab swap
               // above.
-              const SizedBox(height: 60),
+              // Clearance for the mother panel bar: its
+              // height is constant (92) whether it shows
+              // mothers or children, so opening a family
+              // never shrinks the preview.
+              const SizedBox(height: 92),
             ],
           ),
         ),
@@ -11156,82 +11171,117 @@ class _EditorScreenState extends State<EditorScreen> {
         _ => id,
       };
 
-  /// The bottom row: MAIN families, or the open family's
-  /// tools replacing them (chip + X returns to main).
+  IconData _nxFamilyIcon(String id) => switch (id) {
+        'trim' => Icons.content_cut,
+        'text' => Icons.text_fields,
+        'overlay' => Icons.picture_in_picture_alt_outlined,
+        'effects' => Icons.auto_awesome,
+        'audio' => Icons.music_note_outlined,
+        'colour' => Icons.palette_outlined,
+        'more' => Icons.more_horiz,
+        'media' => Icons.movie_creation_outlined,
+        'transitions' => Icons.swap_horiz,
+        'filters' => Icons.filter_vintage_outlined,
+        'stickers' => Icons.emoji_emotions_outlined,
+        'ai' => Icons.auto_awesome,
+        _ => Icons.category_outlined,
+      };
+
+  /// The MOTHER panel (Sheroz's sketch, 2026-12-26): the
+  /// bottom bar shows the mother tools (Trim / Text /
+  /// Overlay / Effects / Audio / Colour / More). Tapping a
+  /// mother hides the other mothers and shows ONLY that
+  /// mother's child tools in the same bar, with the mother
+  /// itself pinned at the left behind a divider. Tapping
+  /// the pinned mother again hides its children and brings
+  /// all the mothers back. One bar, one row, in both
+  /// states — the preview above never moves or shrinks.
   Widget _buildNxFamilyBar() {
     final String? family = _nxFamily;
     return Container(
       decoration: vydraBarDecoration(topEdge: true),
       padding: const EdgeInsets.fromLTRB(6, 5, 6, 7),
-      child: family == null
-          ? SizedBox(
-              height: 52,
-              child: Row(
-                children: <Widget>[
-                  for (final ({String id, IconData icon, String label})
-                      item in const <({
-                    String id,
-                    IconData icon,
-                    String label
-                  })>[
-                    (id: 'trim', icon: Icons.content_cut, label: 'Trim'),
-                    (id: 'text', icon: Icons.text_fields, label: 'Text'),
-                    (id: 'overlay', icon: Icons.picture_in_picture_alt_outlined, label: 'Overlay'),
-                    (id: 'effects', icon: Icons.auto_awesome, label: 'Effects'),
-                    (id: 'audio', icon: Icons.music_note_outlined, label: 'Audio'),
-                    (id: 'colour', icon: Icons.palette_outlined, label: 'Colour'),
-                    (id: 'more', icon: Icons.more_horiz, label: 'More'),
-                  ])
-                    Expanded(
-                        flex: item.id == 'more' ? 1 : 2,
-                        child: _nxFamilyItem(item.id, item.icon, item.label)),
-                ],
-              ),
-            )
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Row(
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 180),
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeIn,
+        layoutBuilder: (
+          Widget? currentChild,
+          List<Widget> previousChildren,
+        ) {
+          return Stack(
+            alignment: Alignment.centerLeft,
+            children: <Widget>[
+              for (final Widget child in previousChildren)
+                Positioned.fill(child: child),
+              if (currentChild != null) currentChild,
+            ],
+          );
+        },
+        transitionBuilder:
+            (Widget child, Animation<double> animation) {
+          return FadeTransition(opacity: animation, child: child);
+        },
+        child: family == null
+            ? SizedBox(
+                key: const ValueKey<String>('nx-mothers'),
+                height: 78,
+                child: Row(
                   children: <Widget>[
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => _nxTapFamily(family),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 5),
-                        decoration: const BoxDecoration(
-                          gradient: VydraColors.primaryGradient,
-                          borderRadius:
-                              BorderRadius.all(Radius.circular(999)),
-                        ),
-                        child: Text(
-                          _nxFamilyLabel(family),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
+                    for (final String id in const <String>[
+                      'trim',
+                      'text',
+                      'overlay',
+                      'effects',
+                      'audio',
+                      'colour',
+                      'more',
+                    ])
+                      Expanded(
+                        flex: id == 'more' ? 1 : 2,
+                        child: _nxFamilyItem(
+                          id,
+                          _nxFamilyIcon(id),
+                          _nxFamilyLabel(id),
                         ),
                       ),
-                    ),
-                    const Spacer(),
-                    _nxIconBtn(Icons.close, 'Close family',
-                        () => _nxTapFamily(family),
-                        size: 17, box: 32),
                   ],
                 ),
-                SizedBox(
-                  height: 78,
-                  child: ListView(
-                    scrollDirection: Axis.horizontal,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    children: _nxFamilyTools(family),
-                  ),
+              )
+            : SizedBox(
+                key: ValueKey<String>('nx-children-$family'),
+                height: 78,
+                child: Row(
+                  children: <Widget>[
+                    // The pinned mother: same icon + name,
+                    // selected style. Tap it again and its
+                    // children hide, all mothers return.
+                    SizedBox(
+                      width: 58,
+                      child: _nxFamilyItem(
+                        family,
+                        _nxFamilyIcon(family),
+                        _nxFamilyLabel(family),
+                      ),
+                    ),
+                    Container(
+                      width: 1,
+                      margin: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 10),
+                      color: _nxLine,
+                    ),
+                    Expanded(
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 3, vertical: 2),
+                        children: _nxFamilyTools(family),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+      ),
     );
   }
 
@@ -14454,9 +14504,13 @@ class _EditorScreenState extends State<EditorScreen> {
               // replaces it, Export-pattern), on every tab
               // but Export. On Edit it is paid for out of
               // the same measured budget as the quick dock.
+              // Photo: no separate tools strip — the child
+              // tools live in the mother panel bar itself
+              // (see _buildNavBar), one bar in both states.
               final bool tabDockWanted = active == null &&
                   _tab != 5 &&
-                  !nxPortrait;
+                  !nxPortrait &&
+                  !_photoMode;
               final double tabDockH = tabDockWanted ? 62 : 0;
               double dockHeight = 0;
               bool dockCards = false;
@@ -14745,17 +14799,78 @@ class _EditorScreenState extends State<EditorScreen> {
   /// clearance spacer covers. It is the editor's ONE permanent
   /// bottom bar.
   Widget _buildNavBar() {
-    // +90: flat full-width icon strip (mockup anatomy), no
-    // floating pill. Six tabs at 360dp = 60dp each; icon 20
-    // + 10.5px label fits. Blue = selected only.
+    // MOTHER PANEL (Sheroz's sketch, 2026-12-26): one
+    // constant-height bar. Closed: the mother tools.
+    // Open: the other mothers hide, the open mother stays
+    // pinned at the left behind a divider, and its child
+    // tools scroll beside it. Tap the pinned mother again
+    // and all mothers return. Height never changes, so
+    // the preview never shrinks.
+    final bool childrenOpen =
+        _photoMode && _photoFamilyOpen && _tab != 5;
     return Container(
       decoration: vydraBarDecoration(topEdge: true),
       padding: const EdgeInsets.fromLTRB(4, 5, 4, 7),
-      child: Row(
-        children: <Widget>[
-          for (int i = 0; i < _activeTabs.length; i++)
-            Expanded(child: _buildTabItem(i)),
-        ],
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 180),
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeIn,
+        layoutBuilder: (
+          Widget? currentChild,
+          List<Widget> previousChildren,
+        ) {
+          return Stack(
+            alignment: Alignment.centerLeft,
+            children: <Widget>[
+              for (final Widget child in previousChildren)
+                Positioned.fill(child: child),
+              if (currentChild != null) currentChild,
+            ],
+          );
+        },
+        transitionBuilder:
+            (Widget child, Animation<double> animation) {
+          return FadeTransition(opacity: animation, child: child);
+        },
+        child: childrenOpen
+            ? SizedBox(
+                key: ValueKey<String>('photo-children-$_tab'),
+                height: 80,
+                child: Row(
+                  children: <Widget>[
+                    SizedBox(
+                      width: 60,
+                      child: Center(child: _buildTabItem(_tab)),
+                    ),
+                    Container(
+                      width: 1,
+                      margin: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 10),
+                      color: VydraColors.border,
+                    ),
+                    Expanded(
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 3, vertical: 2),
+                        children: _photoStripTiles(),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            : SizedBox(
+                key: const ValueKey<String>('photo-mothers'),
+                height: 80,
+                child: Row(
+                  children: <Widget>[
+                    for (int i = 0; i < _activeTabs.length; i++)
+                      Expanded(
+                        child: Center(child: _buildTabItem(i)),
+                      ),
+                  ],
+                ),
+              ),
       ),
     );
   }
@@ -14838,6 +14953,26 @@ class _EditorScreenState extends State<EditorScreen> {
       _aiPanel != null;
 
   void _onTabSelected(int index) {
+    if (_photoMode && index == _tab) {
+      // Mother panel toggle (Sheroz's sketch): tap a
+      // mother -> its children replace the other mothers;
+      // tap the pinned mother again -> children (and any
+      // open child panel) hide, all mothers return.
+      // Export is direct: no child row to open.
+      if (index == 5) return;
+      HapticFeedback.selectionClick();
+      setState(() {
+        _expandedPanelId = null;
+        if (_photoFamilyOpen) {
+          _photoFamilyOpen = false;
+          if (_photoPanel == 'pen') _clearPenSession();
+          _photoPanel = null;
+        } else {
+          _photoFamilyOpen = true;
+        }
+      });
+      return;
+    }
     if (index == _tab) {
       // Tapping the current tab again closes its open panel
       // and brings the tab's tools strip back — while a
@@ -14893,6 +15028,9 @@ class _EditorScreenState extends State<EditorScreen> {
       _wiredToolId = null; // tool panel never follows wrong tab
       _expandedPanelId = null;
       if (_photoMode) {
+        // Tapping a mother opens its children in the bar
+        // (Export stays direct, mothers remain).
+        _photoFamilyOpen = index != 5;
         if (_photoPanel != null) {
           if (_photoPanel == 'pen') _clearPenSession();
           _photoPanel = switch (index) {
@@ -38116,7 +38254,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Family divider chip in the photo strip: big readable
   /// group name, tools scroll under their family.
   Widget _stripFamilyChip(String label) => Container(
-        margin: const EdgeInsets.fromLTRB(6, 26, 2, 26),
+        margin: const EdgeInsets.fromLTRB(6, 18, 2, 18),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           gradient: VydraColors.primaryGradient,

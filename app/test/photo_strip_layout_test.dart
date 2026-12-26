@@ -5,13 +5,17 @@ import 'package:flutter_test/flutter_test.dart';
 /// Sheroz 2026-12-22 screenshot: 18 Adjust tiles squeezed
 /// into one fixed Row truncated every label ("Add Rec Lay
 /// Aut..."). The photo strip must scroll at full tile
-/// width with family chips dividing the groups.
+/// width with family chips dividing the groups. Since
+/// the mother panel round (2026-12-26 sketch) those
+/// children scroll inside the bottom mother bar itself,
+/// beside the pinned mother.
 void main() {
   final String main =
       File('lib/main.dart').readAsStringSync();
 
-  test('photo strip scrolls, never squeezes tiles', () {
-    expect(main, contains('height: _photoMode ? 96 : 56'));
+  test('photo children scroll in mother bar, never squeeze', () {
+    expect(main, contains('children: _photoStripTiles()'));
+    expect(main, contains('scrollDirection: Axis.horizontal'));
     expect(main, isNot(contains('Expanded(child: tile)')));
   });
 
