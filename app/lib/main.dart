@@ -42159,93 +42159,156 @@ class _EditorScreenState extends State<EditorScreen> {
           SizedBox(
             width: 18,
             height: 18,
-            child: PopupMenuButton<String>(
-            // Sheroz 2026-12-27: the ⋮ menu must be BIG.
-            // NOTE: PopupMenuButton.constraints sizes the
-            // MENU, not the button — the old 18x18 cap
-            // shrank the menu to a tiny clipped box.
-            // Button stays 18 via the SizedBox above;
-            // menu is a proper large readable panel.
-            padding: EdgeInsets.zero,
-            color: VydraColors.surfaceRaised,
-            shape: const RoundedRectangleBorder(
-              borderRadius: BorderRadius.zero,
-              side: BorderSide(color: VydraColors.border),
-            ),
-            constraints: const BoxConstraints(
-                minWidth: 200, maxWidth: 220),
-            position: PopupMenuPosition.under,
-            offset: const Offset(-184, 4),
-            icon: const Icon(
-              Icons.more_vert,
-              size: 11,
-              color: VydraColors.textSecondary,
-            ),
-            onSelected: (String action) =>
-                _photoLayerAction(layer, action),
-            itemBuilder: (BuildContext context) =>
-                <PopupMenuEntry<String>>[
-              const PopupMenuItem<String>(
-                value: 'rename',
-                height: 40,
-                padding: EdgeInsets.symmetric(horizontal: 16),
-                child: Text('Rename',
-                    style: TextStyle(
-                        fontSize: 14,
-                        color: VydraColors.textPrimary)),
-              ),
-              if (layer.type == 'image')
-                const PopupMenuItem<String>(
-                  value: 'replace',
-                  height: 40,
-                  padding: EdgeInsets.symmetric(horizontal: 16),
-                  child: Text('Replace image…',
-                      style: TextStyle(
-                          fontSize: 14,
-                          color: VydraColors.textPrimary)),
+            child: Builder(
+              builder: (BuildContext btnContext) => IconButton(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(
+                    minWidth: 18,
+                    minHeight: 18,
+                    maxWidth: 18,
+                    maxHeight: 18),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(18, 18),
+                  maximumSize: const Size(18, 18),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: EdgeInsets.zero,
                 ),
-              const PopupMenuItem<String>(
-                value: 'duplicate',
-                height: 40,
-                padding: EdgeInsets.symmetric(horizontal: 16),
-                child: Text('Duplicate',
-                    style: TextStyle(
-                        fontSize: 14,
-                        color: VydraColors.textPrimary)),
+                icon: const Icon(
+                  Icons.more_vert,
+                  size: 11,
+                  color: VydraColors.textSecondary,
+                ),
+                tooltip: 'Layer options',
+                onPressed: () =>
+                    _showPhotoLayerGlassMenu(btnContext, layer),
               ),
-              const PopupMenuItem<String>(
-                value: 'flipH',
-                height: 40,
-                padding: EdgeInsets.symmetric(horizontal: 16),
-                child: Text('Flip horizontal',
-                    style: TextStyle(
-                        fontSize: 14,
-                        color: VydraColors.textPrimary)),
-              ),
-              const PopupMenuItem<String>(
-                value: 'flipV',
-                height: 40,
-                padding: EdgeInsets.symmetric(horizontal: 16),
-                child: Text('Flip vertical',
-                    style: TextStyle(
-                        fontSize: 14,
-                        color: VydraColors.textPrimary)),
-              ),
-              const PopupMenuItem<String>(
-                value: 'delete',
-                height: 40,
-                padding: EdgeInsets.symmetric(horizontal: 16),
-                child: Text('Delete layer',
-                    style: TextStyle(
-                        fontSize: 14,
-                        color: VydraColors.textPrimary)),
-              ),
-            ],
             ),
           ),
         ],
       ),
     );
+  }
+
+
+  /// Sheroz 2026-12-27: the layer ⋮ menu box is blurry
+  /// glass with curved edges — frosted backdrop blur,
+  /// translucent dark fill, 16dp rounded corners, subtle
+  /// border. Items stay big and readable (40dp rows).
+  Future<void> _showPhotoLayerGlassMenu(
+      BuildContext btnContext, PhotoLayer layer) async {
+    final RenderBox? box =
+        btnContext.findRenderObject() as RenderBox?;
+    final Size screen = MediaQuery.of(btnContext).size;
+    double top = 120;
+    double right = 8;
+    final double menuHeight =
+        (layer.type == 'image' ? 6 : 5) * 40.0 + 12;
+    if (box != null && box.hasSize) {
+      final Offset origin = box.localToGlobal(Offset.zero);
+      top = origin.dy + box.size.height + 4;
+      if (top + menuHeight > screen.height - 8) {
+        top = math.max(8.0, origin.dy - menuHeight - 4);
+      }
+      right = math.max(
+          8.0,
+          math.min(screen.width - origin.dx - box.size.width,
+              screen.width - 228.0));
+    }
+    final List<(String, String)> items = <(String, String)>[
+      ('rename', 'Rename'),
+      if (layer.type == 'image') ('replace', 'Replace image…'),
+      ('duplicate', 'Duplicate'),
+      ('flipH', 'Flip horizontal'),
+      ('flipV', 'Flip vertical'),
+      ('delete', 'Delete layer'),
+    ];
+    final String? action = await showGeneralDialog<String>(
+      context: btnContext,
+      barrierDismissible: true,
+      barrierLabel: 'Layer options',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 140),
+      pageBuilder: (BuildContext context,
+          Animation<double> animation,
+          Animation<double> secondaryAnimation) {
+        return Stack(
+          children: <Widget>[
+            Positioned(
+              top: top,
+              right: right,
+              width: 220,
+              child: Material(
+                color: Colors.transparent,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: BackdropFilter(
+                    filter: ui.ImageFilter.blur(
+                        sigmaX: 18, sigmaY: 18),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: VydraColors.surfaceRaised
+                            .withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: Colors.white
+                              .withValues(alpha: 0.18),
+                        ),
+                      ),
+                      padding:
+                          const EdgeInsets.symmetric(vertical: 6),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment:
+                            CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          for (final (String, String) item
+                              in items)
+                            InkWell(
+                              onTap: () =>
+                                  Navigator.of(context)
+                                      .pop(item.$1),
+                              child: SizedBox(
+                                height: 40,
+                                child: Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(
+                                          horizontal: 16),
+                                  child: Align(
+                                    alignment:
+                                        Alignment.centerLeft,
+                                    child: Text(
+                                      item.$2,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        color: VydraColors
+                                            .textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+      transitionBuilder: (BuildContext context,
+          Animation<double> animation,
+          Animation<double> secondaryAnimation,
+          Widget child) {
+        return FadeTransition(opacity: animation, child: child);
+      },
+    );
+    if (action != null) {
+      await _photoLayerAction(layer, action);
+    }
   }
 
   String _photoLayerTypeLabel(PhotoLayer layer) {
