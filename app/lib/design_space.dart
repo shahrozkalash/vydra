@@ -729,7 +729,7 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
             decoration: BoxDecoration(
               border: Border.all(
                   color: Color(l.color), width: 3),
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.zero,
               boxShadow: const <BoxShadow>[
                 BoxShadow(
                     color: Color(0x59000000),
@@ -746,7 +746,7 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
                   ? BoxShape.circle
                   : BoxShape.rectangle,
               borderRadius: l.shape == 'rrect'
-                  ? BorderRadius.circular(16)
+                  ? BorderRadius.zero
                   : null,
             ),
           );
@@ -832,7 +832,7 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
             height: h,
             child: DecoratedBox(
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.zero,
                 boxShadow: const <BoxShadow>[
                   BoxShadow(
                       color: Color(0x40000000),
@@ -843,14 +843,14 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
               child: DecoratedBox(
                 position: DecorationPosition.foreground,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.zero,
                   border:
                       Border.all(color: VydraColors.border),
                 ),
                 child: RepaintBoundary(
                   key: _stageKey,
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.zero,
                     child: Container(
                       width: w,
                       height: h,
@@ -909,7 +909,7 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
     return Expanded(
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.zero,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 1),
           child: Column(

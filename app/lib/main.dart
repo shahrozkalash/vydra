@@ -2674,8 +2674,8 @@ class _StudioCard extends StatelessWidget {
 
   Widget _arrowButton() {
     return Container(
-      width: 34,
-      height: 34,
+      width: 30,
+      height: 30,
       decoration: BoxDecoration(
         gradient: VydraColors.panelFlat,
         color: VydraColors.panelOverlay,
@@ -10515,7 +10515,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                       decoration: BoxDecoration(
                                         color: _nxPanel,
                                         borderRadius:
-                                            BorderRadius.circular(12),
+                                            BorderRadius.zero,
                                         border:
                                             Border.all(color: _nxLine),
                                       ),
@@ -10853,7 +10853,7 @@ class _EditorScreenState extends State<EditorScreen> {
             color: selected
                 ? _nxBlue.withValues(alpha: 0.16)
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.zero,
             border: Border.all(
               color: selected
                   ? _nxBlue.withValues(alpha: 0.55)
@@ -11343,7 +11343,7 @@ class _EditorScreenState extends State<EditorScreen> {
             gradient:
                 selected ? VydraColors.selectionGradient : null,
             color: selected ? null : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.zero,
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -11916,7 +11916,7 @@ class _EditorScreenState extends State<EditorScreen> {
       child: Container(
         decoration: BoxDecoration(
           color: _nxPanel2,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.zero,
           border: Border.all(color: _nxLine),
         ),
         child: Column(
@@ -11952,14 +11952,14 @@ class _EditorScreenState extends State<EditorScreen> {
       child: Container(
         decoration: BoxDecoration(
           color: _nxPanel2,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.zero,
           border: Border.all(
             color: selected ? _nxBlue : _nxLine,
             width: selected ? 2 : 1,
           ),
         ),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.zero,
           child: Stack(
             fit: StackFit.expand,
             children: <Widget>[
@@ -12279,7 +12279,7 @@ class _EditorScreenState extends State<EditorScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
             color: _nxPanel2,
-            borderRadius: BorderRadius.circular(9),
+            borderRadius: BorderRadius.zero,
             border: Border.all(color: _nxLine),
           ),
           child: Row(
@@ -12971,7 +12971,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 decoration: BoxDecoration(
                   color: _nxPanel2,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.zero,
                   border: Border.all(color: _nxLine),
                 ),
                 child: DropdownButton<String>(
@@ -13478,7 +13478,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return Container(
       decoration: BoxDecoration(
         color: _nxPanel2.withValues(alpha: 0.96),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: _nxLine),
         boxShadow: const <BoxShadow>[
           BoxShadow(
@@ -13785,7 +13785,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool enabled = t.onTap != null;
     return InkWell(
       onTap: t.onTap,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.zero,
       child: Container(
         height: 78,
         padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 7),
@@ -13793,7 +13793,7 @@ class _EditorScreenState extends State<EditorScreen> {
           color: t.selected
               ? VydraColors.selectionSoft
               : VydraColors.surfaceOverlay,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.zero,
           border: Border.all(
             color: t.selected
                 ? VydraColors.selection
@@ -13983,7 +13983,7 @@ class _EditorScreenState extends State<EditorScreen> {
               color: layer.id == _selectedLayerId
                   ? VydraColors.selectionSoft
                   : VydraColors.surfaceOverlay,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.zero,
               border: Border.all(
                 color: layer.id == _selectedLayerId
                     ? VydraColors.selection
@@ -14204,7 +14204,7 @@ class _EditorScreenState extends State<EditorScreen> {
               color: selected
                   ? VydraColors.selectionSoft
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.zero,
             ),
             // +94 rail fit: 6 labelled tabs in the ~248dp
             // middle row at 360dp landscape height. Item =
@@ -14958,7 +14958,7 @@ class _EditorScreenState extends State<EditorScreen> {
         child: Container(
           decoration: BoxDecoration(
             color: selected ? VydraColors.selectionSoft : Colors.transparent,
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.zero,
           ),
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
           child: Column(
@@ -17306,7 +17306,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
       decoration: BoxDecoration(
         gradient: VydraColors.panelFlat,
         color: VydraColors.panelOverlay,
@@ -17878,7 +17878,7 @@ class _EditorScreenState extends State<EditorScreen> {
               color: selected
                   ? VydraColors.selectionSoft
                   : VydraColors.surfaceOverlay,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.zero,
               border: Border.all(
                 color: selected
                     ? VydraColors.selection
@@ -18282,7 +18282,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           ClipRRect(
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.zero,
                             child: fileImage(
                               File(c.score.path!),
                               width: 104,
@@ -18377,7 +18377,7 @@ class _EditorScreenState extends State<EditorScreen> {
     // card, no duplicated/clipped title inside.
     if (bare) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+        padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: children,
@@ -18391,7 +18391,7 @@ class _EditorScreenState extends State<EditorScreen> {
         // +91: flat Nexora panel in both dressings; the
         // studio variant keeps its larger header below.
         color: _nxPanel,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: _nxLine),
       ),
       child: Column(
@@ -18404,7 +18404,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 height: 30,
                 decoration: BoxDecoration(
                   color: VydraColors.selectionSoft,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.zero,
                   border: Border.all(
                     color: VydraColors.selection.withValues(alpha: 0.55),
                   ),
@@ -18471,7 +18471,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return Container(
       decoration: BoxDecoration(
         color: VydraColors.surface,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: VydraColors.border),
       ),
       padding:
@@ -18540,7 +18540,7 @@ class _EditorScreenState extends State<EditorScreen> {
       child: Container(
         decoration: BoxDecoration(
           color: VydraColors.surface,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.zero,
           border: Border.all(
               color: selected
                   ? VydraColors.selection
@@ -18588,7 +18588,7 @@ class _EditorScreenState extends State<EditorScreen> {
       child: Container(
         decoration: BoxDecoration(
           color: VydraColors.surface,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.zero,
           border: Border.all(
               color: selected
                   ? VydraColors.selection
@@ -18643,7 +18643,7 @@ class _EditorScreenState extends State<EditorScreen> {
       decoration: BoxDecoration(
         gradient: VydraColors.panelFlat,
         color: VydraColors.panelOverlay,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: VydraColors.border),
       ),
       child: Row(
@@ -18853,12 +18853,12 @@ class _EditorScreenState extends State<EditorScreen> {
               filled: true,
               fillColor: VydraColors.surface,
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.zero,
                 borderSide:
                     const BorderSide(color: VydraColors.border),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.zero,
                 borderSide:
                     const BorderSide(color: VydraColors.border),
               ),
@@ -19011,12 +19011,12 @@ class _EditorScreenState extends State<EditorScreen> {
                   filled: true,
                   fillColor: VydraColors.surface,
                   border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.zero,
                     borderSide: const BorderSide(
                         color: VydraColors.border),
                   ),
                   enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.zero,
                     borderSide: const BorderSide(
                         color: VydraColors.border),
                   ),
@@ -19066,7 +19066,7 @@ class _EditorScreenState extends State<EditorScreen> {
           color: entry.fromUser
               ? VydraColors.selectionSoft
               : _nxPanel2,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.zero,
           border: Border.all(color: VydraColors.border),
         ),
         padding:
@@ -19107,14 +19107,14 @@ class _EditorScreenState extends State<EditorScreen> {
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
         color: _nxPanel2,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.zero,
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.zero,
           onTap:
               _planBusy ? null : () => _runQuickEdit(title, build),
           child: Container(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.zero,
               border: Border.all(color: _nxLine),
             ),
             padding:
@@ -19126,7 +19126,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   height: 34,
                   decoration: BoxDecoration(
                     color: VydraColors.selectionSoft,
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.zero,
                   ),
                   child: Icon(icon, size: 18, color: VydraColors.selection),
                 ),
@@ -19274,12 +19274,12 @@ class _EditorScreenState extends State<EditorScreen> {
             filled: true,
             fillColor: VydraColors.surface,
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.zero,
               borderSide:
                   const BorderSide(color: VydraColors.border),
             ),
             enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.zero,
               borderSide:
                   const BorderSide(color: VydraColors.border),
             ),
@@ -19312,7 +19312,7 @@ class _EditorScreenState extends State<EditorScreen> {
           Container(
             decoration: BoxDecoration(
               color: VydraColors.surface,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.zero,
               border: Border.all(color: VydraColors.border),
             ),
             padding:
@@ -19362,12 +19362,12 @@ class _EditorScreenState extends State<EditorScreen> {
               filled: true,
               fillColor: VydraColors.surface,
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.zero,
                 borderSide:
                     const BorderSide(color: VydraColors.border),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.zero,
                 borderSide:
                     const BorderSide(color: VydraColors.border),
               ),
@@ -19452,7 +19452,7 @@ class _EditorScreenState extends State<EditorScreen> {
                           horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: VydraColors.accentSoft,
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.zero,
                       ),
                       child: const Text(
                         'Pass',
@@ -21275,7 +21275,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     color: _voicePresetActive(s, name)
                         ? VydraColors.accentSoft
                         : VydraColors.surfaceOverlay,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.zero,
                     border: Border.all(
                       color: _voicePresetActive(s, name)
                           ? VydraColors.inkWhite
@@ -22124,7 +22124,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       color: clip.speed == rate
                           ? VydraColors.selectionSoft
                           : VydraColors.surfaceOverlay,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.zero,
                       border: Border.all(
                         color: clip.speed == rate
                             ? VydraColors.inkWhite
@@ -22179,7 +22179,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       color: clip.isReversed
                           ? VydraColors.selectionSoft
                           : VydraColors.surfaceOverlay,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.zero,
                       border: Border.all(
                         color: clip.isReversed
                             ? VydraColors.inkWhite
@@ -22279,7 +22279,7 @@ class _EditorScreenState extends State<EditorScreen> {
           color: selected
               ? VydraColors.selectionSoft
               : VydraColors.surfaceOverlay,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.zero,
           border: Border.all(
             color: selected ? VydraColors.inkWhite : VydraColors.border,
           ),
@@ -22743,7 +22743,7 @@ class _EditorScreenState extends State<EditorScreen> {
             color: filled
                 ? VydraColors.inkWhite
                 : VydraColors.surfaceOverlay,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.zero,
             border: Border.all(
               color: filled ? VydraColors.inkWhite : VydraColors.border,
             ),
@@ -22809,7 +22809,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   height: 118,
                   decoration: BoxDecoration(
                     color: VydraColors.surfaceOverlay,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.zero,
                   ),
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
@@ -23612,7 +23612,7 @@ class _EditorScreenState extends State<EditorScreen> {
             const SizedBox(height: 4),
             InkWell(
               onTap: _editSelectedTextContent,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.zero,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Row(
@@ -23790,7 +23790,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       color: selected.bold
                           ? VydraColors.selectionSoft
                           : VydraColors.surfaceOverlay,
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.zero,
                       border: Border.all(color: VydraColors.border),
                     ),
                     child: const Icon(
@@ -23866,7 +23866,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       color: selected.glowColorArgb == null
                           ? VydraColors.selectionSoft
                           : VydraColors.surfaceOverlay,
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.zero,
                       border: Border.all(color: VydraColors.border),
                     ),
                     child: const Text(
@@ -24489,7 +24489,7 @@ class _EditorScreenState extends State<EditorScreen> {
           color: selected
               ? VydraColors.selectionSoft
               : VydraColors.surfaceOverlay,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.zero,
           border: Border.all(
             color: selected ? VydraColors.inkWhite : VydraColors.border,
             width: selected ? 1.5 : 1,
@@ -24690,7 +24690,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   color: cue.id == _selectedTextId
                       ? VydraColors.selectionSoft
                       : VydraColors.surfaceOverlay,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.zero,
                   border: Border.all(
                     color: cue.id == _selectedTextId
                         ? VydraColors.inkWhite
@@ -24712,7 +24712,7 @@ class _EditorScreenState extends State<EditorScreen> {
                           });
                           _seekToEditMs(cue.startMs);
                         },
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.zero,
                         child: Padding(
                           padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
                           child: Column(
@@ -24845,7 +24845,7 @@ class _EditorScreenState extends State<EditorScreen> {
           decoration: BoxDecoration(
             gradient: VydraColors.panelFlat,
             color: VydraColors.panelOverlay,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.zero,
             border: Border.all(color: VydraColors.border),
           ),
           child: Column(
@@ -24900,7 +24900,7 @@ class _EditorScreenState extends State<EditorScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: selected ? c : c.withValues(alpha: 0.20),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.zero,
             border: Border.all(
               color: selected ? Colors.white : c.withValues(alpha: 0.55),
               width: selected ? 1.5 : 1,
@@ -24938,7 +24938,7 @@ class _EditorScreenState extends State<EditorScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: selected ? c : c.withValues(alpha: 0.20),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.zero,
             border: Border.all(
               color: selected ? Colors.white : c.withValues(alpha: 0.55),
               width: selected ? 1.5 : 1,
@@ -25009,7 +25009,7 @@ class _EditorScreenState extends State<EditorScreen> {
                               width: 52,
                               height: 52,
                               decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(10),
+                                borderRadius: BorderRadius.zero,
                                 border: Border.all(
                                   color: active
                                       ? VydraColors.inkWhite
@@ -25031,7 +25031,7 @@ class _EditorScreenState extends State<EditorScreen> {
                                     )
                                   : ClipRRect(
                                       borderRadius:
-                                          BorderRadius.circular(9),
+                                          BorderRadius.zero,
                                       child: fileImage(
                                         File(thumb),
                                         width: 52,
@@ -25136,7 +25136,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   vertical: 4,
                 ),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.zero,
                   border: Border.all(
                     color: i == _activeGradeLayer
                         ? VydraColors.inkWhite
@@ -25354,7 +25354,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 GestureDetector(
                   onTap: () { _setGrade(_grade.copyWith(temperature: wb.$2, tint: wb.$3)); _persistGrade(); },
                   child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(14),
+                    decoration: BoxDecoration(borderRadius: BorderRadius.zero,
                       border: Border.all(color: VydraColors.border)),
                     child: Text(wb.$1, style: const TextStyle(fontSize: 12, color: VydraColors.textSecondary))),
                 ),
@@ -25370,7 +25370,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     padding: const EdgeInsets.symmetric(
                         horizontal: 10, vertical: 6),
                     decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.zero,
                         border: Border.all(
                             color: _wbPickArmed
                                 ? VydraColors.accent
@@ -25567,7 +25567,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 GestureDetector(
                   onTap: _autoCaVideo,
                   child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(14),
+                    decoration: BoxDecoration(borderRadius: BorderRadius.zero,
                       border: Border.all(color: VydraColors.border)),
                     child: const Text('Auto CA', style: TextStyle(fontSize: 12, color: VydraColors.textSecondary))),
                 ),
@@ -25685,7 +25685,7 @@ class _EditorScreenState extends State<EditorScreen> {
           color: selected
               ? VydraColors.selectionSoft
               : VydraColors.surfaceOverlay,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.zero,
           border: Border.all(
             color: selected ? VydraColors.inkWhite : VydraColors.border,
           ),
@@ -29489,7 +29489,7 @@ class _EditorScreenState extends State<EditorScreen> {
               _fxNote('Rendering the key preview…')
             else if (_keyedStillPath != null)
               ClipRRect(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.zero,
                 child: fileImage(
                   File(_keyedStillPath!),
                   fit: BoxFit.contain,
@@ -31925,7 +31925,7 @@ class _EditorScreenState extends State<EditorScreen> {
       padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
       decoration: BoxDecoration(
         color: _nxPanel2.withValues(alpha: 0.97),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: _nxLine),
         boxShadow: const <BoxShadow>[
           BoxShadow(
@@ -32085,7 +32085,7 @@ class _EditorScreenState extends State<EditorScreen> {
             setState(() => _dockLastLabel = label);
             onTap();
           },
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.zero,
           child: SizedBox(
             height: 28,
             child: Center(
@@ -32124,7 +32124,7 @@ class _EditorScreenState extends State<EditorScreen> {
         HapticFeedback.selectionClick();
         onTap();
       },
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.zero,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 1),
         child: Row(
@@ -32161,7 +32161,7 @@ class _EditorScreenState extends State<EditorScreen> {
       decoration: BoxDecoration(
         gradient: VydraColors.panelFlat,
         color: VydraColors.panelOverlay,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: VydraColors.border),
       ),
       child: Column(
@@ -32192,14 +32192,14 @@ class _EditorScreenState extends State<EditorScreen> {
           HapticFeedback.selectionClick();
           onTap();
         },
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.zero,
         child: Tooltip(
           message: label,
           child: Container(
             height: 34,
             decoration: BoxDecoration(
               color: VydraColors.surface,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.zero,
               border: Border.all(color: VydraColors.border),
             ),
             child: Center(child: glyph),
@@ -33627,14 +33627,14 @@ class _EditorScreenState extends State<EditorScreen> {
       message: tooltip,
       child: InkWell(
         onTap: onPressed,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.zero,
         child: Container(
           width: 26,
           height: 26,
           decoration: BoxDecoration(
             gradient: VydraColors.panelFlat,
             color: VydraColors.panelOverlay,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.zero,
             border: Border.all(color: VydraColors.border),
           ),
           child: Icon(
@@ -38002,7 +38002,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       color: _maskErase == mode.erase
                           ? VydraColors.selectionSoft
                           : VydraColors.surfaceOverlay,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.zero,
                       border: Border.all(
                         color: _maskErase == mode.erase
                             ? VydraColors.inkWhite
@@ -38285,7 +38285,7 @@ class _EditorScreenState extends State<EditorScreen> {
           color: primary
               ? VydraColors.accent
               : VydraColors.surfaceOverlay,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.zero,
           border: Border.all(
             color: primary ? VydraColors.accent : VydraColors.border,
           ),
@@ -38677,7 +38677,7 @@ class _EditorScreenState extends State<EditorScreen> {
           color: selected
               ? VydraColors.selection
               : VydraColors.surfaceRaised,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.zero,
           border: Border.all(color: VydraColors.border),
         ),
         child: Text(
@@ -39089,7 +39089,7 @@ class _EditorScreenState extends State<EditorScreen> {
           height: 92,
           decoration: BoxDecoration(
             color: VydraColors.background,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.zero,
             border: Border.all(color: VydraColors.border),
           ),
           child: hist == null
@@ -39154,7 +39154,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         Container(
                           height: 52,
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(8),
+                            borderRadius: BorderRadius.zero,
                             border: Border.all(
                               color: doc.profile == profile.name
                                   ? VydraColors.selection
@@ -40018,7 +40018,7 @@ class _EditorScreenState extends State<EditorScreen> {
             color: selected
                 ? VydraColors.selectionSoft
                 : VydraColors.surfaceOverlay,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.zero,
             border: Border.all(
               color: selected
                   ? VydraColors.inkWhite
@@ -41996,7 +41996,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool selected = layer.id == _selectedLayerId;
     return Container(
       key: ValueKey<String>(layer.id),
-      margin: const EdgeInsets.only(bottom: 6),
+      margin: const EdgeInsets.only(bottom: 3),
       decoration: BoxDecoration(
         // Studio panel (Phase 2): unselected rows ride the
         // panel flat; the selected row takes the blue wash
@@ -42004,7 +42004,7 @@ class _EditorScreenState extends State<EditorScreen> {
         // language, one size down.
         gradient: selected ? null : VydraColors.panelFlat,
         color: selected ? VydraColors.accentSoft : null,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.zero,
         border: Border.all(
           color: selected ? VydraColors.accent : VydraColors.border,
         ),
@@ -42014,10 +42014,10 @@ class _EditorScreenState extends State<EditorScreen> {
           ReorderableDragStartListener(
             index: topIndex,
             child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+              padding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
               child: Icon(
                 Icons.drag_handle,
-                size: 18,
+                size: 15,
                 color: VydraColors.textTertiary,
               ),
             ),
@@ -42044,7 +42044,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 12,
                       fontWeight:
                           selected ? FontWeight.w600 : FontWeight.w500,
                       color: VydraColors.textPrimary,
@@ -42056,7 +42056,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     '${layer.blendMode != 'normal' ? ' · ${photoBlendLabel(layer.blendMode)}' : ''}'
                     '${layer.hasMask ? ' · mask' : ''}',
                     style: const TextStyle(
-                      fontSize: 11,
+                      fontSize: 10,
                       color: VydraColors.textTertiary,
                     ),
                   ),
@@ -42065,11 +42065,14 @@ class _EditorScreenState extends State<EditorScreen> {
             ),
           ),
           IconButton(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
             icon: Icon(
               layer.visible
                   ? Icons.visibility_outlined
                   : Icons.visibility_off_outlined,
-              size: 19,
+              size: 16,
             ),
             color: VydraColors.textSecondary,
             tooltip: layer.visible ? 'Hide layer' : 'Show layer',
@@ -42081,9 +42084,12 @@ class _EditorScreenState extends State<EditorScreen> {
             },
           ),
           IconButton(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
             icon: Icon(
               layer.locked ? Icons.lock_outline : Icons.lock_open_outlined,
-              size: 18,
+              size: 15,
             ),
             color: layer.locked
                 ? VydraColors.inkWhite
@@ -42099,7 +42105,7 @@ class _EditorScreenState extends State<EditorScreen> {
           PopupMenuButton<String>(
             icon: const Icon(
               Icons.more_vert,
-              size: 19,
+              size: 16,
               color: VydraColors.textSecondary,
             ),
             onSelected: (String action) =>
@@ -42178,7 +42184,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _layerThumb(PhotoLayer layer) {
-    const double size = 40;
+    const double size = 28;
     Widget inner;
     switch (layer.type) {
       case 'image':
@@ -42212,7 +42218,7 @@ class _EditorScreenState extends State<EditorScreen> {
             decoration: BoxDecoration(
               color: Color(layer.colorArgb ?? 0xFFFFFFFF),
               borderRadius: layer.shapeKind == 'ellipse'
-                  ? BorderRadius.circular(10)
+                  ? BorderRadius.zero
                   : BorderRadius.circular(2),
             ),
           ),
@@ -42228,7 +42234,7 @@ class _EditorScreenState extends State<EditorScreen> {
     }
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: VydraColors.border),
       ),
       child: ClipRRect(
@@ -42475,7 +42481,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       color: layer.blendMode == mode
                           ? VydraColors.selectionSoft
                           : VydraColors.surfaceOverlay,
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.zero,
                       border: Border.all(
                         color: layer.blendMode == mode
                             ? VydraColors.inkWhite
@@ -43603,7 +43609,7 @@ class _EditorScreenState extends State<EditorScreen> {
             color: selected
                 ? VydraColors.selectionSoft
                 : VydraColors.surfaceOverlay,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.zero,
             border: Border.all(
               color: selected ? VydraColors.inkWhite : VydraColors.border,
             ),
@@ -44062,7 +44068,7 @@ class _EditorScreenState extends State<EditorScreen> {
             color: selected
                 ? VydraColors.selectionSoft
                 : VydraColors.surfaceOverlay,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.zero,
             border: Border.all(
               color: selected
                   ? VydraColors.inkWhite
@@ -44649,7 +44655,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       color: _photoExportSize == sizeChoice.id
                           ? VydraColors.selectionSoft
                           : VydraColors.surfaceOverlay,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.zero,
                       border: Border.all(
                         color: _photoExportSize == sizeChoice.id
                             ? VydraColors.inkWhite
@@ -44701,7 +44707,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       color: _photoExportFormat == format
                           ? VydraColors.selectionSoft
                           : VydraColors.surfaceOverlay,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.zero,
                       border: Border.all(
                         color: _photoExportFormat == format
                             ? VydraColors.inkWhite
@@ -44803,7 +44809,7 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
           const SizedBox(height: 8),
           ClipRRect(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.zero,
             child: fileImage(
               File(_photoExportedPath!),
               height: 140,
@@ -45388,7 +45394,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   ),
                   decoration: BoxDecoration(
                     color: VydraColors.surfaceOverlay,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.zero,
                     border: Border.all(color: VydraColors.border),
                   ),
                   child: Text(
@@ -45436,7 +45442,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     color: doc.backgroundArgb == bg.argb
                         ? VydraColors.selectionSoft
                         : VydraColors.surfaceOverlay,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.zero,
                     border: Border.all(
                       color: doc.backgroundArgb == bg.argb
                           ? VydraColors.inkWhite
@@ -45474,7 +45480,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 ),
                 decoration: BoxDecoration(
                   color: VydraColors.surfaceOverlay,
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.zero,
                   border: Border.all(color: VydraColors.border),
                 ),
                 child: const Text(
@@ -46528,7 +46534,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final BorderRadius stageRadius = fullBleed
         ? BorderRadius.zero
         : (nexora
-            ? BorderRadius.circular(18)
+            ? BorderRadius.zero
             : VydraRadii.sheetRadius);
     final BoxDecoration effectiveDecoration = nexora
         ? const BoxDecoration(color: Color(0xFF101010))
@@ -47420,7 +47426,7 @@ class _EditorScreenState extends State<EditorScreen> {
               BoxConstraints.tight(Size(picW, picH));
           return ClipRRect(
             borderRadius: portraitPreview
-                ? BorderRadius.circular(18)
+                ? BorderRadius.zero
                 : BorderRadius.zero,
             // hardEdge here: the outer stage ClipRRect in
             // _buildPreview already anti-aliases the same
@@ -47733,10 +47739,10 @@ class _EditorScreenState extends State<EditorScreen> {
                         final Widget insetBody = Container(
                           decoration: BoxDecoration(
                             border: Border.all(color: VydraColors.border),
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.zero,
                           ),
                           child: ClipRRect(
-                            borderRadius: BorderRadius.circular(9),
+                            borderRadius: BorderRadius.zero,
                             child: AspectRatio(
                               aspectRatio: _safeAspectRatio(overlay),
                               child: VideoPlayer(overlay),
@@ -48439,7 +48445,7 @@ class _TrimCard extends StatelessWidget {
                 height: 30,
                 decoration: BoxDecoration(
                   color: VydraColors.accentSoft,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.zero,
                   border: Border.all(color: VydraColors.border),
                 ),
                 child: const Icon(
@@ -48540,13 +48546,13 @@ class _DeleteIconButton extends StatelessWidget {
       message: 'Delete clip',
       child: InkWell(
         onTap: onPressed,
-        borderRadius: BorderRadius.circular(9),
+        borderRadius: BorderRadius.zero,
         child: Container(
           width: 32,
           height: 32,
           decoration: BoxDecoration(
             color: const Color(0x29FF6B6B),
-            borderRadius: BorderRadius.circular(9),
+            borderRadius: BorderRadius.zero,
             border: Border.all(color: const Color(0x4DFF6B6B)),
           ),
           child: const Icon(
@@ -48583,14 +48589,14 @@ class _HistoryButton extends StatelessWidget {
       message: tooltip,
       child: InkWell(
         onTap: onPressed,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.zero,
         child: Container(
           width: 34,
           height: 34,
           decoration: BoxDecoration(
             gradient: VydraColors.panelFlat,
             color: VydraColors.panelOverlay,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.zero,
             border: Border.all(color: VydraColors.border),
           ),
           child: Icon(
@@ -50073,7 +50079,7 @@ class _ExportCard extends StatelessWidget {
                 height: 38,
                 decoration: BoxDecoration(
                   color: VydraColors.accentSoft,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.zero,
                   border: Border.all(color: VydraColors.border),
                 ),
                 child: const Icon(
@@ -50170,7 +50176,7 @@ class _ExportCard extends StatelessWidget {
                         color: presetId == chip.id
                             ? VydraColors.selectionSoft
                             : VydraColors.surfaceOverlay,
-                        borderRadius: BorderRadius.circular(16),
+                        borderRadius: BorderRadius.zero,
                         border: Border.all(
                           color: presetId == chip.id
                               ? VydraColors.inkWhite
@@ -50543,7 +50549,7 @@ class _DockTileState extends State<_DockTile> {
                 : premium
                     ? VydraColors.accentSoft
                     : VydraColors.surfaceOverlay,
-        borderRadius: BorderRadius.circular(9),
+        borderRadius: BorderRadius.zero,
         border: Border.all(
           color: selected
               ? Colors.transparent
@@ -50578,7 +50584,7 @@ class _DockTileState extends State<_DockTile> {
               _flash();
               widget.onTap!();
             },
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.zero,
       // Press sink + spring back (motion.dart 01).
       child: VydraPressable(
         enabled: widget.onTap != null,

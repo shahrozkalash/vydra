@@ -174,7 +174,9 @@ BoxDecoration vydraCardDecoration({
   );
 }
 
-BoxDecoration vydraPanelDecoration({double radius = 12}) {
+BoxDecoration vydraPanelDecoration({double radius = 0}) {
+  // Semi-panels are square (Sheroz 2026-12-27): no curved edges.
+  radius = 0;
   return BoxDecoration(
     gradient: VydraColors.panelGradient,
     borderRadius: BorderRadius.circular(radius),

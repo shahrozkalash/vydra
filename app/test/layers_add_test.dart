@@ -41,6 +41,18 @@ void main() {
     expect(main, contains('_photoLayerSeq++'));
   });
 
+  test('semi-panels: thinner, small icons, square corners', () {
+    final String theme = File('lib/theme.dart').readAsStringSync();
+    expect(theme, contains('Semi-panels are square'));
+    expect('BorderRadius.zero'.allMatches(main).length,
+        greaterThan(80));
+    final int row = main.indexOf('Widget _buildLayerRow');
+    final String slice = main.substring(row, row + 2600);
+    expect(slice, contains('bottom: 3'));
+    expect(slice, contains('VisualDensity.compact'));
+    expect(main, contains('const double size = 28'));
+  });
+
   test('web picker cancel race hardened', () {
     expect(web, contains('milliseconds: 2000'));
   });

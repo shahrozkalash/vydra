@@ -1211,7 +1211,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
               padding: const EdgeInsets.fromLTRB(8, 10, 8, 10),
               decoration: BoxDecoration(
                 color: VydraColors.surfaceRaised,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.zero,
                 border: Border.all(
                   color: track.id == _selectedTrackId
                       ? VydraColors.selection
@@ -1364,7 +1364,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           padding: const EdgeInsets.symmetric(vertical: 10),
           decoration: BoxDecoration(
             color: VydraColors.surfaceRaised,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.zero,
             border: Border.all(color: VydraColors.border),
           ),
           child: Column(
@@ -1441,7 +1441,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             color: active
                 ? VydraColors.selectionSoft
                 : VydraColors.surfaceOverlay,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.zero,
             border: Border.all(
               color: active ? VydraColors.selection : VydraColors.border,
             ),
@@ -1739,7 +1739,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
       decoration: BoxDecoration(
         color: VydraColors.surface,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.zero,
         border: Border.all(
           color: selectedTrack
               ? VydraColors.selection
@@ -2297,7 +2297,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
       decoration: BoxDecoration(
         color: VydraColors.surfaceRaised,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.zero,
         border: Border.all(color: VydraColors.border),
       ),
       child: Column(
@@ -2592,7 +2592,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             color: active
                 ? VydraColors.selectionSoft
                 : VydraColors.surfaceOverlay,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.zero,
             border: Border.all(
               color: active ? VydraColors.selection : VydraColors.border,
             ),
@@ -2621,7 +2621,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
             color: value
                 ? VydraColors.selectionSoft
                 : VydraColors.surfaceOverlay,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.zero,
             border: Border.all(
               color: value ? VydraColors.selection : VydraColors.border,
             ),
@@ -2846,7 +2846,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
           height: 74,
           decoration: BoxDecoration(
             color: VydraColors.surfaceRaised,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.zero,
             border: Border.all(color: VydraColors.border),
           ),
           child: CustomPaint(
@@ -3114,7 +3114,7 @@ class _AudioStudioScreenState extends State<AudioStudioScreen> {
                     color: _variationSteps.contains(step)
                         ? VydraColors.selectionSoft
                         : VydraColors.surfaceOverlay,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.zero,
                     border: Border.all(
                       color: _variationSteps.contains(step)
                           ? VydraColors.inkWhite
@@ -3263,7 +3263,7 @@ class _StudioButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
           color: VydraColors.surfaceRaised,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.zero,
           border: Border.all(color: VydraColors.border),
         ),
         child: Row(
