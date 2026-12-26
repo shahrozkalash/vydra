@@ -1015,10 +1015,11 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
     };
     return Container(
       height: 320,
+      // Square corners (Sheroz semi-panel rule,
+      // 2026-12-27): no curved edges on panels.
       decoration: const BoxDecoration(
           gradient: VydraColors.cardGradientReverse,
-          borderRadius:
-              BorderRadius.vertical(top: Radius.circular(20))),
+          borderRadius: BorderRadius.zero),
       child: SafeArea(
         top: false,
         child: Column(

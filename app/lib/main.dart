@@ -14545,13 +14545,15 @@ class _EditorScreenState extends State<EditorScreen> {
               // replaces it, Export-pattern), on every tab
               // but Export. On Edit it is paid for out of
               // the same measured budget as the quick dock.
-              // Photo: no separate tools strip — the child
-              // tools live in the mother panel bar itself
-              // (see _buildNavBar), one bar in both states.
-              final bool tabDockWanted = active == null &&
-                  _tab != 5 &&
-                  !nxPortrait &&
-                  !_photoMode;
+              // NO separate tools strip on ANY surface
+              // (Sheroz, 2026-12-27): the child tools live
+              // in the mother panel bar itself (see
+              // _buildNavBar) — photo workspace and the
+              // classic Album/import tabs alike. The old
+              // strip stacked a second, unnamed icon row
+              // above the mothers; it is gone, and the
+              // preview takes its height.
+              final bool tabDockWanted = false;
               final double tabDockH = tabDockWanted ? 62 : 0;
               double dockHeight = 0;
               bool dockCards = false;
@@ -14851,8 +14853,13 @@ class _EditorScreenState extends State<EditorScreen> {
     // tools scroll beside it. Tap the pinned mother again
     // and all mothers return. Height never changes, so
     // the preview never shrinks.
-    final bool childrenOpen =
-        _photoMode && _photoFamilyOpen && _tab != 5;
+    // EVERY surface that reaches this bar is a mother
+    // panel (Sheroz, 2026-12-27: the Album/import state of
+    // a photo project with no layer document yet still
+    // showed the old double panel — an unnamed icon strip
+    // stacked above the mothers). Photo workspace AND
+    // classic tabs alike: children live in this bar.
+    final bool childrenOpen = _photoFamilyOpen && _tab != 5;
     // ONE BOX (Sheroz's second sketch, 2026-12-26): an open
     // tool panel above + this bar = one surface, no border
     // line between them; this bar is its bottom row.
@@ -14904,7 +14911,11 @@ class _EditorScreenState extends State<EditorScreen> {
                         scrollDirection: Axis.horizontal,
                         padding: const EdgeInsets.symmetric(
                             horizontal: 3, vertical: 2),
-                        children: _photoStripTiles(),
+                        // _stripTiles dispatches: photo
+                        // workspace tiles in photo mode,
+                        // classic tab tiles otherwise —
+                        // either way named, in this bar.
+                        children: _stripTiles(),
                       ),
                     ),
                   ],
@@ -15004,13 +15015,14 @@ class _EditorScreenState extends State<EditorScreen> {
       _aiPanel != null;
 
   void _onTabSelected(int index) {
-    if (_photoMode && index == _tab) {
-      // Mother panel toggle (Sheroz's sketch): tap a
-      // mother -> its children replace the other mothers;
-      // tap the pinned mother again -> children (and any
-      // open child panel) hide, all mothers return.
+    if (index == _tab && index != 5) {
+      // Mother panel toggle (Sheroz's sketch), EVERY
+      // surface on this bar — photo workspace and classic
+      // Album/import tabs alike: tap a mother -> its
+      // children replace the other mothers; tap the
+      // pinned mother again -> children (and any open
+      // child panel) hide, all mothers return.
       // Export is direct: no child row to open.
-      if (index == 5) return;
       HapticFeedback.selectionClick();
       setState(() {
         _expandedPanelId = null;
@@ -15018,6 +15030,18 @@ class _EditorScreenState extends State<EditorScreen> {
           _photoFamilyOpen = false;
           if (_photoPanel == 'pen') _clearPenSession();
           _photoPanel = null;
+          _trimOpen = false;
+          _speedOpen = false;
+          _transitionOpen = false;
+          _textOpen = false;
+          _captionsOpen = false;
+          _gradeOpen = false;
+          _colorPanel = null;
+          _maskDrawMode = false;
+          _fxPanel = null;
+          _audioPanel = null;
+          _aiPanel = null;
+          _wiredToolId = null;
         } else {
           _photoFamilyOpen = true;
         }
@@ -15078,10 +15102,11 @@ class _EditorScreenState extends State<EditorScreen> {
       _tab = index;
       _wiredToolId = null; // tool panel never follows wrong tab
       _expandedPanelId = null;
+      // Tapping a mother opens its children in the bar
+      // (Export stays direct, mothers remain) — photo
+      // workspace and classic tabs alike.
+      _photoFamilyOpen = index != 5;
       if (_photoMode) {
-        // Tapping a mother opens its children in the bar
-        // (Export stays direct, mothers remain).
-        _photoFamilyOpen = index != 5;
         if (_photoPanel != null) {
           if (_photoPanel == 'pen') _clearPenSession();
           _photoPanel = switch (index) {
@@ -50489,7 +50514,7 @@ class _DockTile extends StatefulWidget {
     this.premium = false,
     this.onTap,
     this.accentColor,
-    this.alwaysLabel = false,
+    this.alwaysLabel = true,
   });
 
   final IconData icon;
@@ -50503,8 +50528,9 @@ class _DockTile extends StatefulWidget {
   /// in kToolAccentColors. Null keeps the flat treatment.
   final Color? accentColor;
 
-  /// +92: photo strip tiles always show their name (mockup
-  /// icon strip); video strip keeps icons-only-at-rest.
+  /// Child tools ALWAYS show their name (Sheroz,
+  /// 2026-12-27: no unnamed icon strip ever). The old
+  /// icons-only-at-rest strip is gone on every surface.
   final bool alwaysLabel;
 
   @override

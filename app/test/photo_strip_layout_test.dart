@@ -17,7 +17,7 @@ void main() {
       File('lib/main.dart').readAsStringSync();
 
   test('photo children scroll in mother bar, never squeeze', () {
-    expect(main, contains('children: _photoStripTiles()'));
+    expect(main, contains('children: _stripTiles()'));
     expect(main, contains('scrollDirection: Axis.horizontal'));
     expect(main, isNot(contains('Expanded(child: tile)')));
   });

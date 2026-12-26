@@ -33,10 +33,12 @@ void main() {
   test('photo: mothers <-> pinned mother + children', () {
     expect(main, contains("ValueKey<String>('photo-mothers')"));
     expect(main, contains("'photo-children-\$_tab'"));
-    expect(main, contains('children: _photoStripTiles()'));
+    expect(main, contains('children: _stripTiles()'));
     expect(main, contains('bool _photoFamilyOpen = false'));
-    // Separate strip no longer renders for photo.
-    expect(main, contains('!_photoMode;'));
+    // Separate strip renders on NO surface (2026-12-27
+    // Album regression: photo project with no layer
+    // document showed unnamed strip above mothers).
+    expect(main, contains('final bool tabDockWanted = false;'));
   });
 
   test('photo: tap mother opens, tap pinned mother closes', () {
@@ -74,5 +76,25 @@ void main() {
     // One-box shell: bar gradient, square corners, no handle.
     expect(main, contains('gradient: VydraColors.barGradient'));
     expect(main, contains('if (!widget.oneBox)'));
+  });
+
+  // 2026-12-27 Album regression: a photo project with no
+  // layer document yet (Import photo state) fell back to
+  // classic tabs + unnamed icon strip above the mothers.
+  // Classic tabs are mothers too, on every surface.
+  test('album/import classic tabs are mothers too', () {
+    expect(
+        main,
+        contains(
+            'final bool childrenOpen = _photoFamilyOpen && _tab != 5;'));
+    expect(
+        main,
+        isNot(contains(
+            '_photoMode && _photoFamilyOpen && _tab != 5')));
+    expect(main, contains('if (index == _tab && index != 5)'));
+    // Child tools always named, never unnamed icons.
+    expect(main, contains('this.alwaysLabel = true'));
+    // Design panel square corners.
+    expect(design, isNot(contains('Radius.circular(20)')));
   });
 }
