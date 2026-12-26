@@ -146,7 +146,14 @@ void main() {
     expect(slice, contains("Text('Cancel'"));
     expect(slice, contains("Text('Add'"));
     expect(slice, contains('barrierColor: Colors.transparent'));
-    expect(slice, contains('Alignment(0, -0.25)'));
+    // No grey overlay: no backdrop blur washing the
+    // image, field pinned over image upper area,
+    // Cancel/Add pinned bottom clear of the field.
+    expect(slice, isNot(contains('BackdropFilter')));
+    expect(slice, contains('top: size.height * 0.22'));
+    expect(slice,
+        contains('bottom: keyboard > 0 ? keyboard + 8 : 8'));
+    expect(slice, isNot(contains('100 + keyboard')));
     expect(slice, contains('autofocus: true'));
     expect(slice, isNot(contains('AlertDialog')));
     expect(slice, isNot(contains('Add text layer')));

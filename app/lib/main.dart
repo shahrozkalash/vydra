@@ -39412,6 +39412,18 @@ class _EditorScreenState extends State<EditorScreen> {
   /// Cancel + Add buttons sit down in a slim bar directly
   /// above the mother panel (above the keyboard).
   Future<String?> _photoAddTextStrip() {
+    // Sheroz 2026-12-27: NO grey overlay — the image
+    // stays fully visible. No backdrop blur here (on
+    // web it washed the whole preview grey) and the
+    // barrier is transparent. "Type the text" sits
+    // over the image; Cancel/Add sit down near the
+    // tool panel / above the keyboard, never
+    // overlapping the field: field is pinned to the
+    // upper area, bar pinned to the bottom. On web
+    // the viewport itself shrinks for the keyboard
+    // (viewInsets 0), on native viewInsets carries
+    // the keyboard height — bottom padding uses
+    // whichever applies, with no extra offset.
     final TextEditingController controller = TextEditingController();
     return showGeneralDialog<String>(
       context: context,
@@ -39422,124 +39434,113 @@ class _EditorScreenState extends State<EditorScreen> {
       pageBuilder: (BuildContext context,
           Animation<double> animation,
           Animation<double> secondaryAnimation) {
+        final Size size = MediaQuery.of(context).size;
         final double keyboard =
             MediaQuery.of(context).viewInsets.bottom;
         return Material(
           color: Colors.transparent,
           child: Stack(
             children: <Widget>[
-              // Text field over the image / canvas centre.
-              Align(
-                alignment: const Alignment(0, -0.25),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 36),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: BackdropFilter(
-                      filter:
-                          ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                      child: TextField(
-                        controller: controller,
-                        autofocus: true,
-                        maxLines: 1,
-                        textAlign: TextAlign.center,
-                        textInputAction: TextInputAction.done,
-                        onSubmitted: (String value) =>
-                            Navigator.of(context).pop(value),
-                        style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF10233F)),
-                        decoration: InputDecoration(
-                          hintText: 'Type the text',
-                          hintStyle: const TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF4A6076)),
-                          isDense: true,
-                          filled: true,
-                          fillColor: const Color(0xFFDCEAF7)
-                              .withValues(alpha: 0.55),
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: BorderSide(
-                                color: Colors.white
-                                    .withValues(alpha: 0.55)),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: BorderSide(
-                                color: Colors.white
-                                    .withValues(alpha: 0.55)),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: const BorderSide(
-                                color: VydraColors.accent),
-                          ),
-                        ),
-                      ),
+              Positioned(
+                left: 36,
+                right: 36,
+                top: size.height * 0.22,
+                child: TextField(
+                  controller: controller,
+                  autofocus: true,
+                  maxLines: 1,
+                  textAlign: TextAlign.center,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (String value) =>
+                      Navigator.of(context).pop(value),
+                  style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w600,
+                      color: VydraColors.textPrimary,
+                      shadows: <Shadow>[
+                        Shadow(color: Colors.black54, blurRadius: 6),
+                      ]),
+                  decoration: InputDecoration(
+                    hintText: 'Type the text',
+                    hintStyle: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white70,
+                        shadows: <Shadow>[
+                          Shadow(
+                              color: Colors.black54, blurRadius: 6),
+                        ]),
+                    isDense: true,
+                    filled: true,
+                    fillColor: VydraColors.surfaceRaised
+                        .withValues(alpha: 0.35),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(
+                          color:
+                              Colors.white.withValues(alpha: 0.35)),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(
+                          color:
+                              Colors.white.withValues(alpha: 0.35)),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: const BorderSide(
+                          color: VydraColors.accent),
                     ),
                   ),
                 ),
               ),
-              // Cancel + Add down near the tool panel.
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                      8, 0, 8, 100 + keyboard),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(7),
-                    child: BackdropFilter(
-                      filter:
-                          ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFDCEAF7)
-                              .withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(7),
-                          border: Border.all(
-                              color: Colors.white
-                                  .withValues(alpha: 0.55)),
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 4),
-                        child: Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: TextButton(
-                                onPressed: () =>
-                                    Navigator.of(context).pop(),
-                                child: const Text('Cancel',
-                                    style: TextStyle(
-                                        fontSize: 14,
-                                        color: Color(0xFF10233F))),
-                              ),
-                            ),
-                            Expanded(
-                              child: TextButton(
-                                onPressed: () =>
-                                    Navigator.of(context)
-                                        .pop(controller.text),
-                                style: TextButton.styleFrom(
-                                  backgroundColor: VydraColors.accent,
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius:
-                                          BorderRadius.circular(7)),
-                                ),
-                                child: const Text('Add',
-                                    style: TextStyle(
-                                        fontSize: 14,
-                                        color: VydraColors.onAccent)),
-                              ),
-                            ),
-                          ],
+              Positioned(
+                left: 8,
+                right: 8,
+                bottom: keyboard > 0 ? keyboard + 8 : 8,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: VydraColors.surfaceRaised
+                        .withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                        color:
+                            Colors.white.withValues(alpha: 0.18)),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 6, vertical: 4),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: TextButton(
+                          onPressed: () =>
+                              Navigator.of(context).pop(),
+                          child: const Text('Cancel',
+                              style: TextStyle(
+                                  fontSize: 14,
+                                  color:
+                                      VydraColors.textPrimary)),
                         ),
                       ),
-                    ),
+                      Expanded(
+                        child: TextButton(
+                          onPressed: () => Navigator.of(context)
+                              .pop(controller.text),
+                          style: TextButton.styleFrom(
+                            backgroundColor: VydraColors.accent,
+                            shape: RoundedRectangleBorder(
+                                borderRadius:
+                                    BorderRadius.circular(7)),
+                          ),
+                          child: const Text('Add',
+                              style: TextStyle(
+                                  fontSize: 14,
+                                  color: VydraColors.onAccent)),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
