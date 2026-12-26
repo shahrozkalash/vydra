@@ -107,9 +107,12 @@ void main() {
         contains('top = origin.dy + box.size.height + 4'));
     expect(slice, isNot(contains('origin.dy - menuHeight')));
     expect(slice, contains('SingleChildScrollView'));
-    // Layer rows themselves: blurry glass, curved edges.
-    expect(slice, contains('BorderRadius.circular(12)'));
-    expect(slice, contains('withValues(alpha: 0.40)'));
+    // Layer rows themselves: DARK BLUE blurry glass,
+    // small 6dp radius (12 was pill-like, Sheroz).
+    expect(slice, contains('BorderRadius.circular(6)'));
+    expect(slice, contains('Color(0xFF0A1E3C)'));
+    expect(slice, contains('Color(0xFF123A6B)'));
+    expect(slice, contains('withValues(alpha: 0.65)'));
     expect(slice, contains('fontSize: 14'));
     for (final String label in <String>[
       'Rename', 'Replace image', 'Duplicate',
