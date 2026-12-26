@@ -50,7 +50,7 @@ void main() {
     final String slice = main.substring(row, row + 2600);
     expect(slice, contains('bottom: 1'));
     expect(slice, contains('VisualDensity.compact'));
-    expect(main, contains('const double size = 18'));
+    expect(main, contains('const double size = 16'));
   });
 
   test('layers header removed, rows thinner (Sheroz 2026-12-27)', () {
@@ -62,15 +62,19 @@ void main() {
     expect(main, contains('compactBare: true'));
     final int row = main.indexOf('Widget _buildLayerRow');
     final String slice = main.substring(row, row + 3200);
-    expect(slice, contains('minWidth: 22, minHeight: 22'));
+    expect(slice, contains('minWidth: 18, minHeight: 18'));
     expect(slice, isNot(contains('minWidth: 32, minHeight: 32')));
   });
 
-  test('layers panel narrower by width (Sheroz 2026-12-27)', () {
-    // 72% of screen width, left-aligned; others full width.
-    expect(main, contains("active.id == 'photo-layers' ? 0.72 : 1.0"));
-    expect(main, contains('Alignment.centerLeft'));
-    expect(main, contains('FractionallySizedBox'));
+  test('layers full width, rows shorter in length', () {
+    // Sheroz correction: NOT narrower by width.
+    // Full width panel; single-line compact rows.
+    expect(main, isNot(contains("photo-layers' ? 0.72")));
+    final int row = main.indexOf('Widget _buildLayerRow');
+    final String slice = main.substring(row, row + 3200);
+    expect(slice, contains('Text.rich'));
+    expect(slice, contains('maxLines: 1'));
+    expect(slice, isNot(contains('crossAxisAlignment')));
   });
 
   test('develop row small text, thinner (Sheroz 2026-12-27)', () {

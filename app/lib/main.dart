@@ -14643,20 +14643,11 @@ class _EditorScreenState extends State<EditorScreen> {
                     // rounded card) — panel + bar read as a
                     // single box, mother row at its bottom.
                     Expanded(
-                      // Layers only (Sheroz 2026-12-27):
-                      // panel narrower by width — 72% of
-                      // screen, left-aligned, so preview/
-                      // background shows beside it. Every
-                      // other panel stays full width.
-                      child: Align(
-                        alignment: active.id == 'photo-layers'
-                            ? Alignment.centerLeft
-                            : Alignment.center,
-                        child: FractionallySizedBox(
-                          widthFactor:
-                              active.id == 'photo-layers' ? 0.72 : 1.0,
-                          heightFactor: 1.0,
-                          child: _PanelShell(
+                      // Layers panel stays FULL width
+                      // (Sheroz 2026-12-27 correction: not
+                      // narrower by width — rows shorter
+                      // in length/height instead).
+                      child: _PanelShell(
                           oneBox: true,
                           // Layers only (Sheroz 2026-12-27):
                           // no header area at all — removed.
@@ -14672,9 +14663,7 @@ class _EditorScreenState extends State<EditorScreen> {
                             });
                           },
                           child: active.panel,
-                          ),
                         ),
-                      ),
                     )
                   else if (active != null && nxPortrait)
                     // Tight Expanded (not loose flex): the panel
@@ -41964,46 +41953,50 @@ class _EditorScreenState extends State<EditorScreen> {
                 }
               },
               onDoubleTap: () => _renamePhotoLayer(layer),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    layer.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      height: 1.0,
-                      fontWeight:
-                          selected ? FontWeight.w600 : FontWeight.w500,
-                      color: VydraColors.textPrimary,
+              // Sheroz 2026-12-27: shorter in LENGTH —
+              // one compact line: name + sub-label
+              // beside it, no second line.
+              child: Text.rich(
+                TextSpan(
+                  children: <InlineSpan>[
+                    TextSpan(
+                      text: layer.name,
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.0,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: VydraColors.textPrimary,
+                      ),
                     ),
-                  ),
-                  Text(
-                    '${_photoLayerTypeLabel(layer)} · '
-                    '${(layer.opacity * 100).round()}%'
-                    '${layer.blendMode != 'normal' ? ' · ${photoBlendLabel(layer.blendMode)}' : ''}'
-                    '${layer.hasMask ? ' · mask' : ''}',
-                    style: const TextStyle(
-                      fontSize: 9,
-                      height: 1.0,
-                      color: VydraColors.textTertiary,
+                    TextSpan(
+                      text: '  ${_photoLayerTypeLabel(layer)} · '
+                          '${(layer.opacity * 100).round()}%'
+                          '${layer.blendMode != 'normal' ? ' · ${photoBlendLabel(layer.blendMode)}' : ''}'
+                          '${layer.hasMask ? ' · mask' : ''}',
+                      style: const TextStyle(
+                        fontSize: 9,
+                        height: 1.0,
+                        color: VydraColors.textTertiary,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ),
           IconButton(
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+            constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
             icon: Icon(
               layer.visible
                   ? Icons.visibility_outlined
                   : Icons.visibility_off_outlined,
-              size: 12,
+              size: 11,
             ),
             color: VydraColors.textSecondary,
             tooltip: layer.visible ? 'Hide layer' : 'Show layer',
@@ -42017,10 +42010,10 @@ class _EditorScreenState extends State<EditorScreen> {
           IconButton(
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+            constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
             icon: Icon(
               layer.locked ? Icons.lock_outline : Icons.lock_open_outlined,
-              size: 12,
+              size: 11,
             ),
             color: layer.locked
                 ? VydraColors.inkWhite
@@ -42036,10 +42029,10 @@ class _EditorScreenState extends State<EditorScreen> {
           PopupMenuButton<String>(
             padding: EdgeInsets.zero,
             constraints:
-                const BoxConstraints(minWidth: 22, minHeight: 22),
+                const BoxConstraints(minWidth: 18, minHeight: 18),
             icon: const Icon(
               Icons.more_vert,
-              size: 12,
+              size: 11,
               color: VydraColors.textSecondary,
             ),
             onSelected: (String action) =>
@@ -42118,18 +42111,18 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _layerThumb(PhotoLayer layer) {
-    const double size = 18;
+    const double size = 16;
     Widget inner;
     switch (layer.type) {
       case 'image':
         inner = layer.sourcePath == null
-            ? const Icon(Icons.image_outlined, size: 15)
+            ? const Icon(Icons.image_outlined, size: 12)
             : fileImage(
                 File(layer.sourcePath!),
                 fit: BoxFit.cover,
                 errorBuilder: (BuildContext context, Object error,
                     StackTrace? stackTrace) {
-                  return const Icon(Icons.broken_image_outlined, size: 15);
+                  return const Icon(Icons.broken_image_outlined, size: 12);
                 },
               );
       case 'text':
@@ -42137,7 +42130,7 @@ class _EditorScreenState extends State<EditorScreen> {
           child: Text(
             'T',
             style: TextStyle(
-              fontSize: 14,
+              fontSize: 11,
               fontWeight:
                   layer.bold ? FontWeight.bold : FontWeight.normal,
               color: Color(layer.colorArgb ?? 0xFFFFFFFF),
@@ -42147,8 +42140,8 @@ class _EditorScreenState extends State<EditorScreen> {
       case 'shape':
         inner = Center(
           child: Container(
-            width: 16,
-            height: 12,
+            width: 14,
+            height: 10,
             decoration: BoxDecoration(
               color: Color(layer.colorArgb ?? 0xFFFFFFFF),
               borderRadius: layer.shapeKind == 'ellipse'
@@ -42161,10 +42154,10 @@ class _EditorScreenState extends State<EditorScreen> {
         inner = Container(color: Color(layer.colorArgb ?? 0xFF000000));
       case 'adjustment':
         inner = const Center(
-          child: Icon(Icons.tune, size: 15, color: VydraColors.inkWhite),
+          child: Icon(Icons.tune, size: 12, color: VydraColors.inkWhite),
         );
       default:
-        inner = const Icon(Icons.layers, size: 15);
+        inner = const Icon(Icons.layers, size: 12);
     }
     return Container(
       decoration: BoxDecoration(
