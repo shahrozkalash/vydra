@@ -39523,45 +39523,70 @@ class _EditorScreenState extends State<EditorScreen> {
           // Down near the tool panel (92dp mother bar),
           // lifted above the keyboard when it is open.
           bottom: keyboard > 0 ? keyboard + 8 : 100,
+          // Sheroz 2026-12-27: 2 SEPARATE buttons,
+          // no shared panel container behind them —
+          // each its own glass rounded button, gap
+          // between.
           child: Material(
             color: Colors.transparent,
-            child: Container(
-              decoration: BoxDecoration(
-                color: VydraColors.surfaceRaised
-                    .withValues(alpha: 0.85),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.18)),
-              ),
-              padding: const EdgeInsets.symmetric(
-                  horizontal: 6, vertical: 4),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: TextButton(
-                      onPressed: _closePhotoAddText,
-                      child: const Text('Cancel',
-                          style: TextStyle(
-                              fontSize: 14, color: Colors.white)),
-                    ),
-                  ),
-                  Expanded(
-                    child: TextButton(
-                      onPressed: _commitPhotoAddText,
-                      style: TextButton.styleFrom(
-                        backgroundColor: VydraColors.accent,
-                        shape: RoundedRectangleBorder(
-                            borderRadius:
-                                BorderRadius.circular(7)),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: BackdropFilter(
+                      filter: ui.ImageFilter.blur(
+                          sigmaX: 18, sigmaY: 18),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: VydraColors.surfaceRaised
+                              .withValues(alpha: 0.55),
+                          borderRadius:
+                              BorderRadius.circular(10),
+                          border: Border.all(
+                              color: Colors.white
+                                  .withValues(alpha: 0.18)),
+                        ),
+                        child: TextButton(
+                          onPressed: _closePhotoAddText,
+                          child: const Text('Cancel',
+                              style: TextStyle(
+                                  fontSize: 14,
+                                  color: Colors.white)),
+                        ),
                       ),
-                      child: const Text('Add',
-                          style: TextStyle(
-                              fontSize: 14,
-                              color: VydraColors.onAccent)),
                     ),
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: BackdropFilter(
+                      filter: ui.ImageFilter.blur(
+                          sigmaX: 18, sigmaY: 18),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: VydraColors.accent
+                              .withValues(alpha: 0.85),
+                          borderRadius:
+                              BorderRadius.circular(10),
+                          border: Border.all(
+                              color: Colors.white
+                                  .withValues(alpha: 0.18)),
+                        ),
+                        child: TextButton(
+                          onPressed: _commitPhotoAddText,
+                          child: const Text('Add',
+                              style: TextStyle(
+                                  fontSize: 14,
+                                  color: VydraColors.onAccent)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),

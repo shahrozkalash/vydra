@@ -155,6 +155,9 @@ void main() {
     expect(slice, contains("hintText: 'Type the text'"));
     expect(slice, contains("Text('Cancel'"));
     expect(slice, contains("Text('Add'"));
+    // 2 separate buttons, no shared panel, gap 12.
+    expect(main, contains('const SizedBox(width: 12)'));
+    expect(slice, isNot(contains('alpha: 0.85),\n                borderRadius')));
     expect(slice, contains('top: size.height * 0.22'));
     expect(slice,
         contains('bottom: keyboard > 0 ? keyboard + 8 : 100'));
