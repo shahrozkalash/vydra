@@ -4741,6 +4741,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _timelineScroll.dispose();
     _gradeStillTimer?.cancel();
     _photoPreviewTimer?.cancel();
+    _layersHintTimer?.cancel();
     _scopesTimer?.cancel();
     _controller?.dispose();
     for (final _TrackPlayer player in <_TrackPlayer>[
@@ -15307,6 +15308,13 @@ class _EditorScreenState extends State<EditorScreen> {
 
   /// The selected layer's id (Layers panel + stage gestures).
   String? _selectedLayerId;
+
+  /// One-time Layers hint (Sheroz, 2026-12-27): visible only
+  /// for 5 seconds on the first Layers open ever, then the
+  /// persisted flag keeps it hidden for good.
+  bool _layersHintVisible = false;
+  bool _layersHintArmed = false;
+  Timer? _layersHintTimer;
 
   /// Which photo panel is open: 'layers' | 'adjust' | 'mask' |
   /// 'text' | 'canvas' | 'double' | 'pen' — the panels render under the
@@ -41809,7 +41817,25 @@ class _EditorScreenState extends State<EditorScreen> {
   // Layers panel.
   // ---------------------------------------------------------------
 
+  /// Arms the one-time Layers hint: on the first Layers open
+  /// ever it shows for 5 seconds, then hides and the persisted
+  /// flag means it never appears again.
+  void _armLayersHint() {
+    if (_layersHintArmed) return;
+    _layersHintArmed = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await AppSettings.instance.load();
+      if (!mounted || AppSettings.instance.layersHintSeen) return;
+      setState(() => _layersHintVisible = true);
+      AppSettings.instance.markLayersHintSeen();
+      _layersHintTimer = Timer(const Duration(seconds: 5), () {
+        if (mounted) setState(() => _layersHintVisible = false);
+      });
+    });
+  }
+
   Widget _buildLayersPanel() {
+    _armLayersHint();
     final PhotoDoc doc = _photoDoc!;
     final List<PhotoLayer> topFirst =
         doc.layers.reversed.toList();
@@ -41819,16 +41845,18 @@ class _EditorScreenState extends State<EditorScreen> {
       title: 'Layers',
       icon: Icons.layers,
       children: <Widget>[
-        const Text(
-          'Top of the list paints in front. Drag to reorder; '
-          'tap a layer to select it, then drag it on the canvas '
-          'or pinch to size it.',
-          style: TextStyle(
-            fontSize: 12,
-            color: VydraColors.textSecondary,
+        if (_layersHintVisible) ...<Widget>[
+          const Text(
+            'Top of the list paints in front. Drag to reorder; '
+            'tap a layer to select it, then drag it on the canvas '
+            'or pinch to size it.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
+          const SizedBox(height: 8),
+        ],
         if (topFirst.isEmpty)
           const Text(
             'No layers yet — add a photo to start.',

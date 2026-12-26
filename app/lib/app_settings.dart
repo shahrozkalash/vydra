@@ -21,6 +21,10 @@ class AppSettings extends ChangeNotifier {
   /// Touch feedback (haptics) on key actions. On by default.
   bool hapticsOn = true;
 
+  /// Layers panel hint (Sheroz, 2026-12-27): shown once for
+  /// 5 seconds the first time Layers opens, then never again.
+  bool layersHintSeen = false;
+
   Future<File> _file() async {
     final Directory dir = await getApplicationDocumentsDirectory();
     return File('${dir.path}/vydra_settings.json');
@@ -37,6 +41,7 @@ class AppSettings extends ChangeNotifier {
         final Object? decoded = jsonDecode(await f.readAsString());
         if (decoded is Map<String, dynamic>) {
           hapticsOn = decoded['hapticsOn'] as bool? ?? true;
+          layersHintSeen = decoded['layersHintSeen'] as bool? ?? false;
         }
       }
     } catch (_) {
@@ -45,17 +50,31 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setHapticsOn(bool value) async {
-    hapticsOn = value;
-    notifyListeners();
+  Future<void> _save() async {
     try {
       final File f = await _file();
       await f.writeAsString(
-        jsonEncode(<String, dynamic>{'hapticsOn': value}),
+        jsonEncode(<String, dynamic>{
+          'hapticsOn': hapticsOn,
+          'layersHintSeen': layersHintSeen,
+        }),
       );
     } catch (_) {
       // A failed save loses the preference, nothing more.
     }
+  }
+
+  Future<void> setHapticsOn(bool value) async {
+    hapticsOn = value;
+    notifyListeners();
+    await _save();
+  }
+
+  /// Marks the one-time Layers hint as seen, forever.
+  Future<void> markLayersHintSeen() async {
+    if (layersHintSeen) return;
+    layersHintSeen = true;
+    await _save();
   }
 }
 
