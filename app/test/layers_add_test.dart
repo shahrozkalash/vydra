@@ -109,6 +109,19 @@ void main() {
     }
   });
 
+  test('add text is a compact strip, no big dialog (Sheroz 2026-12-27)', () {
+    final int fn = main.indexOf('Future<String?> _photoAddTextStrip');
+    final String slice = main.substring(fn, fn + 5000);
+    expect(slice, contains('showGeneralDialog'));
+    expect(slice, contains("hintText: 'Type the text'"));
+    expect(slice, contains("Text('Cancel'"));
+    expect(slice, contains("Text('Done'"));
+    expect(slice, contains('autofocus: true'));
+    expect(slice, isNot(contains('AlertDialog')));
+    expect(slice, isNot(contains('Add text layer')));
+    expect(main, contains('await _photoAddTextStrip()'));
+  });
+
   test('web picker cancel race hardened', () {
     expect(web, contains('milliseconds: 2000'));
   });

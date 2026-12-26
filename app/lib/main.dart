@@ -39373,11 +39373,123 @@ class _EditorScreenState extends State<EditorScreen> {
     }
   }
 
-  Future<void> _photoAddTextLayer() async {
-    final String? content = await _photoTextDialog(
-      title: 'Add text layer',
-      initial: '',
+  /// Add-text strip (Sheroz 2026-12-27): instead of the
+  /// big rounded "Add text layer" box, only the type-text
+  /// field with Cancel and Done, in a compact square strip
+  /// above the mother panel (shape-picker style). No title.
+  Future<String?> _photoAddTextStrip() {
+    final TextEditingController controller = TextEditingController();
+    return showGeneralDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Close add text',
+      barrierColor: const Color(0x33000000),
+      transitionDuration: const Duration(milliseconds: 150),
+      pageBuilder: (BuildContext context,
+          Animation<double> animation,
+          Animation<double> secondaryAnimation) {
+        final double keyboard =
+            MediaQuery.of(context).viewInsets.bottom;
+        return Align(
+          alignment: Alignment.bottomCenter,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+                8, 0, 8, 100 + keyboard),
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                decoration: vydraPanelDecoration(),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 6, vertical: 6),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextField(
+                        controller: controller,
+                        autofocus: true,
+                        maxLines: 1,
+                        textInputAction: TextInputAction.done,
+                        onSubmitted: (String value) =>
+                            Navigator.of(context).pop(value),
+                        style: const TextStyle(
+                            fontSize: 14,
+                            color: VydraColors.textPrimary),
+                        decoration: const InputDecoration(
+                          hintText: 'Type the text',
+                          hintStyle: TextStyle(
+                              fontSize: 14,
+                              color: VydraColors.textTertiary),
+                          isDense: true,
+                          filled: true,
+                          fillColor: VydraColors.surface,
+                          contentPadding: EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 10),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.zero,
+                            borderSide: BorderSide(
+                                color: VydraColors.border),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.zero,
+                            borderSide: BorderSide(
+                                color: VydraColors.border),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.zero,
+                            borderSide: BorderSide(
+                                color: VydraColors.accent),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    TextButton(
+                      onPressed: () =>
+                          Navigator.of(context).pop(),
+                      style: TextButton.styleFrom(
+                        shape: const RoundedRectangleBorder(
+                            borderRadius: BorderRadius.zero),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 10),
+                      ),
+                      child: const Text('Cancel',
+                          style: TextStyle(
+                              fontSize: 14,
+                              color: VydraColors.textSecondary)),
+                    ),
+                    TextButton(
+                      onPressed: () => Navigator.of(context)
+                          .pop(controller.text),
+                      style: TextButton.styleFrom(
+                        backgroundColor: VydraColors.accent,
+                        shape: const RoundedRectangleBorder(
+                            borderRadius: BorderRadius.zero),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 10),
+                      ),
+                      child: const Text('Done',
+                          style: TextStyle(
+                              fontSize: 14,
+                              color: VydraColors.onAccent)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (BuildContext context,
+          Animation<double> animation,
+          Animation<double> secondaryAnimation,
+          Widget child) {
+        return FadeTransition(opacity: animation, child: child);
+      },
     );
+  }
+
+  Future<void> _photoAddTextLayer() async {
+    final String? content = await _photoAddTextStrip();
     if (content == null || content.trim().isEmpty) return;
     _insertPhotoLayer(PhotoLayer(
       id: _newPhotoLayerId(),
