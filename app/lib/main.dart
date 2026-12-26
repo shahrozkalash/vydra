@@ -14646,9 +14646,9 @@ class _EditorScreenState extends State<EditorScreen> {
                       child: _PanelShell(
                           oneBox: true,
                           // Layers only (Sheroz 2026-12-27):
-                          // small header area, it was taking
-                          // too much space.
-                          compactHeader: active.id == 'photo-layers',
+                          // no header area at all — removed.
+                          // Close via the pinned mother.
+                          hideHeader: active.id == 'photo-layers',
                           key: ValueKey<String>('panel-${active.id}'),
                           title: _sheetTitleForPanel(active.id),
                           expanded: panelExpanded,
@@ -38566,7 +38566,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
         decoration: BoxDecoration(
           color: selected
               ? VydraColors.selection
@@ -38577,7 +38577,8 @@ class _EditorScreenState extends State<EditorScreen> {
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 11.5,
+            fontSize: 10,
+            height: 1.0,
             fontWeight: FontWeight.w600,
             color: selected
                 ? Colors.white
@@ -38596,7 +38597,7 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _buildPhotoDevelopBar() {
     if (_photoDoc == null) return const SizedBox.shrink();
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+      padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
       child: Row(
         children: <Widget>[
           _developChip('Before', _photoBefore, () {
@@ -38605,19 +38606,19 @@ class _EditorScreenState extends State<EditorScreen> {
               if (_photoBefore) _photoSplit = false;
             });
           }),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           _developChip('Split', _photoSplit, () {
             setState(() {
               _photoSplit = !_photoSplit;
               if (_photoSplit) _photoBefore = false;
             });
           }),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           _developChip('Reset', false, _resetDevelop),
           const Spacer(),
           _developChip('Fit', _photoZoomMode == 'fit',
               () => _setPhotoZoomMode('fit')),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           _developChip('Fill', _photoZoomMode == 'fill',
               () => _setPhotoZoomMode('fill')),
         ],
@@ -41909,7 +41910,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool selected = layer.id == _selectedLayerId;
     return Container(
       key: ValueKey<String>(layer.id),
-      margin: const EdgeInsets.only(bottom: 2),
+      margin: const EdgeInsets.only(bottom: 1),
       decoration: BoxDecoration(
         // Studio panel (Phase 2): unselected rows ride the
         // panel flat; the selected row takes the blue wash
@@ -41927,16 +41928,16 @@ class _EditorScreenState extends State<EditorScreen> {
           ReorderableDragStartListener(
             index: topIndex,
             child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+              padding: EdgeInsets.symmetric(horizontal: 2, vertical: 0),
               child: Icon(
                 Icons.drag_handle,
-                size: 13,
+                size: 11,
                 color: VydraColors.textTertiary,
               ),
             ),
           ),
           _layerThumb(layer),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
           Expanded(
             child: GestureDetector(
               onTap: () {
@@ -41957,8 +41958,8 @@ class _EditorScreenState extends State<EditorScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11.5,
-                      height: 1.1,
+                      fontSize: 11,
+                      height: 1.0,
                       fontWeight:
                           selected ? FontWeight.w600 : FontWeight.w500,
                       color: VydraColors.textPrimary,
@@ -41970,8 +41971,8 @@ class _EditorScreenState extends State<EditorScreen> {
                     '${layer.blendMode != 'normal' ? ' · ${photoBlendLabel(layer.blendMode)}' : ''}'
                     '${layer.hasMask ? ' · mask' : ''}',
                     style: const TextStyle(
-                      fontSize: 9.5,
-                      height: 1.1,
+                      fontSize: 9,
+                      height: 1.0,
                       color: VydraColors.textTertiary,
                     ),
                   ),
@@ -41982,12 +41983,12 @@ class _EditorScreenState extends State<EditorScreen> {
           IconButton(
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+            constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
             icon: Icon(
               layer.visible
                   ? Icons.visibility_outlined
                   : Icons.visibility_off_outlined,
-              size: 14,
+              size: 12,
             ),
             color: VydraColors.textSecondary,
             tooltip: layer.visible ? 'Hide layer' : 'Show layer',
@@ -42001,10 +42002,10 @@ class _EditorScreenState extends State<EditorScreen> {
           IconButton(
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+            constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
             icon: Icon(
               layer.locked ? Icons.lock_outline : Icons.lock_open_outlined,
-              size: 14,
+              size: 12,
             ),
             color: layer.locked
                 ? VydraColors.inkWhite
@@ -42020,10 +42021,10 @@ class _EditorScreenState extends State<EditorScreen> {
           PopupMenuButton<String>(
             padding: EdgeInsets.zero,
             constraints:
-                const BoxConstraints(minWidth: 26, minHeight: 26),
+                const BoxConstraints(minWidth: 22, minHeight: 22),
             icon: const Icon(
               Icons.more_vert,
-              size: 14,
+              size: 12,
               color: VydraColors.textSecondary,
             ),
             onSelected: (String action) =>
@@ -42102,7 +42103,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _layerThumb(PhotoLayer layer) {
-    const double size = 22;
+    const double size = 18;
     Widget inner;
     switch (layer.type) {
       case 'image':
@@ -48839,13 +48840,14 @@ class _PanelShell extends StatefulWidget {
     required this.onToggleExpand,
     required this.child,
     this.oneBox = false,
-    this.compactHeader = false,
+    this.hideHeader = false,
   });
 
-  /// Compact header (Layers only, Sheroz 2026-12-27): the
-  /// title + chevron row shrinks so it takes less space.
-  /// Every other panel keeps the standard header.
-  final bool compactHeader;
+  /// No header (Layers only, Sheroz 2026-12-27): the
+  /// title + chevron row is removed entirely. The panel
+  /// closes by tapping the pinned mother. Every other
+  /// panel keeps the standard header.
+  final bool hideHeader;
 
   /// ONE BOX (Sheroz's second sketch, 2026-12-26): the
   /// panel is not its own card above the mother bar — it
@@ -48911,10 +48913,10 @@ class _PanelShellState extends State<_PanelShell> {
             // The sheet header: the tool's name, and the
             // expand/collapse chevron the shell has always
             // carried, now at the header row's right edge.
+            // Layers has no header row at all (hideHeader).
+            if (!widget.hideHeader)
             Padding(
-              padding: widget.compactHeader
-                  ? const EdgeInsets.fromLTRB(10, 1, 2, 0)
-                  : const EdgeInsets.fromLTRB(16, 4, 6, 2),
+              padding: const EdgeInsets.fromLTRB(16, 4, 6, 2),
               child: Row(
                 children: <Widget>[
                   Expanded(
@@ -48923,7 +48925,7 @@ class _PanelShellState extends State<_PanelShell> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: widget.compactHeader ? 12 : 13.5,
+                        fontSize: 13.5,
                         height: 1.1,
                         fontWeight: FontWeight.w600,
                         color: VydraColors.textPrimary,
@@ -48934,10 +48936,10 @@ class _PanelShellState extends State<_PanelShell> {
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
                     constraints: BoxConstraints(
-                      minWidth: widget.compactHeader ? 26 : 32,
-                      minHeight: widget.compactHeader ? 18 : 24,
+                      minWidth: 32,
+                      minHeight: 24,
                     ),
-                    iconSize: widget.compactHeader ? 16 : 20,
+                    iconSize: 20,
                     tooltip: widget.expanded
                         ? 'Collapse panel'
                         : 'Expand panel',

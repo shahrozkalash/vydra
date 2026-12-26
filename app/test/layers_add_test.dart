@@ -48,21 +48,32 @@ void main() {
         greaterThan(80));
     final int row = main.indexOf('Widget _buildLayerRow');
     final String slice = main.substring(row, row + 2600);
-    expect(slice, contains('bottom: 2'));
+    expect(slice, contains('bottom: 1'));
     expect(slice, contains('VisualDensity.compact'));
-    expect(main, contains('const double size = 22'));
+    expect(main, contains('const double size = 18'));
   });
 
-  test('layers header small, rows thinner (Sheroz 2026-12-27)', () {
-    // Compact header only for Layers, other panels standard.
-    expect(main, contains("compactHeader: active.id == 'photo-layers'"));
-    expect(main, contains('this.compactHeader = false'));
+  test('layers header removed, rows thinner (Sheroz 2026-12-27)', () {
+    // No header row at all for Layers; close via pinned mother.
+    expect(main, contains("hideHeader: active.id == 'photo-layers'"));
+    expect(main, contains('this.hideHeader = false'));
+    expect(main, contains('if (!widget.hideHeader)'));
+    expect(main, isNot(contains('compactHeader')));
     expect(main, contains('compactBare: true'));
     final int row = main.indexOf('Widget _buildLayerRow');
     final String slice = main.substring(row, row + 3200);
-    // Popup menu no longer drives row height at 48dp.
-    expect(slice, contains('minWidth: 26, minHeight: 26'));
+    expect(slice, contains('minWidth: 22, minHeight: 22'));
     expect(slice, isNot(contains('minWidth: 32, minHeight: 32')));
+  });
+
+  test('develop row small text, thinner (Sheroz 2026-12-27)', () {
+    final int chip = main.indexOf('Widget _developChip');
+    final String slice = main.substring(chip, chip + 900);
+    expect(slice, contains('horizontal: 7, vertical: 2'));
+    expect(slice, contains('fontSize: 10'));
+    final int bar = main.indexOf('Widget _buildPhotoDevelopBar');
+    expect(main.substring(bar, bar + 400),
+        contains('fromLTRB(8, 2, 8, 2)'));
   });
 
   test('web picker cancel race hardened', () {
