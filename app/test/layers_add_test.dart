@@ -154,6 +154,11 @@ void main() {
     expect(slice,
         contains('bottom: keyboard > 0 ? keyboard + 8 : 8'));
     expect(slice, isNot(contains('100 + keyboard')));
+    // No box: only the sentence over the image.
+    expect(slice, contains('filled: false'));
+    expect(slice, contains('border: InputBorder.none'));
+    expect(slice, contains('enabledBorder: InputBorder.none'));
+    expect(slice, contains('focusedBorder: InputBorder.none'));
     expect(slice, contains('autofocus: true'));
     expect(slice, isNot(contains('AlertDialog')));
     expect(slice, isNot(contains('Add text layer')));

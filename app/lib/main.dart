@@ -39451,6 +39451,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   maxLines: 1,
                   textAlign: TextAlign.center,
                   textInputAction: TextInputAction.done,
+                  cursorColor: Colors.white,
                   onSubmitted: (String value) =>
                       Navigator.of(context).pop(value),
                   style: const TextStyle(
@@ -39460,9 +39461,13 @@ class _EditorScreenState extends State<EditorScreen> {
                       shadows: <Shadow>[
                         Shadow(color: Colors.black54, blurRadius: 6),
                       ]),
-                  decoration: InputDecoration(
+                  // Sheroz: NO box at all — only the
+                  // sentence "Type the text" (and the
+                  // typed text) directly over the image,
+                  // like text on the canvas, with cursor.
+                  decoration: const InputDecoration(
                     hintText: 'Type the text',
-                    hintStyle: const TextStyle(
+                    hintStyle: TextStyle(
                         fontSize: 22,
                         fontWeight: FontWeight.w600,
                         color: Colors.white70,
@@ -39471,28 +39476,11 @@ class _EditorScreenState extends State<EditorScreen> {
                               color: Colors.black54, blurRadius: 6),
                         ]),
                     isDense: true,
-                    filled: true,
-                    fillColor: VydraColors.surfaceRaised
-                        .withValues(alpha: 0.35),
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 10),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: BorderSide(
-                          color:
-                              Colors.white.withValues(alpha: 0.35)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: BorderSide(
-                          color:
-                              Colors.white.withValues(alpha: 0.35)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(
-                          color: VydraColors.accent),
-                    ),
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    contentPadding: EdgeInsets.zero,
                   ),
                 ),
               ),
