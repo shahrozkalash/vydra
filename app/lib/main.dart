@@ -38569,28 +38569,30 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _developChip(String label, bool selected, VoidCallback onTap,
       {bool glass = false}) {
     // Sheroz 2026-12-27: the 5 develop options
-    // (Before/Split/Reset/Fit/Fill) are LIGHT blurry
-    // glass with curved 7dp edges, same style as the
-    // layers; selected (e.g. Fit) is brighter, more
-    // opaque light glass with an accent border and
-    // dark text, so the selected state stays clear.
+    // (Before/Split/Reset/Fit/Fill) are blurry glass
+    // LIKE THE layer menu — translucent see-through
+    // frosted dark glass (surfaceRaised alpha 0.55,
+    // blur 18, white border alpha 0.18), curved 8dp
+    // edges, white text. NOT solid light grey.
+    // Selected (e.g. Fit) is slightly brighter glass
+    // (alpha 0.72) with an accent border, still
+    // translucent, so the selected state stays clear.
     final Widget chip = Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
         color: glass
-            ? (selected
-                ? const Color(0xFFF2F8FF).withValues(alpha: 0.85)
-                : const Color(0xFFDCEAF7).withValues(alpha: 0.55))
+            ? VydraColors.surfaceRaised
+                .withValues(alpha: selected ? 0.72 : 0.55)
             : (selected
                 ? VydraColors.selection
                 : VydraColors.surfaceRaised),
         borderRadius:
-            glass ? BorderRadius.circular(7) : BorderRadius.zero,
+            glass ? BorderRadius.circular(8) : BorderRadius.zero,
         border: Border.all(
           color: glass
               ? (selected
                   ? VydraColors.accent.withValues(alpha: 0.85)
-                  : Colors.white.withValues(alpha: 0.55))
+                  : Colors.white.withValues(alpha: 0.18))
               : VydraColors.border,
         ),
       ),
@@ -38601,7 +38603,7 @@ class _EditorScreenState extends State<EditorScreen> {
           height: 1.0,
           fontWeight: FontWeight.w600,
           color: glass
-              ? const Color(0xFF10233F)
+              ? VydraColors.textPrimary
               : (selected
                   ? Colors.white
                   : VydraColors.textSecondary),
@@ -38612,7 +38614,7 @@ class _EditorScreenState extends State<EditorScreen> {
       onTap: onTap,
       child: glass
           ? ClipRRect(
-              borderRadius: BorderRadius.circular(7),
+              borderRadius: BorderRadius.circular(8),
               child: BackdropFilter(
                 filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                 child: chip,
@@ -42093,32 +42095,32 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool selected = layer.id == _selectedLayerId;
     // Sheroz 2026-12-27: layer LENGTH small — hard
     // 24dp row height, no vertical padding anywhere.
-    // Layers themselves are LIGHT blurry glass
-    // (Sheroz 2026-12-27): frosted backdrop blur, pale
-    // white/light-blue translucent fill, SMALL 6dp
-    // corner radius, subtle border, DARK text/icons
-    // for contrast. Selected row is brighter, more
-    // opaque light glass with an accent border.
+    // Layers themselves are blurry glass LIKE THE
+    // layer menu (Sheroz 2026-12-27, "like this one /
+    // not these"): translucent see-through frosted
+    // dark glass (surfaceRaised alpha 0.55, blur 18,
+    // white border alpha 0.18), 10dp corner radius
+    // (curved, not pill), white/light text and icons.
+    // NOT solid light grey. Selected row is slightly
+    // brighter glass (alpha 0.72) with an accent
+    // border, still translucent.
     return Container(
       key: ValueKey<String>(layer.id),
       height: 24,
       margin: const EdgeInsets.only(bottom: 2),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(10),
         child: BackdropFilter(
           filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
           child: Container(
             decoration: BoxDecoration(
-              color: selected
-                  ? const Color(0xFFF2F8FF)
-                      .withValues(alpha: 0.78)
-                  : const Color(0xFFDCEAF7)
-                      .withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(6),
+              color: VydraColors.surfaceRaised
+                  .withValues(alpha: selected ? 0.72 : 0.55),
+              borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: selected
-                    ? VydraColors.accent.withValues(alpha: 0.70)
-                    : Colors.white.withValues(alpha: 0.55),
+                    ? VydraColors.accent.withValues(alpha: 0.85)
+                    : Colors.white.withValues(alpha: 0.18),
               ),
             ),
             child: Row(
@@ -42130,7 +42132,7 @@ class _EditorScreenState extends State<EditorScreen> {
               child: Icon(
                 Icons.drag_handle,
                 size: 11,
-                color: Color(0xFF4A6076),
+                color: Color(0xFFB9C9D8),
               ),
             ),
           ),
@@ -42161,7 +42163,7 @@ class _EditorScreenState extends State<EditorScreen> {
                         fontWeight: selected
                             ? FontWeight.w600
                             : FontWeight.w500,
-                        color: const Color(0xFF10233F),
+                        color: VydraColors.textPrimary,
                       ),
                     ),
                     TextSpan(
@@ -42172,7 +42174,7 @@ class _EditorScreenState extends State<EditorScreen> {
                       style: const TextStyle(
                         fontSize: 9,
                         height: 1.0,
-                        color: Color(0xFF4A6076),
+                        color: Color(0xFFB9C9D8),
                       ),
                     ),
                   ],
@@ -42199,7 +42201,7 @@ class _EditorScreenState extends State<EditorScreen> {
                   : Icons.visibility_off_outlined,
               size: 11,
             ),
-            color: const Color(0xFF334E68),
+            color: VydraColors.textPrimary,
             tooltip: layer.visible ? 'Hide layer' : 'Show layer',
             onPressed: () {
               setState(() {
@@ -42255,7 +42257,7 @@ class _EditorScreenState extends State<EditorScreen> {
                 icon: const Icon(
                   Icons.more_vert,
                   size: 11,
-                  color: const Color(0xFF334E68),
+                  color: VydraColors.textPrimary,
                 ),
                 tooltip: 'Layer options',
                 onPressed: () =>

@@ -86,9 +86,15 @@ void main() {
     final String slice = main.substring(chip, chip + 2600);
     expect(slice, contains('horizontal: 7, vertical: 2'));
     expect(slice, contains('fontSize: 10'));
-    // 5 options: light blurry glass, curved 7dp edges.
-    expect(slice, contains('BorderRadius.circular(7)'));
-    expect(slice, contains('Color(0xFFDCEAF7)'));
+    // 5 options: blurry glass LIKE THE MENU —
+    // translucent dark frosted glass, curved 8dp
+    // edges, white text. NOT solid light grey.
+    expect(slice, contains('BorderRadius.circular(8)'));
+    expect(slice, contains('VydraColors.surfaceRaised'));
+    expect(slice, contains('selected ? 0.72 : 0.55'));
+    expect(slice, contains('Colors.white.withValues(alpha: 0.18)'));
+    expect(slice, isNot(contains('Color(0xFFDCEAF7)')));
+    expect(slice, isNot(contains('Color(0xFFF2F8FF)')));
     expect(slice, contains('BackdropFilter'));
     final int bar = main.indexOf('Widget _buildPhotoDevelopBar');
     final String barSlice = main.substring(bar, bar + 1400);
@@ -112,13 +118,16 @@ void main() {
         contains('top = origin.dy + box.size.height + 4'));
     expect(slice, isNot(contains('origin.dy - menuHeight')));
     expect(slice, contains('SingleChildScrollView'));
-    // Layer rows themselves: LIGHT blurry glass,
-    // small 6dp radius, dark text for contrast (Sheroz).
-    expect(slice, contains('BorderRadius.circular(6)'));
-    expect(slice, contains('Color(0xFFDCEAF7)'));
-    expect(slice, contains('Color(0xFFF2F8FF)'));
-    expect(slice, contains('withValues(alpha: 0.78)'));
-    expect(slice, contains('Color(0xFF10233F)'));
+    // Layer rows themselves: blurry glass LIKE THE
+    // MENU — translucent dark frosted glass, 10dp
+    // radius (curved, not pill), white text (Sheroz:
+    // "like this one", "not these" solid grey rows).
+    expect(slice, contains('BorderRadius.circular(10)'));
+    expect(slice, contains('VydraColors.surfaceRaised'));
+    expect(slice, contains('selected ? 0.72 : 0.55'));
+    expect(slice, isNot(contains('Color(0xFFDCEAF7)')));
+    expect(slice, isNot(contains('Color(0xFFF2F8FF)')));
+    expect(slice, isNot(contains('Color(0xFF10233F)')));
     expect(slice, isNot(contains('Color(0xFF0A1E3C)')));
     expect(slice, contains('fontSize: 14'));
     for (final String label in <String>[
