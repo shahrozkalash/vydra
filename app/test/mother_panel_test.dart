@@ -35,10 +35,12 @@ void main() {
     expect(main, contains("'photo-children-\$_tab'"));
     expect(main, contains('children: _stripTiles()'));
     expect(main, contains('bool _photoFamilyOpen = false'));
-    // Separate strip renders on NO surface (2026-12-27
-    // Album regression: photo project with no layer
-    // document showed unnamed strip above mothers).
-    expect(main, contains('final bool tabDockWanted = false;'));
+    // Separate strip widget DELETED, not gated
+    // (2026-12-27 Album regression, second report:
+    // single Import tile strip above mothers — the
+    // widget must not exist to render in any state).
+    expect(main, isNot(contains('_buildToolsStrip')));
+    expect(main, isNot(contains('tabDockWanted')));
   });
 
   test('photo: tap mother opens, tap pinned mother closes', () {
@@ -96,5 +98,20 @@ void main() {
     expect(main, contains('this.alwaysLabel = true'));
     // Design panel square corners.
     expect(design, isNot(contains('Radius.circular(20)')));
+  });
+
+  // Default state = mothers only, ONE stacked tool row,
+  // on every surface (2026-12-27 audit): photo/classic
+  // family closed, video family null, no strip widget.
+  test('default state: one tool row everywhere', () {
+    expect(main, contains('bool _photoFamilyOpen = false;'));
+    expect(main, contains('String? _nxFamily;'));
+    expect(main, isNot(contains('_buildToolsStrip')));
+    // Web cache-bust: fresh bundle every load, so a
+    // deploy can never look like "nothing changed".
+    final String bootstrap =
+        File('web/flutter_bootstrap.js').readAsStringSync();
+    expect(bootstrap, contains('mainJsPath'));
+    expect(bootstrap, contains('Date.now()'));
   });
 }

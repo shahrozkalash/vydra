@@ -88,3 +88,50 @@ pinned mother moved to the panel's bottom row to match.
 Audio Studio: inspector tabs + body are already one
 container; toolbar row above lanes is transparent, not
 a box — unchanged.
+
+## Album regression — classic tabs are mothers too (2026-12-27)
+
+Photo: `workspace/user/files/1000270955_13_ya2h.jpg`
+("U again moved to the old design double tool penal. Y").
+Root cause: a photo project with NO layer document yet
+(Album / Import photo state) is not `_photoMode`, so it
+fell back to classic tabs (Edit/Color/Effects/Audio/AI
+Studio/Export) with the old unnamed icon strip stacked
+above the mothers. The mother bar only opened children
+in photo mode.
+Fix: every surface on the nav bar is a mother panel —
+children open in the bar for classic tabs too, the
+separate tools strip renders on no surface, child tiles
+always named (`alwaysLabel` default true), tap pinned
+mother closes children + panels and mothers return.
+Design panel corners squared. App 7b13f9a, web 9e0b181.
+
+## Album double panel, second report — strip deleted + cache-bust (2026-12-27)
+
+Photo: `workspace/user/files/1000270956_14_dxf6.jpg`
+("Nothing changed, same again"): a strip row with a
+single Import (upload) tile above mothers
+Edit/Color/Effects/Audio/AI Studio/Export.
+Root cause, two parts: (1) that strip was
+`_buildToolsStrip` rendering `_stripTiles()` for the
+Edit tab of a photo project (Trim/Split/etc. are
+video-gated, leaving only Import) — in the previous
+build it was merely gated off (`tabDockWanted=false`),
+and (2) GitHub Pages serves `main.dart.js` with
+`max-age=600` and the bootstrap only cache-busted
+itself, so Sheroz's phone kept running the previous
+build for minutes after the deploy.
+Fix: `_buildToolsStrip` widget DELETED entirely (and
+the dead `tabDockWanted` gate) — it cannot render in
+any state; default state is mothers only in one box
+(`_photoFamilyOpen=false`, `_nxFamily=null`); tap a
+mother → pinned mother | divider | named children in
+the same bar; tap pinned mother → mothers return.
+Web: `flutter_bootstrap.js` now cache-busts
+`mainJsPath` per load and `index.html` carries
+no-cache metas, so a deploy is visible immediately.
+Audit (default state, stacked tool rows = 1): Album/
+import classic tabs 1 (mothers), Photo workspace 1,
+Video portrait 1 (family mothers; timeline is not a
+tool row), Design 1 (tool row replaced by panel),
+Audio Studio 1 container, Export direct mother.

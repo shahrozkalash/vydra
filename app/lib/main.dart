@@ -14553,14 +14553,14 @@ class _EditorScreenState extends State<EditorScreen> {
               // strip stacked a second, unnamed icon row
               // above the mothers; it is gone, and the
               // preview takes its height.
-              final bool tabDockWanted = false;
-              final double tabDockH = tabDockWanted ? 62 : 0;
+              // (The old separate tools strip widget is
+              // DELETED, not gated — it cannot render in
+              // any state or stale build path.)
               double dockHeight = 0;
               bool dockCards = false;
               if (dockWanted && active == null) {
                 final double restH = constraints.maxHeight -
                     _stageInfoRowHeight -
-                    tabDockH -
                     _timelineEstimate(slim: slim, mini: mini);
                 if (restH - _dockFullHeight >= bodyH * 0.28) {
                   dockHeight = _dockFullHeight;
@@ -14717,7 +14717,6 @@ class _EditorScreenState extends State<EditorScreen> {
                     ),
                   if (_showTimeline && !nxPortrait)
                     _buildTimeline(slim: slim, mini: mini),
-                  if (tabDockWanted) _buildToolsStrip(),
                   if (dockWanted && active == null)
                     // The dock's hard bound: exactly the
                     // allocated height, clipped, and the
@@ -34896,154 +34895,7 @@ class _EditorScreenState extends State<EditorScreen> {
     );
   }
 
-  /// The per-tab TOOLS DOCK (slim-bar round): ONE horizontally
-  /// scrollable row of compact icon-only tiles in a panel bar
-  /// inside the tab's own dock area — in portrait it sits in
-  /// the center section under the stage/timeline whenever no
-  /// panel is open (a panel replaces it, the Export pattern);
-  /// in landscape it rides in the column flow above the
-  /// timeline. It renders on every tab except Export &
-  /// License, whose export card is its whole surface. Its
-  /// contents are the tools of the currently selected tab —
-  /// switching tabs cross-fades the dock's rows inside the
-  /// bar and the other categories' tools disappear. There is
-  /// no permanent second bar any more: the slim tab bar is
-  /// the editor's only bottom bar.
-  Widget _buildToolsStrip() {
-    final bool nxPortrait = !widget.project.isPhoto;
-    // Floating panel (reference look): the strip is a rounded bar
-    // with side margins over a flat blur, floating in the same
-    // bottom area it used to fill — the page background shows
-    // around it. The clearance below it is unpainted on purpose:
-    // it reserves the floating tab bar's zone (~89px, see
-    // _buildNavBar) plus a ~7px gap, so the two panel bars never
-    // collide.
-    return Container(
-      decoration: const BoxDecoration(
-        color: VydraColors.surface,
-        border: Border(top: BorderSide(color: VydraColors.border)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (nxPortrait || _photoMode)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-              child: Row(
-                children: <Widget>[
-                  Text(
-                    _photoMode
-                        ? _activeTabs[_tab].label
-                        : _nxFamilyTitle,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: _nxWhite,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _activeTabs[_tab].tagline,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 10.5,
-                        color: _nxMuted,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          Container(
-                decoration: const BoxDecoration(
-                  color: VydraColors.surface,
-                ),
-                // Height fit, worst case tile: 28 icon + 3 gap +
-                // two-line label (2 x 9 x 1.1 = 19.8) + 4 tile
-                // padding = 54.8, inside 68 - 10 ListView padding
-                // = 58 — ~3px of slack, so the strip keeps its
-                // no-clipped-labels guarantee while reading
-                // clearly smaller than the ~79px tab bar beneath
-                // it (visual hierarchy: the strip is the child
-                // panel, the tab bar the mother panel).
-                //
-                // The tab swap animates INSIDE the strip only: a
-                // short fade between the two tile rows. Three
-                // details keep it from shaking the way the old
-                // cross-fade/slide did: (1) fade only — no slide,
-                // so labels never travel through each other;
-                // (2) the layoutBuilder stacks the outgoing row
-                // in a Positioned.fill, so ONLY the incoming row
-                // affects layout and the bar's size never moves;
-                // (3) the whole swap is clipped by the strip's
-                // rounded ClipRRect above, so nothing paints
-                // outside the bar. The ListView is keyed by tab,
-                // which also gives every tab a fresh scroll state
-                // — each tab's strip starts at its first tool, at
-                // offset 0, every time. Nothing outside the strip
-                // animates on a tab change (see the body builder).
-                child: SizedBox(
-                  height: _photoMode ? 96 : 56,
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 180),
-                    switchInCurve: Curves.easeOut,
-                    switchOutCurve: Curves.easeIn,
-                    layoutBuilder: (
-                      Widget? currentChild,
-                      List<Widget> previousChildren,
-                    ) {
-                      return Stack(
-                        alignment: Alignment.centerLeft,
-                        children: <Widget>[
-                          for (final Widget child in previousChildren)
-                            Positioned.fill(child: child),
-                          if (currentChild != null) currentChild,
-                        ],
-                      );
-                    },
-                    transitionBuilder:
-                        (Widget child, Animation<double> animation) {
-                      return FadeTransition(
-                        opacity: animation,
-                        child: child,
-                      );
-                    },
-                    // +92: photo tiles DISTRIBUTE across the
-                    // full width (mockup icon strip) instead of
-                    // packing left with dead space — a 1-tool
-                    // tab no longer looks empty. 360dp: Canvas
-                    // 5 tiles = 72dp each; Layers 7 = ~51dp.
-                    // Photo strip SCROLLS sideways at full
-                    // tile width (Sheroz 2026-12-22: 18 Adjust
-                    // tiles squeezed into one row truncated
-                    // every label). Family chips divide the
-                    // groups; full names, never ellipsis.
-                    child: _photoMode
-                        ? ListView(
-                            key: ValueKey<int>(_tab),
-                            scrollDirection: Axis.horizontal,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 7, vertical: 4),
-                            children: _stripTiles(),
-                          )
-                        : ListView(
-                            key: ValueKey<int>(_tab),
-                            scrollDirection: Axis.horizontal,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 7, vertical: 4),
-                            children: _stripTiles(),
-                          ),
-                  ),
-                ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// The strip's tiles for the selected tab. Edit leads with its
+  /// The child tiles for the selected mother tab. Edit leads with its
   /// real actions — Trim (video projects only; its sliders expand in
   /// the center stage above the strip), Split (at the playhead, on
   /// the timeline's clips model) and Import (a chooser once media
