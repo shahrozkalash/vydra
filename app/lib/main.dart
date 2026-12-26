@@ -14645,6 +14645,10 @@ class _EditorScreenState extends State<EditorScreen> {
                     Expanded(
                       child: _PanelShell(
                           oneBox: true,
+                          // Layers only (Sheroz 2026-12-27):
+                          // small header area, it was taking
+                          // too much space.
+                          compactHeader: active.id == 'photo-layers',
                           key: ValueKey<String>('panel-${active.id}'),
                           title: _sheetTitleForPanel(active.id),
                           expanded: panelExpanded,
@@ -18403,13 +18407,18 @@ class _EditorScreenState extends State<EditorScreen> {
     required List<Widget> children,
     bool studio = false,
     bool bare = false,
+    bool compactBare = false,
   }) {
     // Bare: the panel shell already shows the title in its
     // header row (one box, Sheroz 2026-12-27) — no second
     // card, no duplicated/clipped title inside.
     if (bare) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+        // Compact bare (Layers only): tighter top/bottom so
+        // the header + first row sit close together.
+        padding: compactBare
+            ? const EdgeInsets.fromLTRB(8, 1, 8, 4)
+            : const EdgeInsets.fromLTRB(10, 4, 10, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: children,
@@ -41842,6 +41851,7 @@ class _EditorScreenState extends State<EditorScreen> {
     return _aiCardShell(
       studio: true,
       bare: true,
+      compactBare: true,
       title: 'Layers',
       icon: Icons.layers,
       children: <Widget>[
@@ -41855,7 +41865,7 @@ class _EditorScreenState extends State<EditorScreen> {
               color: VydraColors.textSecondary,
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 4),
         ],
         if (topFirst.isEmpty)
           const Text(
@@ -41899,7 +41909,7 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool selected = layer.id == _selectedLayerId;
     return Container(
       key: ValueKey<String>(layer.id),
-      margin: const EdgeInsets.only(bottom: 3),
+      margin: const EdgeInsets.only(bottom: 2),
       decoration: BoxDecoration(
         // Studio panel (Phase 2): unselected rows ride the
         // panel flat; the selected row takes the blue wash
@@ -41917,16 +41927,16 @@ class _EditorScreenState extends State<EditorScreen> {
           ReorderableDragStartListener(
             index: topIndex,
             child: const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              padding: EdgeInsets.symmetric(horizontal: 3, vertical: 2),
               child: Icon(
                 Icons.drag_handle,
-                size: 15,
+                size: 13,
                 color: VydraColors.textTertiary,
               ),
             ),
           ),
           _layerThumb(layer),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           Expanded(
             child: GestureDetector(
               onTap: () {
@@ -41947,7 +41957,8 @@ class _EditorScreenState extends State<EditorScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 11.5,
+                      height: 1.1,
                       fontWeight:
                           selected ? FontWeight.w600 : FontWeight.w500,
                       color: VydraColors.textPrimary,
@@ -41959,7 +41970,8 @@ class _EditorScreenState extends State<EditorScreen> {
                     '${layer.blendMode != 'normal' ? ' · ${photoBlendLabel(layer.blendMode)}' : ''}'
                     '${layer.hasMask ? ' · mask' : ''}',
                     style: const TextStyle(
-                      fontSize: 10,
+                      fontSize: 9.5,
+                      height: 1.1,
                       color: VydraColors.textTertiary,
                     ),
                   ),
@@ -41970,12 +41982,12 @@ class _EditorScreenState extends State<EditorScreen> {
           IconButton(
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
             icon: Icon(
               layer.visible
                   ? Icons.visibility_outlined
                   : Icons.visibility_off_outlined,
-              size: 16,
+              size: 14,
             ),
             color: VydraColors.textSecondary,
             tooltip: layer.visible ? 'Hide layer' : 'Show layer',
@@ -41989,10 +42001,10 @@ class _EditorScreenState extends State<EditorScreen> {
           IconButton(
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
             icon: Icon(
               layer.locked ? Icons.lock_outline : Icons.lock_open_outlined,
-              size: 15,
+              size: 14,
             ),
             color: layer.locked
                 ? VydraColors.inkWhite
@@ -42006,9 +42018,12 @@ class _EditorScreenState extends State<EditorScreen> {
             },
           ),
           PopupMenuButton<String>(
+            padding: EdgeInsets.zero,
+            constraints:
+                const BoxConstraints(minWidth: 26, minHeight: 26),
             icon: const Icon(
               Icons.more_vert,
-              size: 16,
+              size: 14,
               color: VydraColors.textSecondary,
             ),
             onSelected: (String action) =>
@@ -42087,18 +42102,18 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Widget _layerThumb(PhotoLayer layer) {
-    const double size = 28;
+    const double size = 22;
     Widget inner;
     switch (layer.type) {
       case 'image':
         inner = layer.sourcePath == null
-            ? const Icon(Icons.image_outlined, size: 20)
+            ? const Icon(Icons.image_outlined, size: 15)
             : fileImage(
                 File(layer.sourcePath!),
                 fit: BoxFit.cover,
                 errorBuilder: (BuildContext context, Object error,
                     StackTrace? stackTrace) {
-                  return const Icon(Icons.broken_image_outlined, size: 20);
+                  return const Icon(Icons.broken_image_outlined, size: 15);
                 },
               );
       case 'text':
@@ -42106,7 +42121,7 @@ class _EditorScreenState extends State<EditorScreen> {
           child: Text(
             'T',
             style: TextStyle(
-              fontSize: 20,
+              fontSize: 14,
               fontWeight:
                   layer.bold ? FontWeight.bold : FontWeight.normal,
               color: Color(layer.colorArgb ?? 0xFFFFFFFF),
@@ -42116,8 +42131,8 @@ class _EditorScreenState extends State<EditorScreen> {
       case 'shape':
         inner = Center(
           child: Container(
-            width: 22,
-            height: 16,
+            width: 16,
+            height: 12,
             decoration: BoxDecoration(
               color: Color(layer.colorArgb ?? 0xFFFFFFFF),
               borderRadius: layer.shapeKind == 'ellipse'
@@ -42130,10 +42145,10 @@ class _EditorScreenState extends State<EditorScreen> {
         inner = Container(color: Color(layer.colorArgb ?? 0xFF000000));
       case 'adjustment':
         inner = const Center(
-          child: Icon(Icons.tune, size: 20, color: VydraColors.inkWhite),
+          child: Icon(Icons.tune, size: 15, color: VydraColors.inkWhite),
         );
       default:
-        inner = const Icon(Icons.layers, size: 20);
+        inner = const Icon(Icons.layers, size: 15);
     }
     return Container(
       decoration: BoxDecoration(
@@ -42141,7 +42156,7 @@ class _EditorScreenState extends State<EditorScreen> {
         border: Border.all(color: VydraColors.border),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(7),
+        borderRadius: BorderRadius.zero,
         child: SizedBox(width: size, height: size, child: inner),
       ),
     );
@@ -48824,7 +48839,13 @@ class _PanelShell extends StatefulWidget {
     required this.onToggleExpand,
     required this.child,
     this.oneBox = false,
+    this.compactHeader = false,
   });
+
+  /// Compact header (Layers only, Sheroz 2026-12-27): the
+  /// title + chevron row shrinks so it takes less space.
+  /// Every other panel keeps the standard header.
+  final bool compactHeader;
 
   /// ONE BOX (Sheroz's second sketch, 2026-12-26): the
   /// panel is not its own card above the mother bar — it
@@ -48891,7 +48912,9 @@ class _PanelShellState extends State<_PanelShell> {
             // expand/collapse chevron the shell has always
             // carried, now at the header row's right edge.
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 6, 2),
+              padding: widget.compactHeader
+                  ? const EdgeInsets.fromLTRB(10, 1, 2, 0)
+                  : const EdgeInsets.fromLTRB(16, 4, 6, 2),
               child: Row(
                 children: <Widget>[
                   Expanded(
@@ -48899,8 +48922,9 @@ class _PanelShellState extends State<_PanelShell> {
                       widget.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13.5,
+                      style: TextStyle(
+                        fontSize: widget.compactHeader ? 12 : 13.5,
+                        height: 1.1,
                         fontWeight: FontWeight.w600,
                         color: VydraColors.textPrimary,
                       ),
@@ -48909,11 +48933,11 @@ class _PanelShellState extends State<_PanelShell> {
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                      minWidth: 32,
-                      minHeight: 24,
+                    constraints: BoxConstraints(
+                      minWidth: widget.compactHeader ? 26 : 32,
+                      minHeight: widget.compactHeader ? 18 : 24,
                     ),
-                    iconSize: 20,
+                    iconSize: widget.compactHeader ? 16 : 20,
                     tooltip: widget.expanded
                         ? 'Collapse panel'
                         : 'Expand panel',

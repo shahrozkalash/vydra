@@ -48,9 +48,21 @@ void main() {
         greaterThan(80));
     final int row = main.indexOf('Widget _buildLayerRow');
     final String slice = main.substring(row, row + 2600);
-    expect(slice, contains('bottom: 3'));
+    expect(slice, contains('bottom: 2'));
     expect(slice, contains('VisualDensity.compact'));
-    expect(main, contains('const double size = 28'));
+    expect(main, contains('const double size = 22'));
+  });
+
+  test('layers header small, rows thinner (Sheroz 2026-12-27)', () {
+    // Compact header only for Layers, other panels standard.
+    expect(main, contains("compactHeader: active.id == 'photo-layers'"));
+    expect(main, contains('this.compactHeader = false'));
+    expect(main, contains('compactBare: true'));
+    final int row = main.indexOf('Widget _buildLayerRow');
+    final String slice = main.substring(row, row + 3200);
+    // Popup menu no longer drives row height at 48dp.
+    expect(slice, contains('minWidth: 26, minHeight: 26'));
+    expect(slice, isNot(contains('minWidth: 32, minHeight: 32')));
   });
 
   test('web picker cancel race hardened', () {
