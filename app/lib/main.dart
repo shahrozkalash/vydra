@@ -42027,23 +42027,33 @@ class _EditorScreenState extends State<EditorScreen> {
     final bool selected = layer.id == _selectedLayerId;
     // Sheroz 2026-12-27: layer LENGTH small — hard
     // 24dp row height, no vertical padding anywhere.
+    // Layers themselves are blurry glass with curved
+    // edges, same style as the ⋮ menu: frosted backdrop
+    // blur, translucent fill, rounded corners, subtle
+    // border. Selected row keeps its blue wash/hairline.
     return Container(
       key: ValueKey<String>(layer.id),
       height: 24,
-      margin: const EdgeInsets.only(bottom: 1),
-      decoration: BoxDecoration(
-        // Studio panel (Phase 2): unselected rows ride the
-        // panel flat; the selected row takes the blue wash
-        // with a blue hairline — the tab bar's selection
-        // language, one size down.
-        gradient: selected ? null : VydraColors.panelFlat,
-        color: selected ? VydraColors.accentSoft : null,
-        borderRadius: BorderRadius.zero,
-        border: Border.all(
-          color: selected ? VydraColors.accent : VydraColors.border,
-        ),
-      ),
-      child: Row(
+      margin: const EdgeInsets.only(bottom: 2),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Container(
+            decoration: BoxDecoration(
+              color: selected
+                  ? VydraColors.accentSoft
+                      .withValues(alpha: 0.55)
+                  : VydraColors.surfaceRaised
+                      .withValues(alpha: 0.40),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: selected
+                    ? VydraColors.accent
+                    : Colors.white.withValues(alpha: 0.18),
+              ),
+            ),
+            child: Row(
         children: <Widget>[
           ReorderableDragStartListener(
             index: topIndex,
@@ -42185,7 +42195,10 @@ class _EditorScreenState extends State<EditorScreen> {
               ),
             ),
           ),
-        ],
+            ],
+            ),
+          ),
+        ),
       ),
     );
   }
