@@ -168,6 +168,11 @@ void main() {
     expect(slice, contains('focusedBorder: InputBorder.none'));
     expect(slice, contains('autofocus: true'));
     expect(slice, isNot(contains('AlertDialog')));
+    // Leaving for another tool/mother closes it;
+    // shape/solid/text mutually exclusive.
+    expect(main, contains('_dismissPhotoAddTextIfOpen'));
+    expect(main, contains('void _onTabSelected(int index) {\n    _dismissPhotoAddTextIfOpen();'));
+    expect(main, contains('void _togglePhotoPanel(String panel) {\n    _dismissPhotoAddTextIfOpen();'));
   });
 
   test('add shape strong glass strip, no dark boxes '

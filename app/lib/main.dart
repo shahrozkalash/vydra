@@ -15033,6 +15033,7 @@ class _EditorScreenState extends State<EditorScreen> {
       _aiPanel != null;
 
   void _onTabSelected(int index) {
+    _dismissPhotoAddTextIfOpen();
     if (index == _tab && index != 5) {
       // Mother panel toggle (Sheroz's sketch), EVERY
       // surface on this bar — photo workspace and classic
@@ -37367,6 +37368,7 @@ class _EditorScreenState extends State<EditorScreen> {
   /// (its insert already committed, so one Undo removes the
   /// whole new layer) and the pen panel opens on it.
   void _openPenTool() {
+    _dismissPhotoAddTextIfOpen();
     final PhotoLayer? selected = _selectedPhotoLayer;
     if (selected != null && selected.type == 'path') {
       setState(() {
@@ -38229,6 +38231,7 @@ class _EditorScreenState extends State<EditorScreen> {
   // ---------------------------------------------------------------
 
   void _togglePhotoPanel(String panel) {
+    _dismissPhotoAddTextIfOpen();
     HapticFeedback.selectionClick();
     setState(() {
       // Leaving the pen tool drops its transient session
@@ -39380,6 +39383,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Future<void> _photoAddPhotoLayer() async {
+    _dismissPhotoAddTextIfOpen();
     if (_importing) return;
     if (_photoDoc == null) {
       _showSnack(context, 'Open a photo first, then add layers');
@@ -39450,6 +39454,19 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   void _closePhotoAddText() {
+    _photoAddTextFocus.unfocus();
+    setState(() {
+      _photoAddTextOpen = false;
+    });
+  }
+
+  /// Sheroz 2026-12-27: leaving Add Text for another
+  /// tool/mother must close the inline overlay —
+  /// "Type the text" stayed in the background behind
+  /// Add Solid. Pickers are mutually exclusive:
+  /// shape / solid / text, only one open at a time.
+  void _dismissPhotoAddTextIfOpen() {
+    if (!_photoAddTextOpen) return;
     _photoAddTextFocus.unfocus();
     setState(() {
       _photoAddTextOpen = false;
@@ -39595,6 +39612,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Future<void> _photoAddShapeLayer() async {
+    _dismissPhotoAddTextIfOpen();
     // Shape picker (Sheroz 2026-12-27): only shapes, no
     // names — ONE horizontal rounded STRONG blurry-
     // glass strip like the Solid colour strip (white
@@ -39975,6 +39993,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Future<void> _photoAddSolidLayer() async {
+    _dismissPhotoAddTextIfOpen();
     // Solid colour (Sheroz sketch 2026-12-27): ONE
     // horizontal rounded strip with colour circles
     // in a row, scrollable sideways for all colours,
