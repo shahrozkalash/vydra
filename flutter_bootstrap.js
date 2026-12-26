@@ -48,4 +48,23 @@ if (!window._flutter) {
 }
 _flutter.buildConfig = {"engineRevision":"9cd60c2018612c4602571f959abc20236181c996","wasmHashes":{"chromium/canvaskit.wasm":"e269e717aad848981ed07db8573b4f7923ccd557d2e696f2944f541f4ff3df9f","webparagraph/canvaskit.wasm":"01f0337c620a2afe20b92578ab5ec8db8e5bb6eccdef751d30bac9d1d683988e","skwasm.wasm":"eee8d9962314004a929380cfcc44ccdec7319710647529265fb9abd3a05cc2a7","skwasm_heavy.wasm":"7f038b46cf04e0237a80a506cfab62af7195d487a4a00949c99274737a88373b","wimp.wasm":"ff8c68c4930436f8b0e9e18d75e8dd643c4f0c6fc26acb52de6ed7196b05d113","canvaskit.wasm":"f3c2ff164f324217ebe1d84900110e425c0195fc63f34e8b58de842a047e0c1c"},"builds":[{"compileTarget":"dart2js","renderer":"canvaskit","mainJsPath":"main.dart.js"},{}]};
 
+// Cache-bust the app bundle itself (2026-12-27): GitHub
+// Pages serves main.dart.js with max-age=600, so a phone
+// that loaded the previous build kept the OLD UI for up
+// to 10 minutes after a deploy ("Nothing changed, same
+// again" — the deleted double panel kept showing). A
+// per-load query on mainJsPath forces the fresh bundle
+// every time; canvaskit assets are content-stable.
+try {
+  var builds = (_flutter.buildConfig && _flutter.buildConfig.builds) || [];
+  for (var i = 0; i < builds.length; i++) {
+    if (builds[i].mainJsPath) {
+      builds[i].mainJsPath +=
+        (builds[i].mainJsPath.indexOf('?') >= 0 ? '&' : '?') +
+        'v=' + Date.now();
+    }
+  }
+} catch (e) {
+  // Load anyway — cache-busting must never block startup.
+}
 _flutter.loader.load();
