@@ -86,14 +86,15 @@ void main() {
     final String slice = main.substring(chip, chip + 3400);
     expect(slice, contains('horizontal: 7, vertical: 2'));
     expect(slice, contains('fontSize: 10'));
-    // 5 options: clearly glass (Sheroz "Make these
-    // words glass") — translucent white frost
-    // gradient, blur 28, bright highlight border.
+    // 5 options: menu-style dark blurry glass
+    // (Sheroz: strong glass only for shapes, undo
+    // these) — surfaceRaised 0.55/0.72, blur 18,
+    // white border 0.18, radius 8.
     expect(slice, contains('BorderRadius.circular(8)'));
-    expect(slice, contains('selected ? 0.30 : 0.22'));
-    expect(slice, contains('selected ? 0.12 : 0.08'));
-    expect(slice, contains('Colors.white.withValues(alpha: 0.38)'));
-    expect(slice, contains('sigmaX: 28'));
+    expect(slice, contains('selected ? 0.72 : 0.55'));
+    expect(slice, contains('Colors.white.withValues(alpha: 0.18)'));
+    expect(slice, contains('sigmaX: 18'));
+    expect(slice, isNot(contains('selected ? 0.30 : 0.22')));
     expect(slice, isNot(contains('Color(0xFFDCEAF7)')));
     expect(slice, isNot(contains('Color(0xFFF2F8FF)')));
     expect(slice, contains('BackdropFilter'));
@@ -119,13 +120,13 @@ void main() {
         contains('top = origin.dy + box.size.height + 4'));
     expect(slice, isNot(contains('origin.dy - menuHeight')));
     expect(slice, contains('SingleChildScrollView'));
-    // Layer rows themselves: clearly glass (Sheroz
-    // "Make these words glass") — translucent white
-    // frost gradient, blur 28, highlight border.
+    // Layer rows: menu-style dark blurry glass
+    // (strong glass only for shapes) —
+    // surfaceRaised 0.55/0.72, blur 18, border 0.18.
     expect(slice, contains('BorderRadius.circular(10)'));
-    expect(slice, contains('selected ? 0.30 : 0.22'));
-    expect(slice, contains('Colors.white.withValues(alpha: 0.38)'));
-    expect(slice, contains('sigmaX: 28'));
+    expect(slice, contains('selected ? 0.72 : 0.55'));
+    expect(slice, contains('Colors.white.withValues(alpha: 0.18)'));
+    expect(slice, contains('sigmaX: 18'));
     expect(slice, isNot(contains('Color(0xFFDCEAF7)')));
     expect(slice, isNot(contains('Color(0xFFF2F8FF)')));
     expect(slice, isNot(contains('Color(0xFF10233F)')));
