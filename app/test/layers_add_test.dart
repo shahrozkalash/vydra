@@ -66,6 +66,13 @@ void main() {
     expect(slice, isNot(contains('minWidth: 32, minHeight: 32')));
   });
 
+  test('layers panel narrower by width (Sheroz 2026-12-27)', () {
+    // 72% of screen width, left-aligned; others full width.
+    expect(main, contains("active.id == 'photo-layers' ? 0.72 : 1.0"));
+    expect(main, contains('Alignment.centerLeft'));
+    expect(main, contains('FractionallySizedBox'));
+  });
+
   test('develop row small text, thinner (Sheroz 2026-12-27)', () {
     final int chip = main.indexOf('Widget _developChip');
     final String slice = main.substring(chip, chip + 900);

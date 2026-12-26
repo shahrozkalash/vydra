@@ -14643,7 +14643,20 @@ class _EditorScreenState extends State<EditorScreen> {
                     // rounded card) — panel + bar read as a
                     // single box, mother row at its bottom.
                     Expanded(
-                      child: _PanelShell(
+                      // Layers only (Sheroz 2026-12-27):
+                      // panel narrower by width — 72% of
+                      // screen, left-aligned, so preview/
+                      // background shows beside it. Every
+                      // other panel stays full width.
+                      child: Align(
+                        alignment: active.id == 'photo-layers'
+                            ? Alignment.centerLeft
+                            : Alignment.center,
+                        child: FractionallySizedBox(
+                          widthFactor:
+                              active.id == 'photo-layers' ? 0.72 : 1.0,
+                          heightFactor: 1.0,
+                          child: _PanelShell(
                           oneBox: true,
                           // Layers only (Sheroz 2026-12-27):
                           // no header area at all — removed.
@@ -14659,7 +14672,9 @@ class _EditorScreenState extends State<EditorScreen> {
                             });
                           },
                           child: active.panel,
+                          ),
                         ),
+                      ),
                     )
                   else if (active != null && nxPortrait)
                     // Tight Expanded (not loose flex): the panel
