@@ -31,7 +31,8 @@ Sketch photo: `workspace/user/files/1000270938_6_3n7w.jpg`
   The separate tools strip above the bar is merged into the
   bar: open state = pinned mother (60dp) | divider |
   scrolling children (`_photoStripTiles`, wiring unchanged,
-  family chips kept). Bar height constant (80 + padding =
+  family-chip pills removed later that night —
+  child rows show tools only, no blue divider pills). Bar height constant (80 + padding =
   92 clearance), so the preview never shrinks; the space
   the old strip used goes back to the stage/panel.
   Export is a direct mother — its surface is the export

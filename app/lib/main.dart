@@ -11125,10 +11125,8 @@ class _EditorScreenState extends State<EditorScreen> {
               onTap: () => _openGradePanelAt('light')),
           _wiredTile('live_filters', Icons.emoji_emotions_outlined, 'Live Filters'),
           _wiredTile('copy_edit', Icons.copy_all_outlined, 'Copy Edit'),
-          _stripFamilyChip('Colour'),
           _wiredTile('wb_fix', Icons.wb_sunny_outlined, 'White Balance Fix'),
           _wiredTile('studio_preset', Icons.photo_camera_front_outlined, 'Studio Preset'),
-          _stripFamilyChip('Effects'),
           _wiredTile('halftone', Icons.grain, 'Halftone'),
           _wiredTile('flare', Icons.flare, 'Flare'),
           _wiredTile('enhancer', Icons.auto_awesome, 'Enhancer'),
@@ -38259,21 +38257,6 @@ class _EditorScreenState extends State<EditorScreen> {
     });
   }
 
-  /// Family divider chip in the photo strip: big readable
-  /// group name, tools scroll under their family.
-  Widget _stripFamilyChip(String label) => Container(
-        margin: const EdgeInsets.fromLTRB(6, 18, 2, 18),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          gradient: VydraColors.primaryGradient,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Text(label,
-            style: const TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w800,
-                color: Colors.white)),
-      );
 
   List<Widget> _photoStripTiles() {
     final PhotoLayer? selected = _selectedPhotoLayer;
@@ -38328,7 +38311,6 @@ class _EditorScreenState extends State<EditorScreen> {
         ];
       case 1:
         return <Widget>[
-          _stripFamilyChip('Adjust'),
           _DockTile(
             alwaysLabel: true,
             icon: Icons.tune,
@@ -38376,7 +38358,6 @@ class _EditorScreenState extends State<EditorScreen> {
                   }
                 : null,
           ),
-          _stripFamilyChip('Face'),
           _DockTile(
             alwaysLabel: true,
             icon: Icons.auto_awesome,
@@ -38403,10 +38384,8 @@ class _EditorScreenState extends State<EditorScreen> {
           _wiredTile('hair_masking', Icons.content_cut, 'Hair Masking'),
           _wiredTile('lip_color', Icons.favorite_outline, 'Lip Color'),
           _wiredTile('portrait_retouch', Icons.portrait_outlined, 'Portrait Retouch'),
-          _stripFamilyChip('Colour'),
           _wiredTile('wb_fix', Icons.wb_sunny_outlined, 'White Balance Fix'),
           _wiredTile('studio_preset', Icons.photo_camera_front_outlined, 'Studio Preset'),
-          _stripFamilyChip('Effects'),
           _wiredTile('halftone', Icons.grain, 'Halftone'),
           _wiredTile('flare', Icons.flare, 'Flare'),
           _wiredTile('live_filters', Icons.emoji_emotions_outlined, 'Live Filters'),
