@@ -142,21 +142,27 @@ void main() {
 
   test('add text inline overlay, no dialog (Sheroz 2026-12-27)', () {
     final int fn = main.indexOf('void _photoAddTextLayer()');
-    final String slice = main.substring(fn, fn + 5200);
+    final String slice = main.substring(fn, fn + 7000);
     // NO dialog route at all: dialog hid the image
     // behind solid grey on web. Inline Stack overlay.
     expect(slice, isNot(contains('showGeneralDialog')));
     expect(slice, isNot(contains('showDialog')));
     expect(slice, isNot(contains('barrierColor')));
-    expect(slice, isNot(contains('BackdropFilter')));
+    // Glass buttons use BackdropFilter; the field itself has no box.
     expect(main, contains('bool _photoAddTextOpen = false'));
     expect(main, contains('if (_photoAddTextOpen) _buildPhotoAddTextOverlay()'));
     expect(main, contains('resizeToAvoidBottomInset: false'));
     expect(slice, contains("hintText: 'Type the text'"));
     expect(slice, contains("Text('Cancel'"));
     expect(slice, contains("Text('Add'"));
-    // 2 separate buttons, no shared panel, gap 12.
+    // 2 separate SMALL buttons, no shared panel, gap 12:
+    // 32dp height, fit-content width (no Expanded),
+    // 13pt text, right-aligned near the panel.
     expect(main, contains('const SizedBox(width: 12)'));
+    expect(slice, contains('mainAxisAlignment: MainAxisAlignment.end'));
+    expect(slice, contains('minimumSize: const Size(0, 32)'));
+    expect(slice, contains('fontSize: 13'));
+    expect(slice, isNot(contains('Expanded(')));
     expect(slice, isNot(contains('alpha: 0.85),\n                borderRadius')));
     expect(slice, contains('top: size.height * 0.22'));
     expect(slice,

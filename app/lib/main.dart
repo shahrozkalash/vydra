@@ -39540,16 +39540,17 @@ class _EditorScreenState extends State<EditorScreen> {
           // Down near the tool panel (92dp mother bar),
           // lifted above the keyboard when it is open.
           bottom: keyboard > 0 ? keyboard + 8 : 100,
-          // Sheroz 2026-12-27: 2 SEPARATE buttons,
-          // no shared panel container behind them —
-          // each its own glass rounded button, gap
-          // between.
+          // Sheroz 2026-12-27: 2 SEPARATE SMALL
+          // buttons, no shared panel — compact
+          // 32dp height, width fits content (not
+          // half-screen each), small 13pt text,
+          // right-aligned down near the panel.
           child: Material(
             color: Colors.transparent,
             child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
               children: <Widget>[
-                Expanded(
-                  child: ClipRRect(
+                ClipRRect(
                     borderRadius: BorderRadius.circular(10),
                     child: BackdropFilter(
                       filter: ui.ImageFilter.blur(
@@ -39566,18 +39567,23 @@ class _EditorScreenState extends State<EditorScreen> {
                         ),
                         child: TextButton(
                           onPressed: _closePhotoAddText,
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 32),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 18, vertical: 0),
+                            tapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                          ),
                           child: const Text('Cancel',
                               style: TextStyle(
-                                  fontSize: 14,
+                                  fontSize: 13,
                                   color: Colors.white)),
                         ),
                       ),
                     ),
-                  ),
                 ),
                 const SizedBox(width: 12),
-                Expanded(
-                  child: ClipRRect(
+                ClipRRect(
                     borderRadius: BorderRadius.circular(10),
                     child: BackdropFilter(
                       filter: ui.ImageFilter.blur(
@@ -39594,14 +39600,20 @@ class _EditorScreenState extends State<EditorScreen> {
                         ),
                         child: TextButton(
                           onPressed: _commitPhotoAddText,
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 32),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 18, vertical: 0),
+                            tapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                          ),
                           child: const Text('Add',
                               style: TextStyle(
-                                  fontSize: 14,
+                                  fontSize: 13,
                                   color: VydraColors.onAccent)),
                         ),
                       ),
                     ),
-                  ),
                 ),
               ],
             ),
