@@ -25,6 +25,11 @@ class AppSettings extends ChangeNotifier {
   /// 5 seconds the first time Layers opens, then never again.
   bool layersHintSeen = false;
 
+  /// Double Exposure description (Sheroz, 2026-12-27):
+  /// shown once for 5 seconds the first time the panel
+  /// opens, then never again.
+  bool doubleExposureHintSeen = false;
+
   Future<File> _file() async {
     final Directory dir = await getApplicationDocumentsDirectory();
     return File('${dir.path}/vydra_settings.json');
@@ -42,6 +47,8 @@ class AppSettings extends ChangeNotifier {
         if (decoded is Map<String, dynamic>) {
           hapticsOn = decoded['hapticsOn'] as bool? ?? true;
           layersHintSeen = decoded['layersHintSeen'] as bool? ?? false;
+          doubleExposureHintSeen =
+              decoded['doubleExposureHintSeen'] as bool? ?? false;
         }
       }
     } catch (_) {
@@ -57,6 +64,7 @@ class AppSettings extends ChangeNotifier {
         jsonEncode(<String, dynamic>{
           'hapticsOn': hapticsOn,
           'layersHintSeen': layersHintSeen,
+          'doubleExposureHintSeen': doubleExposureHintSeen,
         }),
       );
     } catch (_) {
@@ -74,6 +82,13 @@ class AppSettings extends ChangeNotifier {
   Future<void> markLayersHintSeen() async {
     if (layersHintSeen) return;
     layersHintSeen = true;
+    await _save();
+  }
+
+  /// Marks the one-time Double Exposure description seen.
+  Future<void> markDoubleExposureHintSeen() async {
+    if (doubleExposureHintSeen) return;
+    doubleExposureHintSeen = true;
     await _save();
   }
 }

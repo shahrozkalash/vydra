@@ -11,6 +11,8 @@ void main() {
   final String main = File('lib/main.dart').readAsStringSync();
   final String web =
       File('lib/web_media_web.dart').readAsStringSync();
+  final String settings =
+      File('lib/app_settings.dart').readAsStringSync();
 
   test('photo panels use bare shell (no duplicate title)', () {
     expect(main, contains('bool bare = false'));
@@ -210,6 +212,19 @@ void main() {
     expect(slice, isNot(contains("'Cancel'")));
     expect(slice, contains('0xFF3366CC'));
     expect(slice, contains('0xFF9E9E9E'));
+  });
+
+  test('double exposure description once only, 5s, persisted '
+      '(Sheroz 2026-12-27)', () {
+    final int fn = main.indexOf('Widget _buildDoubleExposurePanel()');
+    final String slice = main.substring(fn, fn + 3000);
+    expect(main, contains('_armDoubleExposureHint()'));
+    expect(slice, contains('if (_doubleExposureHintVisible)'));
+    expect(slice, contains("title: 'Double Exposure'"));
+    expect(main,
+        contains('Timer(const Duration(seconds: 5)'));
+    expect(settings, contains('doubleExposureHintSeen'));
+    expect(settings, contains('markDoubleExposureHintSeen'));
   });
 
   test('web picker cancel race hardened', () {

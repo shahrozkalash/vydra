@@ -4742,6 +4742,7 @@ class _EditorScreenState extends State<EditorScreen> {
     _gradeStillTimer?.cancel();
     _photoPreviewTimer?.cancel();
     _layersHintTimer?.cancel();
+    _doubleExposureHintTimer?.cancel();
     _scopesTimer?.cancel();
     _controller?.dispose();
     for (final _TrackPlayer player in <_TrackPlayer>[
@@ -15344,6 +15345,9 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _layersHintVisible = false;
   bool _layersHintArmed = false;
   Timer? _layersHintTimer;
+  bool _doubleExposureHintVisible = false;
+  bool _doubleExposureHintArmed = false;
+  Timer? _doubleExposureHintTimer;
 
   /// Which photo panel is open: 'layers' | 'adjust' | 'mask' |
   /// 'text' | 'canvas' | 'double' | 'pen' — the panels render under the
@@ -46134,7 +46138,32 @@ class _EditorScreenState extends State<EditorScreen> {
     _commitPhotoDoc();
   }
 
+  /// Arms the one-time Double Exposure description: first
+  /// open ever it shows for 5 seconds, then hides and the
+  /// persisted flag means it never appears again. Title
+  /// and controls always stay.
+  void _armDoubleExposureHint() {
+    if (_doubleExposureHintArmed) return;
+    _doubleExposureHintArmed = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await AppSettings.instance.load();
+      if (!mounted ||
+          AppSettings.instance.doubleExposureHintSeen) {
+        return;
+      }
+      setState(() => _doubleExposureHintVisible = true);
+      AppSettings.instance.markDoubleExposureHintSeen();
+      _doubleExposureHintTimer =
+          Timer(const Duration(seconds: 5), () {
+        if (mounted) {
+          setState(() => _doubleExposureHintVisible = false);
+        }
+      });
+    });
+  }
+
   Widget _buildDoubleExposurePanel() {
+    _armDoubleExposureHint();
     final PhotoLayer? layer = _doubleExposureLayer;
     Widget stepRow(int n, String text, Widget? action) {
       return Padding(
@@ -46190,18 +46219,20 @@ class _EditorScreenState extends State<EditorScreen> {
       title: 'Double Exposure',
       icon: Icons.exposure_outlined,
       children: <Widget>[
-        const Text(
-          'A double exposure is just the layer stack, guided: '
-          'a second photo over the first, blended, with its '
-          'edges painted away by a mask. Every step below is a '
-          'real layer edit you can undo or keep adjusting in '
-          'the Layers panel.',
-          style: TextStyle(
-            fontSize: 12,
-            color: VydraColors.textSecondary,
+        if (_doubleExposureHintVisible) ...<Widget>[
+          const Text(
+            'A double exposure is just the layer stack, guided: '
+            'a second photo over the first, blended, with its '
+            'edges painted away by a mask. Every step below is a '
+            'real layer edit you can undo or keep adjusting in '
+            'the Layers panel.',
+            style: TextStyle(
+              fontSize: 12,
+              color: VydraColors.textSecondary,
+            ),
           ),
-        ),
-        const SizedBox(height: 10),
+          const SizedBox(height: 10),
+        ],
         stepRow(
           1,
           layer == null
