@@ -217,7 +217,7 @@ void main() {
   test('double exposure description once only, 5s, persisted '
       '(Sheroz 2026-12-27)', () {
     final int fn = main.indexOf('Widget _buildDoubleExposurePanel()');
-    final String slice = main.substring(fn, fn + 3000);
+    final String slice = main.substring(fn, fn + 4500);
     expect(main, contains('_armDoubleExposureHint()'));
     expect(slice, contains('if (_doubleExposureHintVisible)'));
     expect(slice, contains("title: 'Double Exposure'"));
@@ -225,6 +225,12 @@ void main() {
         contains('Timer(const Duration(seconds: 5)'));
     expect(settings, contains('doubleExposureHintSeen'));
     expect(settings, contains('markDoubleExposureHintSeen'));
+    // Three small buttons in a row + Strength beside.
+    expect(slice, contains("'Add another'"));
+    expect(slice, contains("'Fit to canvas'"));
+    expect(slice, contains("'Mask brush'"));
+    expect(slice, contains("'Strength'"));
+    expect(slice, contains('minimumSize: const Size(0, 32)'));
   });
 
   test('web picker cancel race hardened', () {

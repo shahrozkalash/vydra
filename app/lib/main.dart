@@ -46165,51 +46165,30 @@ class _EditorScreenState extends State<EditorScreen> {
   Widget _buildDoubleExposurePanel() {
     _armDoubleExposureHint();
     final PhotoLayer? layer = _doubleExposureLayer;
-    Widget stepRow(int n, String text, Widget? action) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Container(
-              width: 22,
-              height: 22,
-              decoration: const BoxDecoration(
-                color: VydraColors.surfaceOverlay,
-                shape: BoxShape.circle,
-              ),
-              child: Center(
-                child: Text(
-                  '$n',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: VydraColors.inkWhite,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    text,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: VydraColors.textSecondary,
-                    ),
-                  ),
-                  if (action != null) ...<Widget>[
-                    const SizedBox(height: 6),
-                    action,
-                  ],
-                ],
-              ),
-            ),
-          ],
+
+    // Sheroz 2026-12-27: three SMALL buttons in one row
+    // so Strength fits beside/under them without big
+    // vertical space. Short labels, 32dp height.
+    Widget smallButton(
+        IconData icon, String label, VoidCallback? onPressed) {
+      return FilledButton.icon(
+        onPressed: onPressed,
+        style: FilledButton.styleFrom(
+          backgroundColor: VydraColors.panelOverlay,
+          foregroundColor: VydraColors.textPrimary,
+          minimumSize: const Size(0, 32),
+          padding: const EdgeInsets.symmetric(
+              horizontal: 8, vertical: 0),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          textStyle: const TextStyle(
+              fontSize: 12, fontWeight: FontWeight.w600),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+            side: const BorderSide(color: VydraColors.border),
+          ),
         ),
+        icon: Icon(icon, size: 14),
+        label: Text(label, maxLines: 1),
       );
     }
 
@@ -46231,74 +46210,89 @@ class _EditorScreenState extends State<EditorScreen> {
               color: VydraColors.textSecondary,
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
         ],
-        stepRow(
-          1,
-          layer == null
-              ? 'Add the second photo — it lands on top, '
-                  'blended with Screen.'
-              : 'Second photo added as the “${layer.name}” '
-                  'layer. Add another to stack a third.',
-          PanelButton.icon(
-            onPressed: _importing ? null : _doubleExposureAddPhoto,
-            icon: const Icon(Icons.add_photo_alternate_outlined, size: 16),
-            label: Text(layer == null ? 'Add photo' : 'Add another'),
-          ),
-        ),
-        stepRow(
-          2,
-          'Fit it to the canvas — cover the whole frame, '
-          'centred, no letterbox.',
-          PanelButton.icon(
-            onPressed: layer == null ? null : _doubleExposureFit,
-            icon: const Icon(Icons.fit_screen_outlined, size: 16),
-            label: const Text('Fit to canvas'),
-          ),
-        ),
-        stepRow(
-          3,
-          'Blend the edges — paint the mask so the second '
-          'photo melts into the first.',
-          PanelButton.icon(
-            onPressed: layer == null
-                ? null
-                : () {
-                    setState(() {
-                      _selectedLayerId = layer.id;
-                      _tab = 2;
-                      _photoPanel = 'mask';
-                    });
-                  },
-            icon: const Icon(Icons.brush, size: 16),
-            label: const Text('Open the mask brush'),
-          ),
-        ),
-        if (layer != null) ...<Widget>[
-          const SizedBox(height: 2),
-          _photoSliderRow(
-            'Strength',
-            layer.opacity * 100,
-            0,
-            100,
-            '${(layer.opacity * 100).round()}%',
-            (double v) {
-              setState(() {
-                _setPhotoLayer(layer.copyWith(opacity: v / 100));
-              });
-              _schedulePhotoPreview();
-            },
-            onChangeEnd: (_) => _commitPhotoDoc(),
-          ),
-          const Text(
-            'Tip: try Multiply or Overlay in the Adjust tab '
-            'for a moodier blend than Screen.',
-            style: TextStyle(
-              fontSize: 12,
-              color: VydraColors.textTertiary,
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: smallButton(
+                Icons.add_photo_alternate_outlined,
+                layer == null ? 'Add photo' : 'Add another',
+                _importing ? null : _doubleExposureAddPhoto,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: 6),
+            Expanded(
+              child: smallButton(
+                Icons.fit_screen_outlined,
+                'Fit to canvas',
+                layer == null ? null : _doubleExposureFit,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: smallButton(
+                Icons.brush,
+                'Mask brush',
+                layer == null
+                    ? null
+                    : () {
+                        setState(() {
+                          _selectedLayerId = layer.id;
+                          _tab = 2;
+                          _photoPanel = 'mask';
+                        });
+                      },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Row(
+          children: <Widget>[
+            const Text(
+              'Strength',
+              style: TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 3,
+                  thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 7),
+                  overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 14),
+                ),
+                child: Slider(
+                  value: (layer?.opacity ?? 0.85) * 100,
+                  min: 0,
+                  max: 100,
+                  onChanged: layer == null
+                      ? null
+                      : (double v) {
+                          setState(() {
+                            _setPhotoLayer(
+                                layer.copyWith(opacity: v / 100));
+                          });
+                          _schedulePhotoPreview();
+                        },
+                  onChangeEnd:
+                      layer == null ? null : (_) => _commitPhotoDoc(),
+                ),
+              ),
+            ),
+            Text(
+              '${((layer?.opacity ?? 0.85) * 100).round()}%',
+              style: const TextStyle(
+                fontSize: 12,
+                color: VydraColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }
