@@ -42195,6 +42195,10 @@ class _EditorScreenState extends State<EditorScreen> {
   /// glass with curved edges — frosted backdrop blur,
   /// translucent dark fill, 16dp rounded corners, subtle
   /// border. Items stay big and readable (40dp rows).
+  /// It opens DOWNWARD from the ⋮ button, over the panel
+  /// area below the layer row — never upward over the
+  /// photo. If space below is short, the menu height is
+  /// capped to the screen and its items scroll.
   Future<void> _showPhotoLayerGlassMenu(
       BuildContext btnContext, PhotoLayer layer) async {
     final RenderBox? box =
@@ -42202,14 +42206,10 @@ class _EditorScreenState extends State<EditorScreen> {
     final Size screen = MediaQuery.of(btnContext).size;
     double top = 120;
     double right = 8;
-    final double menuHeight =
-        (layer.type == 'image' ? 6 : 5) * 40.0 + 12;
     if (box != null && box.hasSize) {
       final Offset origin = box.localToGlobal(Offset.zero);
+      // Always downward: directly below the ⋮ button.
       top = origin.dy + box.size.height + 4;
-      if (top + menuHeight > screen.height - 8) {
-        top = math.max(8.0, origin.dy - menuHeight - 4);
-      }
       right = math.max(
           8.0,
           math.min(screen.width - origin.dx - box.size.width,
@@ -42257,7 +42257,13 @@ class _EditorScreenState extends State<EditorScreen> {
                       ),
                       padding:
                           const EdgeInsets.symmetric(vertical: 6),
-                      child: Column(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: math.max(
+                              48.0, screen.height - top - 20),
+                        ),
+                        child: SingleChildScrollView(
+                          child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment:
                             CrossAxisAlignment.stretch,
@@ -42290,6 +42296,8 @@ class _EditorScreenState extends State<EditorScreen> {
                               ),
                             ),
                         ],
+                          ),
+                        ),
                       ),
                     ),
                   ),

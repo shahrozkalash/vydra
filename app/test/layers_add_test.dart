@@ -102,6 +102,11 @@ void main() {
     expect(slice, contains('withValues(alpha: 0.55)'));
     expect(slice, contains('width: 220'));
     expect(slice, contains('height: 40'));
+    // Opens DOWNWARD below the ⋮ button, never upward.
+    expect(slice,
+        contains('top = origin.dy + box.size.height + 4'));
+    expect(slice, isNot(contains('origin.dy - menuHeight')));
+    expect(slice, contains('SingleChildScrollView'));
     expect(slice, contains('fontSize: 14'));
     for (final String label in <String>[
       'Rename', 'Replace image', 'Duplicate',
