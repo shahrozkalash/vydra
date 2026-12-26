@@ -91,6 +91,24 @@ void main() {
         contains('fromLTRB(8, 2, 8, 2)'));
   });
 
+  test('layer 3-dots menu is BIG, not clipped (Sheroz 2026-12-27)', () {
+    final int row = main.indexOf('Widget _buildLayerRow');
+    final String slice = main.substring(row, row + 9000);
+    // Menu constraints size the MENU: must be large.
+    expect(slice, contains('minWidth: 200, maxWidth: 220'));
+    expect(slice, isNot(contains(
+        'constraints: const BoxConstraints(\n                minWidth: 18, minHeight: 18, maxWidth: 18, maxHeight: 18),\n            icon: const Icon(\n              Icons.more_vert')));
+    expect('height: 40'.allMatches(slice).length, greaterThanOrEqualTo(5));
+    expect(slice, contains('fontSize: 14'));
+    expect(slice, contains('PopupMenuPosition.under'));
+    for (final String label in <String>[
+      'Rename', 'Replace image', 'Duplicate',
+      'Flip horizontal', 'Flip vertical', 'Delete layer',
+    ]) {
+      expect(slice, contains(label));
+    }
+  });
+
   test('web picker cancel race hardened', () {
     expect(web, contains('milliseconds: 2000'));
   });

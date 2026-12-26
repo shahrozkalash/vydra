@@ -42048,9 +42048,22 @@ class _EditorScreenState extends State<EditorScreen> {
             width: 18,
             height: 18,
             child: PopupMenuButton<String>(
+            // Sheroz 2026-12-27: the ⋮ menu must be BIG.
+            // NOTE: PopupMenuButton.constraints sizes the
+            // MENU, not the button — the old 18x18 cap
+            // shrank the menu to a tiny clipped box.
+            // Button stays 18 via the SizedBox above;
+            // menu is a proper large readable panel.
             padding: EdgeInsets.zero,
+            color: VydraColors.surfaceRaised,
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.zero,
+              side: BorderSide(color: VydraColors.border),
+            ),
             constraints: const BoxConstraints(
-                minWidth: 18, minHeight: 18, maxWidth: 18, maxHeight: 18),
+                minWidth: 200, maxWidth: 220),
+            position: PopupMenuPosition.under,
+            offset: const Offset(-184, 4),
             icon: const Icon(
               Icons.more_vert,
               size: 11,
@@ -42062,28 +42075,58 @@ class _EditorScreenState extends State<EditorScreen> {
                 <PopupMenuEntry<String>>[
               const PopupMenuItem<String>(
                 value: 'rename',
-                child: Text('Rename'),
+                height: 40,
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                child: Text('Rename',
+                    style: TextStyle(
+                        fontSize: 14,
+                        color: VydraColors.textPrimary)),
               ),
               if (layer.type == 'image')
                 const PopupMenuItem<String>(
                   value: 'replace',
-                  child: Text('Replace image…'),
+                  height: 40,
+                  padding: EdgeInsets.symmetric(horizontal: 16),
+                  child: Text('Replace image…',
+                      style: TextStyle(
+                          fontSize: 14,
+                          color: VydraColors.textPrimary)),
                 ),
               const PopupMenuItem<String>(
                 value: 'duplicate',
-                child: Text('Duplicate'),
+                height: 40,
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                child: Text('Duplicate',
+                    style: TextStyle(
+                        fontSize: 14,
+                        color: VydraColors.textPrimary)),
               ),
               const PopupMenuItem<String>(
                 value: 'flipH',
-                child: Text('Flip horizontal'),
+                height: 40,
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                child: Text('Flip horizontal',
+                    style: TextStyle(
+                        fontSize: 14,
+                        color: VydraColors.textPrimary)),
               ),
               const PopupMenuItem<String>(
                 value: 'flipV',
-                child: Text('Flip vertical'),
+                height: 40,
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                child: Text('Flip vertical',
+                    style: TextStyle(
+                        fontSize: 14,
+                        color: VydraColors.textPrimary)),
               ),
               const PopupMenuItem<String>(
                 value: 'delete',
-                child: Text('Delete layer'),
+                height: 40,
+                padding: EdgeInsets.symmetric(horizontal: 16),
+                child: Text('Delete layer',
+                    style: TextStyle(
+                        fontSize: 14,
+                        color: VydraColors.textPrimary)),
               ),
             ],
             ),
