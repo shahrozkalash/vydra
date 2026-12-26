@@ -47,13 +47,32 @@ void main() {
 
   test('photo: bar height constant, preview never shrinks', () {
     final int bar = main.indexOf('Widget _buildNavBar()');
-    final String slice = main.substring(bar, bar + 3400);
+    final String slice = main.substring(bar, bar + 4400);
     expect('height: 80'.allMatches(slice).length, 2);
     expect(main, contains('const SizedBox(height: 92)'));
   });
 
   test('design: pinned mother icon returns to tool row', () {
-    expect(design, contains("'Back to tools'"));
     expect(design, contains('Icons.layers_outlined'));
+    expect(design, contains('Bottom row of the one box'));
+  });
+
+  // Second sketch (2026-12-26): "I don't want 2 box. It
+  // should be like this 1 box." An open tool panel must
+  // merge flush into the mother bar — one surface, no
+  // rounded card floating above a separate bar.
+  test('one box: panel merges flush into mother bar', () {
+    // All panel shells in the portrait editors are one-box.
+    expect('oneBox: true'.allMatches(main).length, 4);
+    expect(main, contains('final bool oneBox;'));
+    // No margin padding around the open panel any more.
+    expect(main, isNot(contains('EdgeInsets.fromLTRB(10, 4, 10, 4)')));
+    expect(main, isNot(contains('EdgeInsets.fromLTRB(8, 6, 8, 2)')));
+    // Bar drops its top border when a panel sits on it.
+    expect('panelAbove'.allMatches(main).length,
+        greaterThanOrEqualTo(4));
+    // One-box shell: bar gradient, square corners, no handle.
+    expect(main, contains('gradient: VydraColors.barGradient'));
+    expect(main, contains('if (!widget.oneBox)'));
   });
 }

@@ -66,3 +66,24 @@ tests `app/test/mother_panel_test.dart` (new) and
 `app/test/photo_strip_layout_test.dart` (updated), brace/
 paren balance, full diff review. CI compile + Sheroz's Oppo
 eye are the remaining gates. Not pushed.
+
+## Second sketch — ONE BOX (2026-12-26 night)
+
+Photo: `workspace/user/files/1000270947_8_eos6.jpg`
+("Still it's like these — I don't want 2 box. It should
+be like this 1 box… exactly like for all mother tools").
+
+What was still 2 boxes: tapping a child tool opened its
+control panel as a separate rounded card (own border,
+margins, drag handle) stacked above the mother bar.
+Fixed everywhere the panel opens (Video, Photo,
+Inspector, panel slot): the panel now sits flush on the
+mother bar, shares the bar gradient, square corners, no
+margins, no drag handle, and the bar drops its top
+border — panel + pinned mother | divider | child tools
+are one single box, mother row at its bottom.
+Design: panel already replaced the tool row (one box);
+pinned mother moved to the panel's bottom row to match.
+Audio Studio: inspector tabs + body are already one
+container; toolbar row above lanes is transparent, not
+a box — unchanged.

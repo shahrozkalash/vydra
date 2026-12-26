@@ -994,17 +994,24 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
     );
   }
 
-  /// Mother panel (Sheroz's sketch, 2026-12-26): opening
-  /// a panel already hides the whole tool row; the mother
-  /// tool's icon stays pinned at the header's left behind
-  /// a divider, and tapping it (or X) brings the tool row
-  /// back.
+  /// Mother panel, ONE BOX (Sheroz's sketches, 2026-12-26):
+  /// opening a panel hides the whole tool row — there is
+  /// never a second box. The panel is the one box: its
+  /// tools fill the top, and the bottom row is the pinned
+  /// mother | divider | panel name. Tap the pinned mother
+  /// (or X) and all mother tools return.
   Widget _panelShell(String title, Widget child) {
     final IconData icon = switch (title) {
       'TEMPLATES' => Icons.dashboard_customize_outlined,
       'CANVAS' => Icons.aspect_ratio,
       'LAYERS' => Icons.layers_outlined,
       _ => Icons.tune,
+    };
+    final String mother = switch (title) {
+      'TEMPLATES' => 'Templates',
+      'CANVAS' => 'Canvas',
+      'LAYERS' => 'Layers',
+      _ => 'Edit',
     };
     return Container(
       height: 320,
@@ -1017,26 +1024,43 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 6, 2),
+            Expanded(child: child),
+            // Bottom row of the one box: pinned mother.
+            SizedBox(
+              height: 56,
               child: Row(
                 children: <Widget>[
-                  IconButton(
-                    tooltip: 'Back to tools',
-                    icon: Icon(icon, size: 20),
-                    color: VydraColors.inkWhite,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(
-                        minWidth: 36, minHeight: 36),
-                    onPressed: () =>
-                        setState(() => _panel = null),
+                  SizedBox(
+                    width: 64,
+                    child: InkWell(
+                      onTap: () =>
+                          setState(() => _panel = null),
+                      child: Column(
+                        mainAxisAlignment:
+                            MainAxisAlignment.center,
+                        children: <Widget>[
+                          Icon(icon,
+                              size: 20,
+                              color: VydraColors.inkWhite),
+                          const SizedBox(height: 2),
+                          Text(mother,
+                              maxLines: 1,
+                              style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                  color:
+                                      VydraColors.inkWhite)),
+                        ],
+                      ),
+                    ),
                   ),
                   Container(
                     width: 1,
-                    height: 22,
-                    margin: const EdgeInsets.only(right: 12),
+                    margin: const EdgeInsets.symmetric(
+                        vertical: 10),
                     color: VydraColors.border,
                   ),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Text(title,
                         style: const TextStyle(
@@ -1054,7 +1078,6 @@ class _DesignSpaceScreenState extends State<DesignSpaceScreen> {
                 ],
               ),
             ),
-            Expanded(child: child),
           ],
         ),
       ),

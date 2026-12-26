@@ -11198,8 +11198,17 @@ class _EditorScreenState extends State<EditorScreen> {
   /// states — the preview above never moves or shrinks.
   Widget _buildNxFamilyBar() {
     final String? family = _nxFamily;
+    // ONE BOX (Sheroz's second sketch, 2026-12-26): when a
+    // tool panel is open above this bar, panel + bar are a
+    // single surface — same gradient, no border line and no
+    // gap between them. The bar is the bottom row of that
+    // one box: pinned mother | divider | its tools.
+    final bool panelAbove =
+        _activePanel() != null || _nxPortraitInspectorOpen;
     return Container(
-      decoration: vydraBarDecoration(topEdge: true),
+      decoration: panelAbove
+          ? const BoxDecoration(gradient: VydraColors.barGradient)
+          : vydraBarDecoration(topEdge: true),
       padding: const EdgeInsets.fromLTRB(6, 5, 6, 7),
       child: AnimatedSwitcher(
         duration: const Duration(milliseconds: 180),
@@ -14405,9 +14414,8 @@ class _EditorScreenState extends State<EditorScreen> {
     return Flexible(
       flex: expanded ? 3 : 9,
       fit: FlexFit.loose,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
-        child: _PanelShell(
+      child: _PanelShell(
+          oneBox: true,
           key: ValueKey<String>('panel-$id'),
           title: _sheetTitleForPanel(id),
           expanded: expanded,
@@ -14418,7 +14426,6 @@ class _EditorScreenState extends State<EditorScreen> {
           },
           child: panel,
         ),
-      ),
     );
   }
 
@@ -14583,11 +14590,13 @@ class _EditorScreenState extends State<EditorScreen> {
                   else
                     _buildStageInfoRow(portraitMockup: nxPortrait),
                   if (active != null && _photoMode)
+                    // ONE BOX: the panel sits flush on the
+                    // mother bar below it (no margins, no
+                    // rounded card) — panel + bar read as a
+                    // single box, mother row at its bottom.
                     Expanded(
-                      child: Padding(
-                        padding:
-                            const EdgeInsets.fromLTRB(10, 4, 10, 4),
-                        child: _PanelShell(
+                      child: _PanelShell(
+                          oneBox: true,
                           key: ValueKey<String>('panel-${active.id}'),
                           title: _sheetTitleForPanel(active.id),
                           expanded: panelExpanded,
@@ -14599,7 +14608,6 @@ class _EditorScreenState extends State<EditorScreen> {
                           },
                           child: active.panel,
                         ),
-                      ),
                     )
                   else if (active != null && nxPortrait)
                     // Tight Expanded (not loose flex): the panel
@@ -14607,10 +14615,8 @@ class _EditorScreenState extends State<EditorScreen> {
                     // timeline, so Trim Start+End are fully
                     // visible, never hidden behind the timeline.
                     Expanded(
-                      child: Padding(
-                        padding:
-                            const EdgeInsets.fromLTRB(8, 6, 8, 2),
-                        child: _PanelShell(
+                      child: _PanelShell(
+                          oneBox: true,
                           key: ValueKey<String>('panel-${active.id}'),
                           title: _sheetTitleForPanel(active.id),
                           expanded: panelExpanded,
@@ -14622,16 +14628,13 @@ class _EditorScreenState extends State<EditorScreen> {
                           },
                           child: active.panel,
                         ),
-                      ),
                     )
                   else if (active != null)
                     _panelSlot(active.id, active.panel, panelExpanded)
                   else if (nxPortrait && _nxPortraitInspectorOpen)
                     Expanded(
-                      child: Padding(
-                        padding:
-                            const EdgeInsets.fromLTRB(8, 6, 8, 2),
-                        child: _PanelShell(
+                      child: _PanelShell(
+                          oneBox: true,
                           key: const ValueKey<String>('panel-inspector'),
                           title: 'Inspector',
                           expanded: panelExpanded,
@@ -14643,7 +14646,6 @@ class _EditorScreenState extends State<EditorScreen> {
                           },
                           child: _buildNxInspector(embedded: true),
                         ),
-                      ),
                     )
                   else if (nxPortrait)
                     // Mockup 02 main state: NO inspector strip
@@ -14808,8 +14810,14 @@ class _EditorScreenState extends State<EditorScreen> {
     // the preview never shrinks.
     final bool childrenOpen =
         _photoMode && _photoFamilyOpen && _tab != 5;
+    // ONE BOX (Sheroz's second sketch, 2026-12-26): an open
+    // tool panel above + this bar = one surface, no border
+    // line between them; this bar is its bottom row.
+    final bool panelAbove = _tab != 5 && _activePanel() != null;
     return Container(
-      decoration: vydraBarDecoration(topEdge: true),
+      decoration: panelAbove
+          ? const BoxDecoration(gradient: VydraColors.barGradient)
+          : vydraBarDecoration(topEdge: true),
       padding: const EdgeInsets.fromLTRB(4, 5, 4, 7),
       child: AnimatedSwitcher(
         duration: const Duration(milliseconds: 180),
@@ -48903,7 +48911,15 @@ class _PanelShell extends StatefulWidget {
     required this.expanded,
     required this.onToggleExpand,
     required this.child,
+    this.oneBox = false,
   });
+
+  /// ONE BOX (Sheroz's second sketch, 2026-12-26): the
+  /// panel is not its own card above the mother bar — it
+  /// shares the bar's gradient, has no radius/border of
+  /// its own (only the top hairline), and sits flush on
+  /// the bar, so panel + pinned-mother row are one box.
+  final bool oneBox;
 
   /// The tool's name, shown in the sheet's header row.
   final String title;
@@ -48927,9 +48943,18 @@ class _PanelShellState extends State<_PanelShell> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      decoration: vydraPanelDecoration(radius: VydraRadii.sheet),
+      decoration: widget.oneBox
+          ? const BoxDecoration(
+              gradient: VydraColors.barGradient,
+              border: Border(
+                top: BorderSide(color: VydraColors.borderBlue),
+              ),
+            )
+          : vydraPanelDecoration(radius: VydraRadii.sheet),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(VydraRadii.sheet),
+        borderRadius: widget.oneBox
+            ? BorderRadius.zero
+            : BorderRadius.circular(VydraRadii.sheet),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -48938,7 +48963,8 @@ class _PanelShellState extends State<_PanelShell> {
             // It is the sheet's visual signature only — the
             // sheet's height is governed by the flex split
             // and the chevron, exactly as before.
-            Center(
+            if (!widget.oneBox)
+              Center(
               child: Container(
                 margin: const EdgeInsets.only(top: 8),
                 width: 38,
